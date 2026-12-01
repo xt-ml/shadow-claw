@@ -80,3 +80,25 @@
 .save-btn--inline {
   margin-top: 0.625rem;
 }
+
+.hidden {
+  display: none;
+}
+
+.vm-status-summary {
+  background-color: var(--shadow-claw-bg-secondary, rgba(0, 0, 0, 0.03));
+  border: 0.0625rem solid var(--shadow-claw-border-color);
+  border-radius: var(--shadow-claw-radius-s, 0.625rem);
+  color: var(--shadow-claw-text-secondary);
+  font-size: 0.75rem;
+  margin-bottom: 1rem;
+  padding: 0.5rem 0.75rem;
+}
+
+.vm-status-summary[data-state="error"] {
+  color: var(--shadow-claw-danger-color, #b91c1c);
+}
+
+.vm-status-summary[data-state="ready"] {
+  color: var(--shadow-claw-success-color, #15803d);
+}

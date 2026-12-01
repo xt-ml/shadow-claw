@@ -8,9 +8,12 @@ import {
   flushVMWorkspaceToHost,
   getVMBootModePreference,
   getVMStatus,
+  isVMBusy,
   setVMBootHostPreference,
   setVMBootModePreference,
+  setVMEnginePreference,
   setVMNetworkRelayURLPreference,
+  setVMUnkernelAssetBaseUrlPreference,
   shutdownVM,
   subscribeVMBootOutput,
   syncVMWorkspaceFromHost,
@@ -46,6 +49,8 @@ let terminalWorkspaceSyncPromise: Promise<void> | null = null;
 let queuedTerminalWorkspaceSync: { db: any; groupId: string } | null = null;
 
 let terminalConnectionInProgress: boolean = false;
+let terminalOpenGeneration: number = 0;
+let terminalOpenPromise: Promise<void> | null = null;
 
 /**
  * Request a 9p workspace sync from host into the VM.
@@ -115,8 +120,11 @@ function closeTerminalSession(): boolean {
     detachTerminalWorkspaceAutoSync = null;
   }
 
+  const wasConnecting = terminalConnectionInProgress;
   terminalSyncWarningShown = false;
+  terminalOpenGeneration += 1;
   terminalConnectionInProgress = false;
+  terminalOpenPromise = null;
 
   if (activeTerminalSession) {
     activeTerminalSession.close();
@@ -126,7 +134,7 @@ function closeTerminalSession(): boolean {
     return true;
   }
 
-  return false;
+  return wasConnecting;
 }
 
 export type WorkerIncomingMessageHandler = (
@@ -337,6 +345,9 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
   const hasMode =
     mode === "disabled" || mode === "auto" || mode === "9p" || mode === "ext2";
 
+  const engine = payload?.engine;
+  const hasEngine = engine === "unkernel" || engine === "v86";
+
   const hasBootHost = Object.prototype.hasOwnProperty.call(
     payload || {},
     "bootHost",
@@ -347,14 +358,24 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
     "networkRelayUrl",
   );
 
-  if (hasMode || hasBootHost || hasNetworkRelayUrl) {
-    const sessionWasClosed = closeTerminalSession();
-    if (sessionWasClosed) {
-      post({ type: "vm-terminal-closed", payload: { ok: true } });
+  const hasUnkernelAssetBaseUrl = Object.prototype.hasOwnProperty.call(
+    payload || {},
+    "unkernelAssetBaseUrl",
+  );
+
+  if (
+    hasMode ||
+    hasEngine ||
+    hasBootHost ||
+    hasNetworkRelayUrl ||
+    hasUnkernelAssetBaseUrl
+  ) {
+    if (hasEngine) {
+      setVMEnginePreference(engine);
     }
 
-    if (hasMode) {
-      setVMBootModePreference(mode);
+    if (hasUnkernelAssetBaseUrl) {
+      setVMUnkernelAssetBaseUrlPreference(payload?.unkernelAssetBaseUrl);
     }
 
     if (hasBootHost) {
@@ -363,6 +384,21 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
 
     if (hasNetworkRelayUrl) {
       setVMNetworkRelayURLPreference(payload?.networkRelayUrl);
+    }
+
+    // Switching only engine/asset preferences while a command or terminal is
+    // active takes effect on the next boot/restart rather than interrupting work.
+    if (!hasMode && isVMBusy()) {
+      return;
+    }
+
+    const sessionWasClosed = closeTerminalSession();
+    if (sessionWasClosed) {
+      post({ type: "vm-terminal-closed", payload: { ok: true } });
+    }
+
+    if (hasMode) {
+      setVMBootModePreference(mode);
     }
 
     const effectiveMode = hasMode ? mode : getVMBootModePreference();
@@ -390,17 +426,31 @@ INCOMING_MESSAGE_HANDLERS.set("vm-terminal-open", (db, payload) => {
   }
 
   if (terminalConnectionInProgress) {
+    const inFlightGeneration = terminalOpenGeneration;
+    void terminalOpenPromise?.then(() => {
+      if (inFlightGeneration !== terminalOpenGeneration) {
+        return;
+      }
+      if (activeTerminalSession) {
+        activeTerminalGroupId = groupId;
+        post({ type: "vm-terminal-opened", payload: { ok: true } });
+      }
+    });
     return;
   }
 
+  const openToken = ++terminalOpenGeneration;
   terminalConnectionInProgress = true;
 
-  (async () => {
+  const openPromise = (async () => {
     let detachBootOutput: (() => void) | null = null;
 
     try {
       if (!getVMStatus().ready) {
         detachBootOutput = subscribeVMBootOutput((chunk: string) => {
+          if (openToken !== terminalOpenGeneration) {
+            return;
+          }
           post({
             type: "vm-terminal-output",
             payload: { chunk },
@@ -413,6 +463,10 @@ INCOMING_MESSAGE_HANDLERS.set("vm-terminal-open", (db, payload) => {
 
         detachBootOutput?.();
         detachBootOutput = null;
+      }
+
+      if (openToken !== terminalOpenGeneration) {
+        return;
       }
 
       const status = getVMStatus();
@@ -453,16 +507,24 @@ INCOMING_MESSAGE_HANDLERS.set("vm-terminal-open", (db, payload) => {
         });
       });
     } catch (err: any) {
+      if (openToken !== terminalOpenGeneration) {
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       post({
         type: "vm-terminal-error",
         payload: { error: msg },
       });
     } finally {
-      terminalConnectionInProgress = false;
+      if (openToken === terminalOpenGeneration) {
+        terminalConnectionInProgress = false;
+        terminalOpenPromise = null;
+      }
       detachBootOutput?.();
     }
   })();
+
+  terminalOpenPromise = openPromise;
 });
 
 INCOMING_MESSAGE_HANDLERS.set("vm-terminal-input", (_db, payload) => {
@@ -477,6 +539,20 @@ INCOMING_MESSAGE_HANDLERS.set("vm-terminal-input", (_db, payload) => {
 
   if (typeof data === "string" && data.length > 0) {
     activeTerminalSession.send(data);
+  }
+});
+
+INCOMING_MESSAGE_HANDLERS.set("vm-terminal-resize", (_db, payload) => {
+  const cols = Number(payload?.cols);
+  const rows = Number(payload?.rows);
+  if (
+    activeTerminalSession?.resize &&
+    Number.isInteger(cols) &&
+    Number.isInteger(rows) &&
+    cols > 0 &&
+    rows > 0
+  ) {
+    activeTerminalSession.resize(cols, rows);
   }
 });
 

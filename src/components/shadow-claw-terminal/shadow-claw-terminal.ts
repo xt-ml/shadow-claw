@@ -22,11 +22,14 @@ export class ShadowClawTerminal extends ShadowClawElement {
   static styles = shadowClawTerminalStyles;
   static template = shadowClawTerminalTemplate;
 
+  attachRequestedBeforeReady: boolean;
   autoScrollEnabled: boolean;
   bootRequested: boolean;
   connectedToWorkerTerminal: boolean;
+  inOpenTerminalCall: boolean;
   isApplyingAutoScroll: boolean;
   orchestrator: any | null;
+  orchestratorListenerCleanup: Array<() => void>;
   outputBuffer: string;
   pendingAutoScrollFrame: number | null;
   pendingEscape: string;
@@ -52,6 +55,9 @@ export class ShadowClawTerminal extends ShadowClawElement {
 
     this.connectedToWorkerTerminal = false;
     this.terminalAttachRequested = false;
+    this.attachRequestedBeforeReady = false;
+    this.inOpenTerminalCall = false;
+    this.orchestratorListenerCleanup = [];
     this.autoScrollEnabled = true;
     this.isApplyingAutoScroll = false;
     this.pendingAutoScrollFrame = null;
@@ -60,13 +66,19 @@ export class ShadowClawTerminal extends ShadowClawElement {
 
   async connectedCallback() {
     await this.render();
+    if (!this.isConnected) {
+      return;
+    }
+
     this.renderOutput();
 
     this.bindEventListeners();
     this.bindResizeObserver();
 
     this.connectOrchestrator();
-    this.startTerminal();
+    if (!this.hidden) {
+      this.startTerminal();
+    }
   }
 
   disconnectedCallback() {
@@ -78,9 +90,16 @@ export class ShadowClawTerminal extends ShadowClawElement {
     this.screenResizeObserver?.disconnect();
     this.screenResizeObserver = null;
 
+    while (this.orchestratorListenerCleanup.length > 0) {
+      this.orchestratorListenerCleanup.pop()?.();
+    }
+
     super.disconnectedCallback();
+    this.bootRequested = false;
     this.connectedToWorkerTerminal = false;
     this.terminalAttachRequested = false;
+    this.attachRequestedBeforeReady = false;
+    this.inOpenTerminalCall = false;
     if (this.orchestrator) {
       closeTerminalSession(this.orchestrator, orchestratorStore.activeGroupId);
     }
@@ -127,7 +146,38 @@ export class ShadowClawTerminal extends ShadowClawElement {
     }
 
     this.terminalAttachRequested = true;
-    openTerminalSession(this.orchestrator, orchestratorStore.activeGroupId);
+    this.attachRequestedBeforeReady = !this.vmStatus.ready;
+    this.inOpenTerminalCall = true;
+    try {
+      openTerminalSession(this.orchestrator, orchestratorStore.activeGroupId);
+    } finally {
+      this.inOpenTerminalCall = false;
+    }
+  }
+
+  ensureConnected() {
+    if (!this.isConnected || this.hidden) {
+      return;
+    }
+
+    if (this.orchestrator?.vmStatus) {
+      this.vmStatus = this.orchestrator.vmStatus;
+      this.updateStatus(this.vmStatus);
+    }
+
+    if (this.connectedToWorkerTerminal || this.vmStatus.error) {
+      return;
+    }
+
+    if (
+      !this.terminalAttachRequested ||
+      (this.vmStatus.ready && this.attachRequestedBeforeReady)
+    ) {
+      this.bootRequested = false;
+      this.terminalAttachRequested = false;
+      this.attachRequestedBeforeReady = false;
+      void this.startTerminal();
+    }
   }
 
   bindEventListeners() {
@@ -204,16 +254,34 @@ export class ShadowClawTerminal extends ShadowClawElement {
       return;
     }
 
+    while (this.orchestratorListenerCleanup.length > 0) {
+      this.orchestratorListenerCleanup.pop()?.();
+    }
+
     const statusListener = (status: VMStatusPayload) => {
       this.vmStatus = status;
       this.updateStatus(status);
 
       if (
+        !this.hidden &&
         !status.error &&
         !this.connectedToWorkerTerminal &&
-        !this.terminalAttachRequested
+        !this.inOpenTerminalCall
       ) {
-        this.attachSession();
+        if (!this.terminalAttachRequested) {
+          this.attachSession();
+        } else if (status.ready && this.attachRequestedBeforeReady) {
+          this.attachRequestedBeforeReady = false;
+          this.inOpenTerminalCall = true;
+          try {
+            openTerminalSession(
+              this.orchestrator,
+              orchestratorStore.activeGroupId,
+            );
+          } finally {
+            this.inOpenTerminalCall = false;
+          }
+        }
       }
     };
 
@@ -224,21 +292,26 @@ export class ShadowClawTerminal extends ShadowClawElement {
     const openedListener = () => {
       this.connectedToWorkerTerminal = true;
       this.terminalAttachRequested = false;
+      this.attachRequestedBeforeReady = false;
       this.updateStatus(this.vmStatus);
 
       this.getInput()?.focus();
     };
 
     const closedListener = () => {
+      this.bootRequested = false;
       this.connectedToWorkerTerminal = false;
       this.terminalAttachRequested = false;
+      this.attachRequestedBeforeReady = false;
 
       this.updateStatus(this.vmStatus);
     };
 
     const errorListener = ({ error }: { error: string }) => {
+      this.bootRequested = false;
       this.connectedToWorkerTerminal = false;
       this.terminalAttachRequested = false;
+      this.attachRequestedBeforeReady = false;
       this.vmStatus = {
         ...this.vmStatus,
         error: typeof error === "string" ? error : "WebVM terminal error",
@@ -253,23 +326,24 @@ export class ShadowClawTerminal extends ShadowClawElement {
     this.orchestrator.events.on("vm-terminal-closed", closedListener);
     this.orchestrator.events.on("vm-terminal-error", errorListener);
 
-    this.addCleanup(() =>
+    const registerCleanup = (fn: () => void) => {
+      this.orchestratorListenerCleanup.push(fn);
+      this.addCleanup(fn);
+    };
+
+    registerCleanup(() =>
       this.orchestrator?.events?.off?.("vm-status", statusListener),
     );
-
-    this.addCleanup(() =>
+    registerCleanup(() =>
       this.orchestrator?.events?.off?.("vm-terminal-output", outputListener),
     );
-
-    this.addCleanup(() =>
+    registerCleanup(() =>
       this.orchestrator?.events?.off?.("vm-terminal-opened", openedListener),
     );
-
-    this.addCleanup(() =>
+    registerCleanup(() =>
       this.orchestrator?.events?.off?.("vm-terminal-closed", closedListener),
     );
-
-    this.addCleanup(() =>
+    registerCleanup(() =>
       this.orchestrator?.events?.off?.("vm-terminal-error", errorListener),
     );
 
@@ -388,18 +462,31 @@ export class ShadowClawTerminal extends ShadowClawElement {
       return;
     }
 
+    const engineLabel =
+      status.engine === "v86"
+        ? "v86"
+        : status.engine === "unkernel"
+          ? "Unkernel"
+          : "";
+
     if (status.ready) {
       statusEl.dataset.state = "ready";
       statusEl.textContent = this.connectedToWorkerTerminal
-        ? "Connected to Alpine WebVM"
+        ? engineLabel
+          ? `Connected to Alpine WebVM (${engineLabel})`
+          : "Connected to Alpine WebVM"
         : "WebVM ready. Connecting terminal...";
     } else if (status.error) {
       statusEl.dataset.state = "error";
-      statusEl.textContent = `WebVM unavailable: ${status.error}`;
+      statusEl.textContent = engineLabel
+        ? `WebVM (${engineLabel}) unavailable: ${status.error}`
+        : `WebVM unavailable: ${status.error}`;
     } else {
       statusEl.dataset.state = "booting";
       statusEl.textContent = status.booting
-        ? "Booting WebVM..."
+        ? engineLabel
+          ? `Booting WebVM (${engineLabel})...`
+          : "Booting WebVM..."
         : "Waiting for WebVM...";
     }
 

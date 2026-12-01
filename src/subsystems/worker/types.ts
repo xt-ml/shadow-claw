@@ -1,6 +1,6 @@
 import type { ConversationMessage } from "../../content/types.js";
 import type { TaskToolCall } from "../../db/types.js";
-import type { VMBootMode } from "../../shell/vm.js";
+import type { VMBootMode, VMEngine } from "../../shell/vm.js";
 import type { ToastType } from "../../stores/toast.js";
 import type { A2UIEnvelope } from "../../ui/a2ui/types.js";
 
@@ -32,13 +32,16 @@ export type WorkerInbound =
       type: "set-vm-mode";
       payload: {
         mode?: VMBootMode;
+        engine?: VMEngine;
         bootHost?: string;
         networkRelayUrl?: string;
+        unkernelAssetBaseUrl?: string;
       };
     }
   | { type: "vm-terminal-close"; payload?: { groupId?: string } }
   | { type: "vm-terminal-input"; payload: { data: string } }
   | { type: "vm-terminal-open"; payload?: { groupId?: string } }
+  | { type: "vm-terminal-resize"; payload: { cols: number; rows: number } }
   | { type: "vm-workspace-flush"; payload?: { groupId?: string } }
   | { type: "vm-workspace-sync"; payload?: { groupId?: string } };
 
@@ -264,6 +267,7 @@ export interface TypingPayload {
 export interface VMStatusPayload {
   bootAttempted: boolean;
   booting: boolean;
+  engine?: VMEngine;
   error: string | null;
   mode?: "ext2" | "9p" | null;
   ready: boolean;

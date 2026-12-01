@@ -25,13 +25,19 @@ jest.unstable_mockModule(
 
 const mockSetVMBootMode = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMBootHost = jest.fn<any>().mockResolvedValue(undefined);
+const mockSetVMEngine = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMNetworkRelayURL = jest.fn<any>().mockResolvedValue(undefined);
+const mockSetVMUnkernelAssetBaseUrl = jest
+  .fn<any>()
+  .mockResolvedValue(undefined);
 jest.unstable_mockModule(
   "../../../core/orchestrator/utils/operations/vm.js",
   () => ({
     setVMBootMode: mockSetVMBootMode,
     setVMBootHost: mockSetVMBootHost,
+    setVMEngine: mockSetVMEngine,
     setVMNetworkRelayURL: mockSetVMNetworkRelayURL,
+    setVMUnkernelAssetBaseUrl: mockSetVMUnkernelAssetBaseUrl,
   }),
 );
 
@@ -100,6 +106,14 @@ describe("shadow-claw-webvm", () => {
     expect(
       el.shadowRoot?.querySelector('[data-setting="vm-bash-timeout-input"]'),
     ).not.toBeNull();
+
+    const unkernelUrlInput = el.shadowRoot?.querySelector(
+      '[data-setting="vm-unkernel-asset-base-url-input"]',
+    ) as HTMLInputElement;
+    expect(unkernelUrlInput.value).toBe("http://localhost:8888");
+    expect(unkernelUrlInput.placeholder).toBe(
+      "Auto (use current deployment host)",
+    );
 
     document.body.removeChild(el);
   });
@@ -483,5 +497,66 @@ describe("shadow-claw-webvm", () => {
     await el.saveVMBootHost();
     await el.saveVMBootMode();
     await el.saveVMNetworkRelayURL();
+  });
+
+  it("renders, saves, and restores unkernel and v86 backend choices and status", async () => {
+    const { getConfig } = await import("../../../db/get-config.js");
+    const orch = createOrchestratorStub({
+      vmEngine: "unkernel",
+      vmStatus: {
+        ready: false,
+        booting: false,
+        bootAttempted: true,
+        engine: "unkernel",
+        error: "Unkernel requires WebAssembly JSPI",
+      },
+    });
+    (orchestratorStore as any).orchestrator = orch;
+    (orchestratorStore as any).ready = true;
+
+    (getConfig as any).mockImplementation((_db: any, key: string) => {
+      if (key === "vm_engine") return Promise.resolve("v86");
+      if (key === "vm_unkernel_asset_base_url")
+        return Promise.resolve("https://cdn.example.com/uk/");
+      return Promise.resolve(undefined);
+    });
+
+    const el = new ShadowClawWebvm();
+    document.body.appendChild(el);
+    await el.connectedCallback();
+    el.db = {} as any;
+    el.orchestrator = orch as any;
+    await el.render();
+
+    const engineSelect = el.shadowRoot?.querySelector(
+      '[data-setting="vm-engine-select"]',
+    ) as HTMLSelectElement;
+    const unkernelUrlInput = el.shadowRoot?.querySelector(
+      '[data-setting="vm-unkernel-asset-base-url-input"]',
+    ) as HTMLInputElement;
+    const statusSummary = el.shadowRoot?.querySelector(
+      '[data-role="vm-status-summary"]',
+    ) as HTMLElement;
+
+    expect(engineSelect.value).toBe("v86");
+    expect(unkernelUrlInput.value).toBe("https://cdn.example.com/uk/");
+    expect(statusSummary.dataset.state).toBe("error");
+    expect(statusSummary.textContent).toContain(
+      "Unkernel requires WebAssembly JSPI",
+    );
+
+    engineSelect.value = "unkernel";
+    await el.saveVMEngine();
+    expect(mockSetVMEngine).toHaveBeenCalledWith(orch, el.db, "unkernel");
+
+    unkernelUrlInput.value = "https://mirror.example.com/assets/";
+    await el.saveVMUnkernelAssetBaseUrl();
+    expect(mockSetVMUnkernelAssetBaseUrl).toHaveBeenCalledWith(
+      orch,
+      el.db,
+      "https://mirror.example.com/assets/",
+    );
+
+    document.body.removeChild(el);
   });
 });

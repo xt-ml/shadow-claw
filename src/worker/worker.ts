@@ -5,11 +5,16 @@ import { openDatabase } from "../db/open-database.js";
 
 import {
   bootVM,
+  getVMBootModeRevision,
+  normalizeVMEngine,
   setVMBootHostPreference,
   setVMBootModePreference,
+  setVMEnginePreference,
   setVMNetworkRelayURLPreference,
+  setVMUnkernelAssetBaseUrlPreference,
   subscribeVMStatus,
 } from "../shell/vm.js";
+import type { VMBootMode } from "../shell/vm.js";
 
 /**
  * ShadowClaw Agent Worker
@@ -26,20 +31,34 @@ subscribeVMStatus((status) => {
   });
 });
 
-// Eagerly boot only when mode is explicitly selected.
-// In auto mode, defer probing/boot until the user opens terminal or runs bash,
-// which avoids immediate startup 404 noise for optional VM assets.
-(async () => {
+// Hydrate persisted VM config before dispatching worker messages (except
+// explicit `set-vm-mode` updates, which bump vmBootModeRevision). Eagerly boot
+// only when mode is `ext2` or `9p`; in `auto` mode, defer probing/boot until
+// the user opens the terminal or invokes `bash`.
+const vmConfigReady: Promise<VMBootMode | null> = (async () => {
   try {
+    const initialBootModeRevision = getVMBootModeRevision?.();
     const db = await openDatabase();
     const stored = await getConfig(db, CONFIG_KEYS.VM_BOOT_MODE);
-    const mode =
+    const mode: VMBootMode =
       stored === "disabled" ||
       stored === "9p" ||
       stored === "ext2" ||
       stored === "auto"
         ? stored
         : "disabled";
+
+    const storedEngine = await getConfig(db, CONFIG_KEYS.VM_ENGINE);
+    const engine = normalizeVMEngine(storedEngine);
+
+    const unkernelAssetBaseUrlRaw = await getConfig(
+      db,
+      CONFIG_KEYS.VM_UNKERNEL_ASSET_BASE_URL,
+    );
+    const unkernelAssetBaseUrl =
+      typeof unkernelAssetBaseUrlRaw === "string"
+        ? unkernelAssetBaseUrlRaw
+        : DEFAULT_VM_BOOT_HOST;
 
     const bootHostRaw = await getConfig(db, CONFIG_KEYS.VM_BOOT_HOST);
     const bootHost =
@@ -50,17 +69,30 @@ subscribeVMStatus((status) => {
       CONFIG_KEYS.VM_NETWORK_RELAY_URL,
     );
 
+    if (getVMBootModeRevision?.() !== initialBootModeRevision) {
+      return null;
+    }
+
+    setVMEnginePreference(engine);
+    setVMUnkernelAssetBaseUrlPreference(unkernelAssetBaseUrl);
     setVMBootModePreference(mode);
     setVMBootHostPreference(bootHost);
     setVMNetworkRelayURLPreference(networkRelayUrl);
 
-    if (mode === "ext2" || mode === "9p") {
-      await bootVM();
-    }
+    return mode;
   } catch (err) {
-    console.warn("[WebVM] Eager boot failed:", err);
+    console.warn("[WebVM] Failed to hydrate VM config:", err);
+    return null;
   }
 })();
+
+void vmConfigReady.then((mode) => {
+  if (mode === "ext2" || mode === "9p") {
+    return Promise.resolve(bootVM()).catch((err) => {
+      console.warn("[WebVM] Eager boot failed:", err);
+    });
+  }
+});
 
 // ── Expose toast helpers on worker globalThis for JavaScript tasks ──
 
@@ -113,4 +145,10 @@ function showInfo(message: string, duration: number) {
 (globalThis as any).showWarning = showWarning;
 (globalThis as any).showInfo = showInfo;
 
-self.onmessage = handleMessage;
+self.onmessage = async (event) => {
+  if (event?.data?.type !== "set-vm-mode") {
+    await vmConfigReady;
+  }
+
+  return handleMessage(event);
+};

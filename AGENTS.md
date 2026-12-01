@@ -46,7 +46,7 @@ ShadowClaw has been significantly deduplicated. Instead of a massive `AGENTS.md`
 | UI & Signals (Web Components) | [docs/subsystems/reactive-ui.md](docs/subsystems/reactive-ui.md)                                     |
 | WebMCP Integration            | [docs/subsystems/webmcp.md](docs/subsystems/webmcp.md)                                               |
 | Web Share Target              | [docs/subsystems/share-target.md](docs/subsystems/share-target.md)                                   |
-| WebVM (v86 Alpine)            | [docs/subsystems/vm.md](docs/subsystems/vm.md)                                                       |
+| WebVM (Unkernel / v86 Alpine) | [docs/subsystems/vm.md](docs/subsystems/vm.md)                                                       |
 | CLI & Static Site Publishing  | [docs/subsystems/cli.md](docs/subsystems/cli.md)                                                     |
 | Control Plane & Client Bridge | [docs/subsystems/control-plane.md](docs/subsystems/control-plane.md)                                 |
 | Stateless MCP Server          | [docs/subsystems/mcp-server.md](docs/subsystems/mcp-server.md)                                       |

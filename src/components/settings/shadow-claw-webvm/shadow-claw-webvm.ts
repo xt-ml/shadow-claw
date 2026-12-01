@@ -3,6 +3,7 @@ import {
   BASH_MAX_TIMEOUT_SEC,
   CONFIG_KEYS,
   DEFAULT_VM_BOOT_HOST,
+  DEFAULT_VM_ENGINE,
 } from "../../../config/config.js";
 
 import { effect } from "../../../core/effect.js";
@@ -10,12 +11,16 @@ import { effect } from "../../../core/effect.js";
 import {
   setVMBootHost,
   setVMBootMode,
+  setVMEngine,
   setVMNetworkRelayURL,
+  setVMUnkernelAssetBaseUrl,
 } from "../../../core/orchestrator/utils/operations/vm.js";
 
 import { setVMBashTimeout } from "../../../core/orchestrator/utils/settings.js";
 import { getDb } from "../../../db/db.js";
 import { getConfig } from "../../../db/get-config.js";
+import { DEFAULT_UNKERNEL_ASSET_BASE_URL } from "../../../shell/unkernel-assets.js";
+import type { VMEngine, VMStatus } from "../../../shell/vm.js";
 import { orchestratorStore } from "../../../stores/orchestrator.js";
 import { showError, showSuccess, showWarning } from "../../../ui/toast.js";
 
@@ -28,9 +33,13 @@ import shadowClawWebvmTemplate from "./shadow-claw-webvm.html" with { type: "htm
 
 const elementName = "shadow-claw-webvm";
 
+function normalizeEngine(value: unknown): VMEngine {
+  return value === "v86" ? "v86" : DEFAULT_VM_ENGINE;
+}
+
 /**
  * Settings sub-component for WebVM configuration:
- * boot mode, bash timeout, boot host, network relay URL.
+ * backend engine, boot mode, bash timeout, asset hosts, network relay URL.
  */
 export class ShadowClawWebvm extends ShadowClawElement {
   static styles = shadowClawWebvmStyles;
@@ -38,6 +47,7 @@ export class ShadowClawWebvm extends ShadowClawElement {
 
   db: ShadowClawDatabase | null = null;
   orchestrator: Orchestrator | null = null;
+  statusListenerCleanup: (() => void) | null = null;
 
   constructor() {
     super();
@@ -53,6 +63,12 @@ export class ShadowClawWebvm extends ShadowClawElement {
     this.setupEffects();
   }
 
+  disconnectedCallback() {
+    this.statusListenerCleanup?.();
+    this.statusListenerCleanup = null;
+    super.disconnectedCallback();
+  }
+
   /**
    * Bind all event listeners.
    */
@@ -63,12 +79,27 @@ export class ShadowClawWebvm extends ShadowClawElement {
     }
 
     root
+      .querySelector('[data-setting="vm-engine-select"]')
+      ?.addEventListener("change", (event) => {
+        const target = event.target as HTMLSelectElement | null;
+        this.updateEngineVisibility(normalizeEngine(target?.value));
+      });
+
+    root
+      .querySelector('[data-action="save-vm-engine"]')
+      ?.addEventListener("click", () => this.saveVMEngine());
+
+    root
       .querySelector('[data-action="save-vm-boot-mode"]')
       ?.addEventListener("click", () => this.saveVMBootMode());
 
     root
       .querySelector('[data-action="save-vm-bash-timeout"]')
       ?.addEventListener("click", () => this.saveVMBashTimeout());
+
+    root
+      .querySelector('[data-action="save-vm-unkernel-asset-base-url"]')
+      ?.addEventListener("click", () => this.saveVMUnkernelAssetBaseUrl());
 
     root
       .querySelector('[data-action="save-vm-boot-host"]')
@@ -88,10 +119,96 @@ export class ShadowClawWebvm extends ShadowClawElement {
         void (async () => {
           this.db = await getDb();
           this.orchestrator = orchestratorStore.orchestrator;
+          this.subscribeToVMStatus();
           await this.render();
         })();
       }
     });
+  }
+
+  subscribeToVMStatus() {
+    this.statusListenerCleanup?.();
+    this.statusListenerCleanup = null;
+
+    const events = (this.orchestrator as any)?.events;
+    if (!events?.on) {
+      return;
+    }
+
+    const listener = (status: VMStatus) => {
+      this.updateStatusSummary(status);
+    };
+    events.on("vm-status", listener);
+    this.statusListenerCleanup = () => {
+      events.off?.("vm-status", listener);
+    };
+  }
+
+  updateEngineVisibility(engine: VMEngine) {
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+
+    const unkernelGroup = root.querySelector('[data-engine-group="unkernel"]');
+    const v86Group = root.querySelector('[data-engine-group="v86"]');
+
+    if (unkernelGroup) {
+      unkernelGroup.classList.toggle("hidden", engine !== "unkernel");
+    }
+
+    if (v86Group) {
+      v86Group.classList.toggle("hidden", engine !== "v86");
+    }
+  }
+
+  updateStatusSummary(status?: VMStatus) {
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+
+    const el = root.querySelector(
+      '[data-role="vm-status-summary"]',
+    ) as HTMLElement | null;
+    if (!el) {
+      return;
+    }
+
+    const engineSelect = root.querySelector(
+      '[data-setting="vm-engine-select"]',
+    ) as HTMLSelectElement | null;
+    const selectedEngine = normalizeEngine(
+      status?.engine ?? engineSelect?.value ?? this.orchestrator?.vmEngine,
+    );
+    const engineLabel =
+      selectedEngine === "v86" ? "v86 (compatibility)" : "Unkernel (default)";
+
+    const vmStatus = status ?? this.orchestrator?.vmStatus;
+    if (
+      !vmStatus ||
+      (!vmStatus.ready && !vmStatus.booting && !vmStatus.error)
+    ) {
+      el.dataset.state = "idle";
+      el.textContent = `Backend: ${engineLabel} — Ready when enabled`;
+      return;
+    }
+
+    if (vmStatus.error) {
+      el.dataset.state = "error";
+      el.textContent = `Backend: ${engineLabel} — ${vmStatus.error}`;
+      return;
+    }
+
+    if (vmStatus.ready) {
+      el.dataset.state = "ready";
+      const modeSuffix = vmStatus.mode ? ` (${vmStatus.mode})` : "";
+      el.textContent = `Backend: ${engineLabel}${modeSuffix} — Running`;
+      return;
+    }
+
+    el.dataset.state = "booting";
+    el.textContent = `Backend: ${engineLabel} — Booting...`;
   }
 
   /**
@@ -108,6 +225,17 @@ export class ShadowClawWebvm extends ShadowClawElement {
     }
 
     try {
+      // Backend engine
+      const vmEngineSelect = root.querySelector(
+        '[data-setting="vm-engine-select"]',
+      ) as HTMLSelectElement | null;
+      const vmEngine = await getConfig(this.db, CONFIG_KEYS.VM_ENGINE);
+      const normalizedVMEngine = normalizeEngine(vmEngine);
+      if (vmEngineSelect) {
+        vmEngineSelect.value = normalizedVMEngine;
+      }
+      this.updateEngineVisibility(normalizedVMEngine);
+
       // Boot mode
       const vmBootModeSelect = root.querySelector(
         '[data-setting="vm-boot-mode-select"]',
@@ -143,7 +271,22 @@ export class ShadowClawWebvm extends ShadowClawElement {
         vmBashTimeoutInput.value = String(normalizedVMBashTimeout);
       }
 
-      // Boot host
+      // Unkernel asset base URL
+      const vmUnkernelAssetInput = root.querySelector(
+        '[data-setting="vm-unkernel-asset-base-url-input"]',
+      ) as HTMLInputElement | null;
+      const vmUnkernelAssetRaw = await getConfig(
+        this.db,
+        CONFIG_KEYS.VM_UNKERNEL_ASSET_BASE_URL,
+      );
+      if (vmUnkernelAssetInput) {
+        vmUnkernelAssetInput.value =
+          typeof vmUnkernelAssetRaw === "string"
+            ? vmUnkernelAssetRaw.trim()
+            : DEFAULT_UNKERNEL_ASSET_BASE_URL;
+      }
+
+      // Boot host (v86)
       const vmBootHostInput = root.querySelector(
         '[data-setting="vm-boot-host-input"]',
       ) as HTMLInputElement | null;
@@ -155,7 +298,7 @@ export class ShadowClawWebvm extends ShadowClawElement {
             : DEFAULT_VM_BOOT_HOST;
       }
 
-      // Network relay URL
+      // Network relay URL (v86)
       const vmNetworkRelayURLInput = root.querySelector(
         '[data-setting="vm-network-relay-url-input"]',
       ) as HTMLInputElement | null;
@@ -166,8 +309,39 @@ export class ShadowClawWebvm extends ShadowClawElement {
       if (vmNetworkRelayURLInput && typeof vmNetworkRelayURLRaw === "string") {
         vmNetworkRelayURLInput.value = vmNetworkRelayURLRaw.trim();
       }
+
+      this.updateStatusSummary();
     } catch (e) {
       console.warn("Could not load WebVM settings:", e);
+    }
+  }
+
+  /**
+   * Save VM backend engine.
+   */
+  async saveVMEngine() {
+    if (!this.orchestrator || !this.db) {
+      return;
+    }
+
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+
+    const select = root.querySelector(
+      '[data-setting="vm-engine-select"]',
+    ) as HTMLSelectElement | null;
+    const engine = normalizeEngine(select?.value);
+    this.updateEngineVisibility(engine);
+
+    try {
+      await setVMEngine(this.orchestrator, this.db, engine);
+      this.updateStatusSummary();
+      showSuccess("WebVM backend saved", 3000);
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error saving WebVM backend: " + errorMsg, 6000);
     }
   }
 
@@ -213,7 +387,47 @@ export class ShadowClawWebvm extends ShadowClawElement {
   }
 
   /**
-   * Save boot host URL.
+   * Save Unkernel asset base URL override.
+   */
+  async saveVMUnkernelAssetBaseUrl() {
+    if (!this.orchestrator || !this.db) {
+      return;
+    }
+
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+
+    const input = root.querySelector(
+      '[data-setting="vm-unkernel-asset-base-url-input"]',
+    ) as HTMLInputElement | null;
+    const value = input?.value?.trim() || "";
+
+    if (value) {
+      try {
+        const parsed = new URL(value);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          throw new Error("Asset host must use http:// or https://");
+        }
+      } catch {
+        showWarning("Please enter a valid HTTP(S) Unkernel asset URL", 3500);
+
+        return;
+      }
+    }
+
+    try {
+      await setVMUnkernelAssetBaseUrl(this.orchestrator, this.db, value);
+      showSuccess("Unkernel asset URL saved", 3000);
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error saving Unkernel asset URL: " + errorMsg, 6000);
+    }
+  }
+
+  /**
+   * Save boot host URL (v86).
    */
   async saveVMBootHost() {
     if (!this.orchestrator || !this.db) {
@@ -279,6 +493,7 @@ export class ShadowClawWebvm extends ShadowClawElement {
 
     try {
       await setVMBootMode(this.orchestrator, this.db, mode);
+      this.updateStatusSummary();
       showSuccess("WebVM boot mode saved", 3000);
     } catch (err) {
       const errorMsg = err instanceof Error ? err.message : String(err);
@@ -287,7 +502,7 @@ export class ShadowClawWebvm extends ShadowClawElement {
   }
 
   /**
-   * Save network relay URL.
+   * Save network relay URL (v86).
    */
   async saveVMNetworkRelayURL() {
     if (!this.orchestrator || !this.db) {

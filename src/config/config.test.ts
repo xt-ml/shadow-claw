@@ -559,7 +559,11 @@ describe("config.js", () => {
       expect(CONFIG_KEYS.VM_BASH_TIMEOUT_SEC).toBe("vm_bash_timeout_sec");
       expect(CONFIG_KEYS.VM_BOOT_HOST).toBe("vm_boot_host");
       expect(CONFIG_KEYS.VM_BOOT_MODE).toBe("vm_boot_mode");
+      expect(CONFIG_KEYS.VM_ENGINE).toBe("vm_engine");
       expect(CONFIG_KEYS.VM_NETWORK_RELAY_URL).toBe("vm_network_relay_url");
+      expect(CONFIG_KEYS.VM_UNKERNEL_ASSET_BASE_URL).toBe(
+        "vm_unkernel_asset_base_url",
+      );
     });
 
     it("should include STREAMING_ENABLED config key", () => {

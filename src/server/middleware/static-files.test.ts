@@ -73,6 +73,28 @@ describe("static-files-middleware", () => {
       "Cache-Control",
       "public, max-age=31536000, immutable",
     );
+
+    const unkernelReq = {
+      originalUrl: "/assets/unkernel/unkernel.wasm",
+      url: "/assets/unkernel/unkernel.wasm",
+    };
+    const unkernelRes = { setHeader: jest.fn(), sendFile: jest.fn() };
+    middleware(unkernelReq, unkernelRes, next);
+    expect(unkernelRes.setHeader).toHaveBeenCalledWith(
+      "Cache-Control",
+      "public, max-age=31536000, immutable",
+    );
+
+    const releaseUnkernelReq = {
+      originalUrl: "/assets/v0.3.0-261130-3ef745b/unkernel.wasm",
+      url: "/assets/v0.3.0-261130-3ef745b/unkernel.wasm",
+    };
+    const releaseUnkernelRes = { setHeader: jest.fn(), sendFile: jest.fn() };
+    middleware(releaseUnkernelReq, releaseUnkernelRes, next);
+    expect(releaseUnkernelRes.setHeader).toHaveBeenCalledWith(
+      "Cache-Control",
+      "public, max-age=31536000, immutable",
+    );
   });
 
   it("sets no-cache for non-WebVM assets", async () => {

@@ -3,6 +3,7 @@ import { describe, expect, it, jest, beforeEach } from "@jest/globals";
 const mockGetConfig = jest.fn<any>();
 const mockGetAllowFullInternetAccess = jest.fn<any>();
 const mockGetVMBootModePreference = jest.fn<any>();
+const mockGetVMEnginePreference = jest.fn<any>();
 const mockGetVMStatus = jest.fn<any>();
 const mockIsVMReady = jest.fn<any>();
 const mockBootVM = jest.fn<any>();
@@ -26,6 +27,7 @@ jest.unstable_mockModule("../../../shell/vm.js", () => ({
   bootVM: mockBootVM,
   executeInVM: mockExecuteInVM,
   getVMBootModePreference: mockGetVMBootModePreference,
+  getVMEnginePreference: mockGetVMEnginePreference,
   getVMStatus: mockGetVMStatus,
   isVMReady: mockIsVMReady,
 }));
@@ -66,6 +68,7 @@ describe("executeBash", () => {
     mockGetConfig.mockReset().mockResolvedValue(null);
     mockGetAllowFullInternetAccess.mockReset().mockResolvedValue(false);
     mockGetVMBootModePreference.mockReset().mockReturnValue("disabled");
+    mockGetVMEnginePreference.mockReset().mockReturnValue("v86");
     mockGetVMStatus.mockReset().mockReturnValue({ booting: false });
     mockIsVMReady.mockReset().mockReturnValue(false);
     mockBootVM.mockReset().mockResolvedValue(undefined);

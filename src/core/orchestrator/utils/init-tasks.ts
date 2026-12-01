@@ -156,6 +156,9 @@ export async function initFeatureFlagsAndLimits(
       ? (storedVMBootMode as any)
       : "disabled";
 
+  const storedVMEngine = await getConfig(db, CONFIG_KEYS.VM_ENGINE);
+  orchestrator.vmEngine = storedVMEngine === "v86" ? "v86" : "unkernel";
+
   const storedStreaming = await getConfig(db, CONFIG_KEYS.STREAMING_ENABLED);
   orchestrator.streamingEnabled = storedStreaming !== "false";
 

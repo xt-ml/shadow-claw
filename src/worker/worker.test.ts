@@ -30,6 +30,8 @@ describe("worker and worker/agent.js", () => {
         MAX_TOKENS: "max_tokens",
         VM_BOOT_MODE: "vm_boot_mode",
         VM_BOOT_HOST: "vm_boot_host",
+        VM_ENGINE: "vm_engine",
+        VM_UNKERNEL_ASSET_BASE_URL: "vm_unkernel_asset_base_url",
         SUBAGENT_MAX_PARALLEL: "subagent_max_parallel",
         SUBAGENT_WORKSPACE_MODE: "subagent_workspace_mode",
         VM_NETWORK_RELAY_URL: "vm_network_relay_url",
@@ -86,13 +88,22 @@ describe("worker and worker/agent.js", () => {
       executeInVM: jest.fn(),
       flushVMWorkspaceToHost: jest.fn(),
       getVMBootModePreference: jest.fn(),
+      getVMBootModeRevision: jest.fn(() => 0),
+      getVMEnginePreference: jest.fn(() => "unkernel"),
       getVMBootHostPreference: jest.fn(),
       getVMNetworkRelayURLPreference: jest.fn(),
+      getVMUnkernelAssetBaseUrlPreference: jest.fn(() => null),
       getVMStatus: jest.fn(),
+      isVMBusy: jest.fn(() => false),
       isVMReady: jest.fn(),
+      normalizeVMEngine: jest.fn((v: unknown) =>
+        v === "v86" ? "v86" : "unkernel",
+      ),
       setVMBootHostPreference: jest.fn(),
       setVMBootModePreference: jest.fn(),
+      setVMEnginePreference: jest.fn(),
       setVMNetworkRelayURLPreference: jest.fn(),
+      setVMUnkernelAssetBaseUrlPreference: jest.fn(),
       shutdownVM: jest.fn(),
       subscribeVMBootOutput: jest.fn(),
       subscribeVMStatus: jest.fn((cb: any) => {
@@ -217,6 +228,82 @@ describe("worker and worker/agent.js", () => {
           );
         } finally {
           warnSpy.mockRestore();
+        }
+      });
+
+      it("gates non-set-vm-mode messages until persisted VM config hydration completes", async () => {
+        const { openDatabase } = await import("../db/open-database.js");
+        const { getConfig } = await import("../db/get-config.js");
+        const vmMod = await import("../shell/vm.js");
+        const setBootModeSpy = vmMod.setVMBootModePreference as any;
+        const getStatusSpy = vmMod.getVMStatus as any;
+        const bootSpy = vmMod.bootVM as any;
+
+        setBootModeSpy.mockClear();
+        getStatusSpy.mockClear();
+        bootSpy.mockClear();
+
+        let resolveOpenDb!: (db: any) => void;
+        (openDatabase as any)
+          .mockImplementationOnce(
+            () =>
+              new Promise((resolve) => {
+                resolveOpenDb = resolve;
+              }),
+          )
+          .mockResolvedValue({});
+        (getConfig as any).mockImplementation(async (_db: any, key: string) => {
+          if (key === "vm_boot_mode") return "auto";
+          return undefined;
+        });
+        getStatusSpy.mockReturnValue({
+          ready: false,
+          booting: false,
+          bootAttempted: false,
+          error: null,
+        });
+
+        const hydrationGateSpecifier = "./worker.js?test=hydration-gate";
+        await import(hydrationGateSpecifier);
+        const onmessage = (global.self as any).onmessage;
+        expect(typeof onmessage).toBe("function");
+
+        const terminalOpenPromise = onmessage({
+          data: { type: "vm-terminal-open", payload: { groupId: "g1" } },
+        });
+        await new Promise((r) => setTimeout(r, 5));
+
+        // handleMessage must not run vm-terminal-open while vmConfigReady is still pending
+        expect(getStatusSpy).not.toHaveBeenCalled();
+
+        resolveOpenDb({});
+        await terminalOpenPromise;
+        await new Promise((r) => setTimeout(r, 10));
+
+        expect(setBootModeSpy).toHaveBeenCalledWith("auto");
+        expect(getStatusSpy).toHaveBeenCalled();
+        expect(bootSpy).toHaveBeenCalled();
+
+        // Explicit set-vm-mode must bypass vmConfigReady and run immediately
+        let resolveDelayedDb!: (db: any) => void;
+        (openDatabase as any)
+          .mockImplementationOnce(
+            () =>
+              new Promise((resolve) => {
+                resolveDelayedDb = resolve;
+              }),
+          )
+          .mockResolvedValue({});
+        try {
+          const modePromise = onmessage({
+            data: { type: "set-vm-mode", payload: { mode: "disabled" } },
+          });
+          await new Promise((r) => setTimeout(r, 0));
+          expect(typeof resolveDelayedDb).toBe("function");
+          resolveDelayedDb({});
+          await modePromise;
+        } finally {
+          (openDatabase as any).mockReset();
         }
       });
     });

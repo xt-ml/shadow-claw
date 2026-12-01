@@ -4,6 +4,7 @@ import { BASH_DEFAULT_TIMEOUT_SEC } from "../config/config.js";
 import {
   __resolveBootConfigForTests,
   __setBootTranscriptForTests,
+  __setUnkernelLoaderForTests,
   __setVMInstanceForTests,
   attachTerminalWorkspaceAutoSync,
   bootVM,
@@ -12,12 +13,19 @@ import {
   flushVMWorkspaceToHost,
   getVMBootHostPreference,
   getVMBootModePreference,
+  getVMBootModeRevision,
+  getVMEnginePreference,
   getVMNetworkRelayURLPreference,
   getVMStatus,
+  getVMUnkernelAssetBaseUrlPreference,
+  isVMBusy,
   isVMReady,
+  normalizeVMEngine,
   setVMBootHostPreference,
   setVMBootModePreference,
+  setVMEnginePreference,
   setVMNetworkRelayURLPreference,
+  setVMUnkernelAssetBaseUrlPreference,
   shutdownVM,
   subscribeVMBootOutput,
   subscribeVMStatus,
@@ -107,6 +115,9 @@ function createReadyVM(execute, emulator, mode: "ext2" | "9p" = "ext2") {
 describe("vm wrapper", () => {
   afterEach(async () => {
     delete (global as any).fetch;
+    __setUnkernelLoaderForTests(null);
+    setVMEnginePreference("unkernel");
+    setVMUnkernelAssetBaseUrlPreference(null);
     await shutdownVM();
   });
 
@@ -766,6 +777,7 @@ describe("vm wrapper", () => {
 
     it("boots VM in 9p mode using mock V86 module", async () => {
       await shutdownVM();
+      setVMEnginePreference("v86");
       setVMBootModePreference("9p");
       const testHost = new URL("./__fixtures__", import.meta.url).href.replace(
         /\/+$/,
@@ -791,6 +803,7 @@ describe("vm wrapper", () => {
 
     it("boots VM in ext2 mode using mock V86 module", async () => {
       await shutdownVM();
+      setVMEnginePreference("v86");
       setVMBootModePreference("ext2");
       const testHost = new URL("./__fixtures__", import.meta.url).href.replace(
         /\/+$/,
@@ -811,6 +824,7 @@ describe("vm wrapper", () => {
 
     it("handles boot failure when assets are missing", async () => {
       await shutdownVM();
+      setVMEnginePreference("v86");
       setVMBootModePreference("9p");
       (global as any).fetch = jest.fn(async () => ({ ok: false }));
 
@@ -889,6 +903,7 @@ describe("vm wrapper", () => {
   describe("executeCommand and timeout recovery", () => {
     it("executes command via real executeCommand, strips ANSI codes, and handles timeout recovery", async () => {
       await shutdownVM();
+      setVMEnginePreference("v86");
       setVMBootModePreference("9p");
       const testHost = new URL("./__fixtures__", import.meta.url).href.replace(
         /\/+$/,
@@ -913,6 +928,7 @@ describe("vm wrapper", () => {
   describe("boot error handling and cancellation", () => {
     it("handles boot failure when V86 constructor is missing from imported module", async () => {
       await shutdownVM();
+      setVMEnginePreference("v86");
       setVMBootModePreference("9p");
       const missingHost = new URL(
         "./__fixtures__/assets_missing_v86",
@@ -929,6 +945,7 @@ describe("vm wrapper", () => {
 
     it("handles boot failure when module import throws", async () => {
       await shutdownVM();
+      setVMEnginePreference("v86");
       setVMBootModePreference("9p");
       setVMBootHostPreference("file:///non/existent/path");
 
@@ -1100,6 +1117,191 @@ describe("vm wrapper", () => {
       // 3. flushVMWorkspaceToHost
       const db = await openDatabase();
       await flushVMWorkspaceToHost({ db, groupId: "test-flush" });
+    });
+  });
+
+  describe("unkernel default backend integration", () => {
+    it("defaults engine to unkernel, separates mode/engine, and boots via unkernel loader", async () => {
+      await shutdownVM();
+      expect(getVMEnginePreference()).toBe("unkernel");
+      expect(normalizeVMEngine(undefined)).toBe("unkernel");
+      expect(normalizeVMEngine("v86")).toBe("v86");
+
+      const originalSuspending = (WebAssembly as any).Suspending;
+      const originalPromising = (WebAssembly as any).promising;
+      (WebAssembly as any).Suspending = function Suspending() {};
+      (WebAssembly as any).promising = function promising() {};
+
+      const mockExecute = jest.fn<any>(async (cmd: string) => ({
+        stdout: `ran:${cmd}`,
+        stderr: "",
+        exitCode: 0,
+        timedOut: false,
+      }));
+      const mockSync = jest.fn<any>(async () => {});
+      const mockFlush = jest.fn<any>(async () => {});
+      const mockSetSuspended = jest.fn<any>();
+      const mockDestroy = jest.fn<any>(async () => {});
+
+      __setUnkernelLoaderForTests(async (opts: any) => {
+        opts.onBootOutput?.("Alpine 3.24 ready\n");
+        return {
+          isReady: () => true,
+          execute: mockExecute,
+          getEmulator: () => null,
+          getEngine: () => "unkernel",
+          getMode: () => "9p",
+          syncWorkspaceFromHost: mockSync,
+          flushWorkspaceToHost: mockFlush,
+          setTerminalSuspended: mockSetSuspended,
+          createTerminalSession: (onOut) => {
+            onOut("shell# ");
+            return {
+              close: jest.fn(),
+              send: jest.fn(),
+              resize: jest.fn(),
+            };
+          },
+          destroy: mockDestroy,
+        };
+      });
+
+      try {
+        setVMBootModePreference("auto");
+        setVMUnkernelAssetBaseUrlPreference("https://cdn.example.com/uk/");
+        expect(getVMUnkernelAssetBaseUrlPreference()).toBe(
+          "https://cdn.example.com/uk/",
+        );
+
+        await bootVM();
+
+        const status = getVMStatus();
+        expect(status.ready).toBe(true);
+        expect(status.engine).toBe("unkernel");
+        expect(status.mode).toBe("9p");
+
+        const termChunks: string[] = [];
+        const session = createTerminalSession((c) => termChunks.push(c));
+        expect(isVMBusy()).toBe(true);
+        expect(termChunks.join("")).toContain("Alpine 3.24 ready");
+
+        const db = await openDatabase();
+        const out = await executeInVM("uname -m", 30, {
+          db,
+          groupId: "g-unkernel",
+        });
+        expect(out).toBe("ran:uname -m");
+        // Unkernel executes directly without v86 `cd /home/user &&` wrapping or `sync`
+        expect(mockExecute).toHaveBeenCalledTimes(1);
+        expect(mockExecute).toHaveBeenCalledWith("uname -m", 30);
+        expect(mockSync).toHaveBeenCalledTimes(1);
+        expect(mockFlush).toHaveBeenCalledTimes(1);
+        expect(mockSetSuspended).toHaveBeenNthCalledWith(1, true);
+        expect(mockSetSuspended).toHaveBeenNthCalledWith(2, false);
+
+        session.close();
+        expect(isVMBusy()).toBe(false);
+
+        await shutdownVM();
+        expect(mockDestroy).toHaveBeenCalledTimes(1);
+      } finally {
+        (WebAssembly as any).Suspending = originalSuspending;
+        (WebAssembly as any).promising = originalPromising;
+      }
+    });
+
+    it("reports explicit JSPI diagnostic error without changing preferred engine", async () => {
+      await shutdownVM();
+      const originalSuspending = (WebAssembly as any).Suspending;
+      delete (WebAssembly as any).Suspending;
+
+      try {
+        setVMEnginePreference("unkernel");
+        setVMBootModePreference("auto");
+        await bootVM();
+
+        const status = getVMStatus();
+        expect(status.ready).toBe(false);
+        expect(status.engine).toBe("unkernel");
+        expect(status.error).toContain("WebAssembly JSPI");
+        expect(getVMEnginePreference()).toBe("unkernel");
+      } finally {
+        (WebAssembly as any).Suspending = originalSuspending;
+      }
+    });
+
+    it("logs multi-line unkernel boot chunks line by line and tracks boot mode revision", async () => {
+      await shutdownVM();
+      const logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
+      const originalSuspending = (WebAssembly as any).Suspending;
+      const originalPromising = (WebAssembly as any).promising;
+      (WebAssembly as any).Suspending = function () {};
+      (WebAssembly as any).promising = function () {};
+
+      __setUnkernelLoaderForTests(async (opts: any) => {
+        opts.onBootOutput?.("line one\r\nline two\r\n");
+        return {
+          isReady: () => true,
+          execute: jest.fn<any>(),
+          getEmulator: () => null,
+          getEngine: () => "unkernel",
+          getMode: () => "9p",
+          destroy: jest.fn<any>(),
+        };
+      });
+
+      try {
+        const revBefore = getVMBootModeRevision();
+        setVMBootModePreference("auto");
+        expect(getVMBootModeRevision()).toBe(revBefore + 1);
+
+        await bootVM();
+
+        const bootLogs = logSpy.mock.calls.filter(
+          (args) => typeof args[0] === "string" && args[0].includes("[boot]"),
+        );
+        expect(bootLogs.map((args) => args[1])).toEqual([
+          "line one",
+          "line two",
+        ]);
+      } finally {
+        logSpy.mockRestore();
+        (WebAssembly as any).Suspending = originalSuspending;
+        (WebAssembly as any).promising = originalPromising;
+      }
+    });
+
+    it("reports parity Assets not found error when Unkernel assets are missing", async () => {
+      await shutdownVM();
+      const originalSuspending = (WebAssembly as any).Suspending;
+      const originalPromising = (WebAssembly as any).promising;
+      const originalFetch = globalThis.fetch;
+      (WebAssembly as any).Suspending = function () {};
+      (WebAssembly as any).promising = function () {};
+      globalThis.fetch = jest.fn<any>(async () => ({
+        ok: false,
+        status: 404,
+      })) as any;
+
+      __setUnkernelLoaderForTests(null);
+
+      try {
+        setVMEnginePreference("unkernel");
+        setVMUnkernelAssetBaseUrlPreference("http://localhost:8888");
+        setVMBootModePreference("auto");
+        await bootVM();
+
+        const status = getVMStatus();
+        expect(status.ready).toBe(false);
+        expect(status.engine).toBe("unkernel");
+        expect(status.error).toBe(
+          "Assets not found. Checked for files at /assets/v0.3.0-261130-3ef745b/.",
+        );
+      } finally {
+        globalThis.fetch = originalFetch;
+        (WebAssembly as any).Suspending = originalSuspending;
+        (WebAssembly as any).promising = originalPromising;
+      }
     });
   });
 });

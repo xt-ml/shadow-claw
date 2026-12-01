@@ -13,10 +13,13 @@ describe("handleMessage.js", () => {
   let mockFlushVMWorkspaceToHost;
   let mockGetVMStatus;
   let mockGetVMBootModePreference;
+  let mockIsVMBusy;
   let mockPost;
   let mockSetVMBootHostPreference;
   let mockSetVMBootModePreference;
+  let mockSetVMEnginePreference;
   let mockSetVMNetworkRelayURLPreference;
+  let mockSetVMUnkernelAssetBaseUrlPreference;
   let mockShutdownVM;
   let mockSubscribeVMBootOutput;
   let mockSyncVMWorkspaceFromHost;
@@ -38,10 +41,13 @@ describe("handleMessage.js", () => {
     );
     mockGetVMStatus = jest.fn();
     mockGetVMBootModePreference = jest.fn(() => "disabled");
+    mockIsVMBusy = jest.fn(() => false);
     mockPost = jest.fn();
     mockSetVMBootHostPreference = jest.fn();
     mockSetVMBootModePreference = jest.fn();
+    mockSetVMEnginePreference = jest.fn();
     mockSetVMNetworkRelayURLPreference = jest.fn();
+    mockSetVMUnkernelAssetBaseUrlPreference = jest.fn();
     mockShutdownVM = jest.fn();
     mockSubscribeVMBootOutput = jest.fn(() => jest.fn());
     mockSyncVMWorkspaceFromHost = (jest.fn() as any).mockResolvedValue(
@@ -76,10 +82,14 @@ describe("handleMessage.js", () => {
       flushVMWorkspaceToHost: mockFlushVMWorkspaceToHost,
       getVMBootModePreference: mockGetVMBootModePreference,
       getVMStatus: mockGetVMStatus,
+      isVMBusy: mockIsVMBusy,
       isVMReady: jest.fn(() => true),
       setVMBootHostPreference: mockSetVMBootHostPreference,
       setVMBootModePreference: mockSetVMBootModePreference,
+      setVMEnginePreference: mockSetVMEnginePreference,
       setVMNetworkRelayURLPreference: mockSetVMNetworkRelayURLPreference,
+      setVMUnkernelAssetBaseUrlPreference:
+        mockSetVMUnkernelAssetBaseUrlPreference,
       subscribeVMBootOutput: mockSubscribeVMBootOutput,
       syncVMWorkspaceFromHost: mockSyncVMWorkspaceFromHost,
       shutdownVM: mockShutdownVM,
@@ -683,6 +693,216 @@ describe("handleMessage.js", () => {
           text: "**Tool `javascript`**: 123\n\n**Tool `show_toast`**: toast shown",
         },
       });
+    });
+  });
+
+  describe("vm engine switching and resize", () => {
+    it("defers engine switch when VM is busy and restarts when idle", async () => {
+      (mockOpenDatabase as any).mockResolvedValue({} as any);
+      mockGetVMBootModePreference.mockReturnValue("auto");
+
+      mockIsVMBusy.mockReturnValue(true);
+      await handleMessage({
+        data: { type: "set-vm-mode", payload: { engine: "v86" } },
+      });
+      expect(mockSetVMEnginePreference).toHaveBeenCalledWith("v86");
+      expect(mockShutdownVM).not.toHaveBeenCalled();
+
+      mockIsVMBusy.mockReturnValue(false);
+      await handleMessage({
+        data: {
+          type: "set-vm-mode",
+          payload: {
+            engine: "unkernel",
+            unkernelAssetBaseUrl: "https://cdn.example.com/uk/",
+          },
+        },
+      });
+      expect(mockSetVMEnginePreference).toHaveBeenCalledWith("unkernel");
+      expect(mockSetVMUnkernelAssetBaseUrlPreference).toHaveBeenCalledWith(
+        "https://cdn.example.com/uk/",
+      );
+      expect(mockShutdownVM).toHaveBeenCalledTimes(1);
+      expect(mockBootVM).toHaveBeenCalledTimes(1);
+    });
+
+    it("forwards vm-terminal-resize to active session", async () => {
+      const db: any = {} as any;
+      const resize = jest.fn();
+      (mockOpenDatabase as any).mockResolvedValue(db);
+      (mockGetVMStatus as any).mockReturnValue({
+        ready: true,
+        booting: false,
+        bootAttempted: true,
+        error: null,
+      });
+      (mockCreateTerminalSession as any).mockReturnValue({
+        close: jest.fn(),
+        send: jest.fn(),
+        resize,
+      });
+
+      await handleMessage({
+        data: { type: "vm-terminal-open", payload: { groupId: "g1" } },
+      });
+
+      await handleMessage({
+        data: { type: "vm-terminal-resize", payload: { cols: 100, rows: 35 } },
+      });
+      expect(resize).toHaveBeenCalledWith(100, 35);
+
+      await handleMessage({
+        data: { type: "vm-terminal-close", payload: { groupId: "g1" } },
+      });
+    });
+
+    it("resolves concurrent vm-terminal-open after in-flight boot completes", async () => {
+      const db: any = {} as any;
+      (mockOpenDatabase as any).mockResolvedValue(db);
+
+      let resolveBoot!: () => void;
+      let status: any = {
+        ready: false,
+        booting: true,
+        bootAttempted: true,
+        error: null,
+      };
+      (mockGetVMStatus as any).mockImplementation(() => status);
+      mockBootVM.mockImplementationOnce(
+        () =>
+          new Promise<void>((res) => {
+            resolveBoot = () => {
+              status = {
+                ready: true,
+                booting: false,
+                bootAttempted: true,
+                error: null,
+              };
+              res();
+            };
+          }),
+      );
+      (mockCreateTerminalSession as any).mockReturnValue({
+        close: jest.fn(),
+        send: jest.fn(),
+        resize: jest.fn(),
+      });
+
+      const firstOpen = handleMessage({
+        data: { type: "vm-terminal-open", payload: { groupId: "g1" } },
+      });
+      await new Promise((r) => setTimeout(r, 0));
+
+      const secondOpen = handleMessage({
+        data: { type: "vm-terminal-open", payload: { groupId: "g2" } },
+      });
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(mockBootVM).toHaveBeenCalledTimes(1);
+      resolveBoot();
+      await Promise.all([firstOpen, secondOpen]);
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(mockCreateTerminalSession).toHaveBeenCalledTimes(1);
+      const openedCalls = (mockPost as any).mock.calls.filter(
+        ([msg]: any[]) => msg?.type === "vm-terminal-opened",
+      );
+      expect(openedCalls.length).toBeGreaterThanOrEqual(2);
+
+      await handleMessage({
+        data: { type: "vm-terminal-close", payload: { groupId: "g2" } },
+      });
+    });
+
+    it("cancels in-flight vm-terminal-open when vm-terminal-close arrives", async () => {
+      const db: any = {} as any;
+      (mockOpenDatabase as any).mockResolvedValue(db);
+      (mockCreateTerminalSession as any).mockClear();
+
+      let resolveBoot!: () => void;
+      let status: any = {
+        ready: false,
+        booting: true,
+        bootAttempted: true,
+        error: null,
+      };
+      (mockGetVMStatus as any).mockImplementation(() => status);
+      mockBootVM.mockImplementationOnce(
+        () =>
+          new Promise<void>((res) => {
+            resolveBoot = () => {
+              status = {
+                ready: true,
+                booting: false,
+                bootAttempted: true,
+                error: null,
+              };
+              res();
+            };
+          }),
+      );
+
+      const pendingOpen = handleMessage({
+        data: { type: "vm-terminal-open", payload: { groupId: "g1" } },
+      });
+      await new Promise((r) => setTimeout(r, 0));
+
+      await handleMessage({
+        data: { type: "vm-terminal-close", payload: { groupId: "g1" } },
+      });
+
+      resolveBoot();
+      await pendingOpen;
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(mockCreateTerminalSession).not.toHaveBeenCalled();
+    });
+
+    it("emits vm-terminal-closed when set-vm-mode interrupts an in-flight vm-terminal-open", async () => {
+      const db: any = {} as any;
+      (mockOpenDatabase as any).mockResolvedValue(db);
+      (mockPost as any).mockClear();
+
+      let resolveBoot!: () => void;
+      let status: any = {
+        ready: false,
+        booting: true,
+        bootAttempted: true,
+        error: null,
+      };
+      (mockGetVMStatus as any).mockImplementation(() => status);
+      mockBootVM.mockImplementationOnce(
+        () =>
+          new Promise<void>((res) => {
+            resolveBoot = () => {
+              status = {
+                ready: true,
+                booting: false,
+                bootAttempted: true,
+                error: null,
+              };
+              res();
+            };
+          }),
+      );
+
+      const pendingOpen = handleMessage({
+        data: { type: "vm-terminal-open", payload: { groupId: "g1" } },
+      });
+      await new Promise((r) => setTimeout(r, 0));
+
+      mockIsVMBusy.mockReturnValue(false);
+      await handleMessage({
+        data: { type: "set-vm-mode", payload: { mode: "9p" } },
+      });
+
+      expect(mockPost).toHaveBeenCalledWith({
+        type: "vm-terminal-closed",
+        payload: { ok: true },
+      });
+
+      resolveBoot();
+      await pendingOpen;
     });
   });
 });

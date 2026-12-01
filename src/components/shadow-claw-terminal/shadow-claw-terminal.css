@@ -70,7 +70,7 @@
   background: rgba(222, 51, 65, 0.16);
   border: 0.0625rem solid rgba(222, 51, 65, 0.3);
   border-radius: var(--shadow-claw-radius-pill);
-  color: var(--shadow-claw-important-color);
+  color: #fff;
   font-family: var(--shadow-claw-font-mono);
   font-size: 0.75rem;
   letter-spacing: 0.08em;
@@ -178,7 +178,7 @@
 .terminal__input {
   background: transparent;
   border: none;
-  color: var(--shadow-claw-on-primary);
+  color: #fff;
   font-family: var(--shadow-claw-font-mono);
   font-size: 0.8125rem;
   min-width: 0;

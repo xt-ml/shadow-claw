@@ -487,6 +487,16 @@ describe("shadow-claw-terminal", () => {
 
     expect(status?.textContent).toContain("Connected to Alpine WebVM");
 
+    orchestrator.events.emit("vm-status", {
+      ready: true,
+      booting: false,
+      bootAttempted: true,
+      engine: "unkernel",
+      mode: "9p",
+      error: null,
+    });
+    expect(status?.textContent).toBe("Connected to Alpine WebVM (Unkernel)");
+
     expect(input.disabled).toBe(false);
 
     expect(input.placeholder).toBe("Type a shell command");
@@ -723,6 +733,68 @@ describe("shadow-claw-terminal", () => {
     // 8. connectOrchestrator with null orchestrator
     element.orchestrator = null;
     element.connectOrchestrator();
+
+    document.body.removeChild(element);
+  });
+
+  it("skips attaching when disconnected before initial render settles and does not duplicate orchestrator listeners", async () => {
+    const orchestrator = createOrchestratorStub({
+      ready: false,
+      booting: true,
+    });
+    const element = new ShadowClawTerminal();
+    element.orchestrator = orchestrator;
+    document.body.appendChild(element);
+    document.body.removeChild(element);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(mockOpenTerminalSession).not.toHaveBeenCalled();
+
+    // Reconnecting orchestrator cleans up prior listeners before binding new ones
+    document.body.appendChild(element);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mockOpenTerminalSession).toHaveBeenCalledTimes(1);
+
+    element.connectOrchestrator();
+    orchestrator.events.emit("vm-terminal-output", { chunk: "single\n" });
+    const output = element.shadowRoot?.querySelector('[data-role="output"]');
+    expect(output?.textContent).toBe("single\n");
+
+    document.body.removeChild(element);
+  });
+
+  it("re-sends openTerminalSession when vm-status transitions ready asynchronously and ensureConnected unhides", async () => {
+    const orchestrator = createOrchestratorStub({
+      ready: false,
+      booting: true,
+    });
+    mockOpenTerminalSession.mockImplementation(() => {});
+
+    const element = new ShadowClawTerminal();
+    element.orchestrator = orchestrator;
+    document.body.appendChild(element);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(mockOpenTerminalSession).toHaveBeenCalledTimes(1);
+    expect(element.attachRequestedBeforeReady).toBe(true);
+
+    // Async ready transition from worker should re-send openTerminalSession
+    orchestrator.events.emit("vm-status", {
+      ready: true,
+      booting: false,
+      bootAttempted: true,
+      engine: "unkernel",
+      error: null,
+    });
+    expect(mockOpenTerminalSession).toHaveBeenCalledTimes(2);
+    expect(element.attachRequestedBeforeReady).toBe(false);
+
+    // ensureConnected triggers attach when terminal is unhidden before connect completes
+    element.connectedToWorkerTerminal = false;
+    element.terminalAttachRequested = false;
+    element.hidden = false;
+    element.ensureConnected();
+    expect(mockOpenTerminalSession).toHaveBeenCalledTimes(3);
 
     document.body.removeChild(element);
   });

@@ -36,6 +36,7 @@ const PROVIDERS: any = {
 
 jest.unstable_mockModule("../../../config/config.js", () => ({
   ASSISTANT_NAME: "example",
+  DEFAULT_VM_BOOT_HOST: "http://localhost:8888",
   CONFIG_KEYS: {
     PROVIDER: "provider",
     API_KEY: "api_key",
@@ -58,7 +59,10 @@ jest.unstable_mockModule("../../../config/config.js", () => ({
     TRANSFORMERS_JS_BACKEND: "transformers_js_backend",
     TRANSFORMERS_JS_DTYPE_STRATEGY: "transformers_js_dtype_strategy",
     TRANSFORMERS_JS_ONBOARDING_SEEN: "transformers_js_onboarding_seen",
+    VM_ENGINE: "vm_engine",
+    VM_UNKERNEL_ASSET_BASE_URL: "vm_unkernel_asset_base_url",
   },
+  DEFAULT_VM_ENGINE: "unkernel",
   DEFAULT_MAX_ITERATIONS: 50,
   DEFAULT_CONTROL_PLANE_ENABLED: false,
   DEFAULT_CONTROL_PLANE_TRANSPORT: "http",

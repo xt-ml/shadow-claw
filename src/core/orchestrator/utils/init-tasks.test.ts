@@ -345,6 +345,7 @@ interface MockInitOrchestrator {
   agentWorker?: MockWorker;
   scheduler?: { start: jest.Mock<() => void>; stop: jest.Mock<() => void> };
   vmBootMode?: string;
+  vmEngine?: string;
   streamingEnabled?: boolean;
   vmBashFullInternetAccess?: boolean;
   contextCompressionEnabled?: boolean;
@@ -716,6 +717,7 @@ describe("initTasks", () => {
       );
 
       expect(mockOrchestrator.vmBootMode).toBe("9p");
+      expect(mockOrchestrator.vmEngine).toBe("unkernel");
       expect(mockOrchestrator.streamingEnabled).toBe(false);
       expect(mockOrchestrator.vmBashFullInternetAccess).toBe(true);
       expect(mockOrchestrator.contextCompressionEnabled).toBe(true);
@@ -736,6 +738,7 @@ describe("initTasks", () => {
       );
 
       expect(mockOrchestrator.vmBootMode).toBe("disabled");
+      expect(mockOrchestrator.vmEngine).toBe("unkernel");
       expect(mockOrchestrator.streamingEnabled).toBe(true);
       expect(mockOrchestrator.vmBashFullInternetAccess).toBe(false);
       expect(mockOrchestrator.contextCompressionEnabled).toBe(false);
@@ -763,6 +766,33 @@ describe("initTasks", () => {
         mockDb,
       );
       expect(mockOrchestrator.vmBootMode).toBe("disabled");
+      expect(mockOrchestrator.vmEngine).toBe("unkernel");
+    });
+
+    it("should preserve explicit v86 engine and default absent or invalid engine to unkernel", async () => {
+      mockGetConfig.mockImplementation(async (_db, key) => {
+        if (key === CONFIG_KEYS.VM_BOOT_MODE) return "auto";
+        if (key === CONFIG_KEYS.VM_ENGINE) return "v86";
+        return undefined;
+      });
+      await initFeatureFlagsAndLimits(
+        mockOrchestrator as unknown as Orchestrator,
+        mockDb,
+      );
+      expect(mockOrchestrator.vmBootMode).toBe("auto");
+      expect(mockOrchestrator.vmEngine).toBe("v86");
+
+      mockGetConfig.mockImplementation(async (_db, key) => {
+        if (key === CONFIG_KEYS.VM_BOOT_MODE) return "disabled";
+        if (key === CONFIG_KEYS.VM_ENGINE) return "invalid-engine";
+        return undefined;
+      });
+      await initFeatureFlagsAndLimits(
+        mockOrchestrator as unknown as Orchestrator,
+        mockDb,
+      );
+      expect(mockOrchestrator.vmBootMode).toBe("disabled");
+      expect(mockOrchestrator.vmEngine).toBe("unkernel");
     });
   });
 

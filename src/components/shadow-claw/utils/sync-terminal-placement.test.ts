@@ -43,20 +43,24 @@ describe("syncTerminalPlacement", () => {
   });
 
   it("should append terminal to slot if not already there, and show it", () => {
+    terminalElement.ensureConnected = jest.fn();
     syncTerminalPlacement(shadowRoot, "chat", terminalElement, true);
 
     expect(terminalElement.parentNode).toBe(slot);
     expect(terminalElement.hidden).toBe(false);
     expect(slot.hasAttribute("hidden")).toBe(false);
     expect(terminalElement.hasAttribute("hidden")).toBe(false);
+    expect(terminalElement.ensureConnected).toHaveBeenCalledTimes(1);
   });
 
-  it("should hide terminal and slot if terminalVisible is false", () => {
+  it("should hide terminal and slot if terminalVisible is false without calling ensureConnected", () => {
+    terminalElement.ensureConnected = jest.fn();
     syncTerminalPlacement(shadowRoot, "chat", terminalElement, false);
 
     expect(terminalElement.hidden).toBe(true);
     expect(slot.getAttribute("hidden")).toBe("hidden");
     expect(terminalElement.getAttribute("hidden")).toBe("hidden");
+    expect(terminalElement.ensureConnected).not.toHaveBeenCalled();
   });
 
   it("should not append if terminal is already in slot", () => {

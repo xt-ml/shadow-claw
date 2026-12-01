@@ -1,100 +1,53 @@
 # WebVM
 
-> An optional v86-based Alpine Linux VM running in the Web Worker, providing a real
-> bash environment when the just-bash JS shell emulator isn't sufficient.
+> An optional Alpine Linux VM running in the Web Worker, providing a real
+> Linux bash environment when the `just-bash` JS shell emulator isn't sufficient.
+> Uses **Unkernel** (Linux 7.3 in WebAssembly + aarch64 userland) by default,
+> with **v86** retained as a compatibility backend.
 
-**Source:** `src/shell/vm.ts`
+**Source:** `src/shell/vm.ts` · `src/shell/unkernel-vm.ts` · `src/shell/unkernel-assets.ts`
 
-## Boot Modes
+## Backends & Boot Modes
+
+WebVM separates **enablement / v86 asset mode** (`VM_BOOT_MODE`, defaulting to `"disabled"`) from **backend engine selection** (`VM_ENGINE`, defaulting to `"unkernel"`).
 
 ```mermaid
 flowchart TD
   A[VM Boot Mode] --> B{Mode?}
-  B -->|disabled| C[JS shell only]
-  B -->|auto| D{9p assets exist?}
-  D -->|yes| E[Boot 9p]
-  D -->|no| F{ext2 assets exist?}
-  F -->|yes| G[Boot ext2]
-  F -->|no| C
-  B -->|9p| H{9p assets exist?}
-  H -->|yes| E
-  H -->|no| C
-  B -->|ext2| I{ext2 assets exist?}
-  I -->|yes| G
-  I -->|no| C
+  B -->|disabled| C[just-bash JS shell only]
+  B -->|auto / 9p / ext2| D{VM_ENGINE?}
+  D -->|unkernel default| E{WebAssembly JSPI supported?}
+  E -->|yes| F[Boot Unkernel Alpine aarch64 + 9p]
+  E -->|no| C
+  D -->|v86 compatibility| G{9p or ext2 assets exist?}
+  G -->|yes| H[Boot v86 Alpine x86]
+  G -->|no| C
 ```
 
-### ext2 Mode
+### Unkernel Backend (Default)
 
-Full filesystem image on disk. Requires 7 asset files served from `${bootHost}/assets/v86.ext2/`:
+- **Runtime requirements:** Requires WebAssembly JSPI (`WebAssembly.Suspending` and `WebAssembly.promising`) — Chrome/Edge 137+, Firefox 153+, Safari 27+. When JSPI is absent, WebVM reports an explicit diagnostic error and `bash` falls back to `just-bash` (without silently switching the saved engine).
+- **Hosted runtime assets (MIT SDK + separate GPL-2.0 kernel):** ShadowClaw loads only the hosted MIT ESM entry (`web.mjs`), fetches `alpine.erofs` via plain `GET` into a read-only in-memory `BlockDevice` (avoiding cross-origin HTTP `Range` requirements), and passes explicit URLs for `unkernel.wasm` and the distro via `resolveUnkernelAssetUrls()`. Like `VM_BOOT_HOST` for v86, `VM_UNKERNEL_ASSET_BASE_URL` defaults to `"http://localhost:8888"` (falling back to the app's deployed host when saved empty) and expects `web.mjs`, `unkernel.wasm`, and `alpine.erofs` under `/assets/v0.3.0-261130-3ef745b/`. Before booting, `bootUnkernelVM()` checks those assets via `HEAD` and reports `Assets not found. Checked for files at /assets/v0.3.0-261130-3ef745b/.` if absent. The `unkernel` npm package is never bundled into ShadowClaw.
+- **Boot Readiness & Execution/Terminal:** `createUnkernelVM()` verifies guest userspace readiness with `/bin/sh -c true` under an `AbortController` boot timeout before reporting `ready: true`. `vm.exec()` runs `/bin/sh -c` in `/home/user` with timeout enforcement; `vm.spawn()` provides a streamed PTY with resize support and pull-based backpressure.
+- **Workspace 9p/OPFS Bridge:** `UnkernelWorkspaceBridge` mounts a `MemoryFs` at `/home/user` over 9p, enforces strict group-root isolation when switching `groupId`, rejects path traversal, and synchronizes OPFS ↔ guest files bidirectionally. Host-to-guest updates account for the 9p metadata cache window (~1 s).
+- **Network Policy:** Default-deny (`net: undefined` when `VM_BASH_FULL_INTERNET_ACCESS` is `false`), leaving only guest loopback (`127.0.0.1`). Private/loopback Wisp proxy hosts are rejected when checking outbound proxy URLs.
+- **Static Caching & Service Worker Exclusion:** Express static middleware serves `/assets/v0.3.0-261130-3ef745b/` (and `/assets/unkernel/`) with `Cache-Control: public, max-age=31536000, immutable`, while Workbox excludes those Unkernel asset paths (and `/unkernel/assets/`) from runtime JS/chunk caches.
 
-| File                 | Description                  |
-| -------------------- | ---------------------------- |
-| `alpine-rootfs.ext2` | Alpine Linux root filesystem |
-| `bzImage`            | Linux kernel                 |
-| `initrd`             | Initial RAM disk             |
-| `v86.wasm`           | v86 WebAssembly binary       |
-| `libv86.mjs`         | v86 JavaScript glue          |
-| `seabios.bin`        | BIOS firmware                |
-| `vgabios.bin`        | VGA BIOS firmware            |
+### v86 Compatibility Backend
 
-### 9p Mode
+Users can select **v86 (Compatibility)** in **Settings → WebVM** (for browsers without JSPI or legacy x86 disk workflows):
 
-Flat manifest + virtio filesystem bridge. Lighter-weight, faster iteration during development. Uses a JSON manifest (`alpine-fs.json`) and flat directory of root filesystem files.
-
-Assets served from `${bootHost}/assets/v86.9pfs/`.
-
-**Auto mode** prefers 9p if available, falls back to ext2.
-
-## Boot Lifecycle
-
-```mermaid
-sequenceDiagram
-  participant W as Worker
-  participant VM as v86 Emulator
-  participant S as Serial Port
-
-  W->>W: 1. Check assets exist at boot host
-  W->>W: 2. Dynamic import libv86.mjs
-  W->>VM: 3. new V86({...config})
-  VM->>S: 4. Boot output (kernel, init, services)
-  W->>W: 5. waitForSerial("login:", 600s)
-  W->>VM: 6. Send "root\n" (auto-login)
-  W->>W: 7. waitForSerial("# ", 60s)
-  W->>VM: 8. mkdir -p /workspace (9p only)
-  W->>W: 9. Ready! Store emulator, emit VMStatus
-```
+- **ext2 Mode:** Full filesystem image on disk. Requires 7 asset files served from `${bootHost}/assets/v86.ext2/` (`alpine-rootfs.ext2`, `bzImage`, `initrd`, `v86.wasm`, `libv86.mjs`, `seabios.bin`, `vgabios.bin`).
+- **9p Mode:** Flat manifest + virtio filesystem bridge (`alpine-fs.json` + `alpine-rootfs-flat/` served from `${bootHost}/assets/v86.9pfs/`).
+- **Auto mode** prefers 9p if available and falls back to ext2.
 
 ## Exclusivity Guard
 
-The VM coordinates access between interactive terminal sessions and `bash` tool execution via an `activeUsage` lock:
+Both backends coordinate access between interactive terminal sessions and `bash` tool execution via `activeUsage`:
 
 ```text
 activeUsage: 'command' | 'terminal' | null
 ```
-
-### Command execution during terminal session
-
-```mermaid
-sequenceDiagram
-  participant T as Terminal Session
-  participant VM as VM
-  participant C as Command (bash tool)
-
-  Note over T: activeUsage = 'terminal'
-  C->>VM: executeInVM(command)
-  Note over VM: Suspend terminal output
-  VM->>VM: detach terminal listener
-  Note over VM: activeUsage = 'command'
-  VM->>VM: Execute command
-  VM->>VM: Sync workspace
-  Note over VM: Restore terminal
-  VM->>VM: attach terminal listener
-  Note over VM: activeUsage = 'terminal'
-  T->>T: Output resumes
-```
-
-### Lock states
 
 | Current `activeUsage` | Tool `bash` call                    | Terminal `open`        |
 | --------------------- | ----------------------------------- | ---------------------- |
@@ -102,66 +55,30 @@ sequenceDiagram
 | `'command'`           | Error: "VM busy"                    | Error: "VM busy"       |
 | `'terminal'`          | Suspend terminal → execute → resume | Reuse existing session |
 
-## Terminal Bridge
+Switching `VM_ENGINE` while `activeUsage !== null` updates the saved preference and takes effect on the next boot/restart rather than interrupting an active command or terminal.
 
-Interactive terminal sessions connect the UI terminal component to the VM's serial port.
+## Terminal Bridge & 9p Workspace Sync
 
-### Creating a session
-
-```ts
-createTerminalSession(onOutput: (chunk: string) => void) → { close() }
-```
-
-1. Check no conflicting `activeUsage`
-2. Replay `pendingBootTranscript` (shows boot output on attach)
-3. Set `activeUsage = 'terminal'`
-4. Attach serial output listener → calls `onOutput(chunk)` per byte
-
-### Sending input
-
-```ts
-sendTerminalInput(data: string): void
-```
-
-Writes stdin bytes to the VM's serial port.
-
-### Closing
-
-```ts
-closeTerminalSession(): void
-```
-
-Detach listener, set `activeUsage = null`, flush workspace back to host.
-
-## 9p Workspace Sync
-
-In 9p mode, the VM's `/workspace` directory is a virtio mount point. Sync operations bridge files between the OPFS workspace and the VM filesystem:
+Interactive terminal sessions connect `<shadow-claw-terminal>` to the worker-owned backend PTY or v86 serial port (`vm-terminal-open`, `vm-terminal-input`, `vm-terminal-resize`, `vm-terminal-close`).
 
 | Direction | Operation                                 | Worker Message       |
 | --------- | ----------------------------------------- | -------------------- |
-| Host → VM | Push OPFS files into VM `/workspace`      | `vm-workspace-sync`  |
-| VM → Host | Pull VM `/workspace` changes back to OPFS | `vm-workspace-flush` |
-
-**Auto-sync:** Terminal-driven 9p auto-sync only flushes when workspace-affecting commands complete (detected by tracking terminal output for command prompts). Idle background write events are ignored.
-
-The Files page exposes manual sync controls when VM mode is `9p`:
-
-- **Host → VM** button: requests `vm-workspace-sync`
-- **VM → Host** button: requests `vm-workspace-flush`
+| Host → VM | Push OPFS files into VM `/home/user`      | `vm-workspace-sync`  |
+| VM → Host | Pull VM `/home/user` changes back to OPFS | `vm-workspace-flush` |
 
 ## Configuration
 
-| Config Key             | Default                       | Range                            | Purpose                   |
-| ---------------------- | ----------------------------- | -------------------------------- | ------------------------- |
-| `VM_BOOT_MODE`         | `"disabled"`                  | `disabled`, `auto`, `9p`, `ext2` | Boot mode selection       |
-| `VM_BOOT_HOST`         | `"http://localhost:8888"`     | URL                              | Asset server root         |
-| `VM_BASH_TIMEOUT_SEC`  | `900` (15 min)                | 1–1800                           | Command execution timeout |
-| `VM_NETWORK_RELAY_URL` | `"wss://relay.widgetry.org/"` | WebSocket URL                    | VM network relay          |
+| Config Key                   | Default                       | Range / Values                   | Purpose                                                       |
+| ---------------------------- | ----------------------------- | -------------------------------- | ------------------------------------------------------------- |
+| `VM_ENGINE`                  | `"unkernel"`                  | `"unkernel"`, `"v86"`            | WebVM backend selection                                       |
+| `VM_BOOT_MODE`               | `"disabled"`                  | `disabled`, `auto`, `9p`, `ext2` | Enablement & v86 image mode                                   |
+| `VM_UNKERNEL_ASSET_BASE_URL` | `"http://localhost:8888"`     | HTTP(S) URL                      | Unkernel asset server root (`/assets/v0.3.0-261130-3ef745b/`) |
+| `VM_BOOT_HOST`               | `"http://localhost:8888"`     | URL                              | v86 asset server root                                         |
+| `VM_BASH_TIMEOUT_SEC`        | `900` (15 min)                | 1–1800                           | Command execution timeout                                     |
+| `VM_NETWORK_RELAY_URL`       | `"wss://relay.widgetry.org/"` | WebSocket URL                    | v86 network relay                                             |
 
-## Eager Boot
+## Eager Boot, Lazy Worker Startup & Fallback to JS Shell
 
-`src/worker/worker.ts` eagerly boots the VM on startup using persisted preferences. This means the VM is ready by the time the user sends their first bash command. Boot failures are logged but don't block the worker message loop.
-
-## Fallback to JS Shell
-
-When the VM is unavailable (disabled, failed to boot, busy), the `bash` tool falls back to the just-bash shell evaluation engine. A warning toast is shown to the user. The next command attempt will try the VM again.
+- **Config hydration before message dispatch:** `src/worker/worker.ts` awaits IndexedDB hydration (`vmConfigReady` reading `VM_BOOT_MODE`, `VM_ENGINE`, `VM_UNKERNEL_ASSET_BASE_URL`, `VM_BOOT_HOST`, and `VM_NETWORK_RELAY_URL`) before dispatching incoming messages other than explicit `set-vm-mode` overrides, preventing early `vm-terminal-open` or `invoke` messages from racing against the default `"disabled"` boot mode after a page reload.
+- **Boot triggers:** The worker eagerly boots on startup when persisted `VM_BOOT_MODE` is `"9p"` or `"ext2"`, and defers `"auto"` boot until the first visible `<shadow-claw-terminal>` attach or `bash` tool call. When the worker is lazily deferred (e.g., on Pages/Files routes), `openTerminalSession()` and non-disabled `setVMBootMode()` / WebVM setting updates invoke `orchestrator.ensureWorkerReady()` before posting messages.
+- **Fallback:** When WebVM is disabled, JSPI is unsupported, or boot fails, the `bash` tool falls back to `just-bash` with a clear status reason.

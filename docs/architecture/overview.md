@@ -15,21 +15,21 @@ Inference routes across in-browser models (Transformers.js defaulting out-of-the
 
 **Stack at a glance:**
 
-| Layer         | Technology                                                                                                 |
-| ------------- | ---------------------------------------------------------------------------------------------------------- |
-| Language      | TypeScript (`.ts`) — all source files                                                                      |
-| Build         | Rolldown (frontend, worker, service workers, server, headless agent, Electron)                             |
-| UI            | Native Web Components + Shadow DOM                                                                         |
-| Reactivity    | TC39 Signals via `signal-polyfill`                                                                         |
-| State         | IndexedDB (browser) / SQLite via `node:sqlite` (headless CLI)                                              |
-| Files         | OPFS (browser) / `NodeFsDirectoryHandle` via `node:fs` (headless CLI)                                      |
-| Agent Runtime | Web Worker (`dist/public/agent.worker.js`) / Node.js headless agent participant (`dist/headless-agent.js`) |
-| Shell         | `just-bash` POSIX emulator + WebVM (v86) in browser; native `node:child_process` in headless CLI           |
-| Git           | isomorphic-git + native filesystem handles                                                                 |
-| PWA           | Service Worker (Workbox) + Web Push                                                                        |
-| Server        | Express (`src/server/` package)                                                                            |
-| Desktop       | Electron (`electron/main.ts` → `dist/electron/main.cjs`)                                                   |
-| Testing       | Jest (unit, `*.test.ts`, headless tests) + Playwright (E2E, `e2e/*.test.ts`)                               |
+| Layer         | Technology                                                                                                                        |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Language      | TypeScript (`.ts`) — all source files                                                                                             |
+| Build         | Rolldown (frontend, worker, service workers, server, headless agent, Electron)                                                    |
+| UI            | Native Web Components + Shadow DOM                                                                                                |
+| Reactivity    | TC39 Signals via `signal-polyfill`                                                                                                |
+| State         | IndexedDB (browser) / SQLite via `node:sqlite` (headless CLI)                                                                     |
+| Files         | OPFS (browser) / `NodeFsDirectoryHandle` via `node:fs` (headless CLI)                                                             |
+| Agent Runtime | Web Worker (`dist/public/agent.worker.js`) / Node.js headless agent participant (`dist/headless-agent.js`)                        |
+| Shell         | `just-bash` POSIX emulator + WebVM (Unkernel default / v86 compatibility) in browser; native `node:child_process` in headless CLI |
+| Git           | isomorphic-git + native filesystem handles                                                                                        |
+| PWA           | Service Worker (Workbox) + Web Push                                                                                               |
+| Server        | Express (`src/server/` package)                                                                                                   |
+| Desktop       | Electron (`electron/main.ts` → `dist/electron/main.cjs`)                                                                          |
+| Testing       | Jest (unit, `*.test.ts`, headless tests) + Playwright (E2E, `e2e/*.test.ts`)                                                      |
 
 ## Architecture Diagram
 
@@ -78,7 +78,7 @@ The LLM tool-use loop runs in a dedicated Web Worker. This means:
 
 - The UI thread never blocks during LLM calls or tool execution
 - Default browser provider (`transformers_js_browser`) executes in-browser inference with transparent CPU/WASM fallback
-- The VM (v86) runs in the worker, fully isolated from the UI
+- The WebVM (Unkernel / v86) runs in the worker, fully isolated from the UI
 - Cancellation is clean — abort the worker's `AbortController`
 
 ### 4. Co-located component assets

@@ -119,7 +119,7 @@ Real AST POSIX parsing with loops (`for`, `while`), string manipulations, and co
 
 ## Timeout
 
-Commands are constrained by `timeoutSec` (default 30 seconds). For long-running operations via WebVM, the `VM_BASH_TIMEOUT_SEC` config key controls the timeout (default 900s / 15 minutes).
+Commands are constrained by `timeoutSec` (default 30 seconds). For long-running operations via WebVM (Unkernel default or v86 compatibility), the `VM_BASH_TIMEOUT_SEC` config key controls the timeout (default 900s / 15 minutes). When WebVM is disabled (`VM_BOOT_MODE = "disabled"`), unsupported (e.g., missing WebAssembly JSPI for Unkernel), or fails to boot, `bash` falls back transparently to `just-bash`. See [WebVM](vm.md) for backend details.
 
 ## Network Access Control
 

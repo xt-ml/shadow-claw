@@ -39,10 +39,11 @@ Connections use the credential store (same vault as API keys):
 
 ### Supported Transports
 
-| Transport | How it works                                | Use case                    |
-| --------- | ------------------------------------------- | --------------------------- |
-| `stdio`   | Subprocess execution via `bash` tool        | Local CLI-based MCP servers |
-| `sse`     | Native browser `fetch()` with SSE streaming | HTTP-accessible MCP servers |
+| Transport         | How it works                                                                                        | Use case                                    |
+| ----------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| `streamable_http` | Browser `fetch()` sends JSON-RPC requests over HTTP; JSON and SSE-formatted responses are accepted. | Remote MCP servers exposing Streamable HTTP |
+
+The remote MCP client does not support `stdio` or the standalone legacy `sse` transport. Receiving an SSE-formatted response over Streamable HTTP does not mean the standalone SSE transport is supported.
 
 ### JSON-RPC Flow
 
@@ -280,4 +281,4 @@ For setup and integration:
 
 - Remote MCP calls are subject to browser request timeouts (typically 30-60 seconds)
 - Optimize tool execution on the server side or add connection-level caching
-- Consider `stdio` transport for local servers (faster than HTTP)
+- Use a server that exposes the Streamable HTTP transport and is reachable from the browser

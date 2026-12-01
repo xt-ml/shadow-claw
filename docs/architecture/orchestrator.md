@@ -213,13 +213,14 @@ Both client-side scheduler and server-side push triggers use the same guard set.
 
 The orchestrator provides wrapper methods for VM terminal communication:
 
-| Method                            | Worker Message       |
-| --------------------------------- | -------------------- |
-| `openTerminalSession(groupId)`    | `vm-terminal-open`   |
-| `sendTerminalInput(data)`         | `vm-terminal-input`  |
-| `closeTerminalSession(groupId)`   | `vm-terminal-close`  |
-| `syncTerminalWorkspace(groupId)`  | `vm-workspace-sync`  |
-| `flushTerminalWorkspace(groupId)` | `vm-workspace-flush` |
+| Method                              | Worker Message       |
+| ----------------------------------- | -------------------- |
+| `openTerminalSession(groupId)`      | `vm-terminal-open`   |
+| `sendTerminalInput(data)`           | `vm-terminal-input`  |
+| `resizeTerminalSession(cols, rows)` | `vm-terminal-resize` |
+| `closeTerminalSession(groupId)`     | `vm-terminal-close`  |
+| `syncTerminalWorkspace(groupId)`    | `vm-workspace-sync`  |
+| `flushTerminalWorkspace(groupId)`   | `vm-workspace-flush` |
 
 ## Public API
 
@@ -232,7 +233,7 @@ Key operations include:
 - **Channels & Rooms:** `submitMessage`, `setChannelEnabled`, `createRoom`, `inviteToRoom` (`src/core/orchestrator/utils/operations/channel.ts`, `room.ts`)
 - **Settings:** `setMaxIterations`, `setStreamingEnabled`, `setProxyUrl` (`src/core/orchestrator/utils/settings.ts`)
 - **Pages & Static Site:** `reorderPages`, `setDefaultPinnedPage`, `effectiveDefaultPage`, `seedStaticMainSite`, `suppressPage`/`unsuppressPage` (`src/stores/orchestrator.ts`, `src/storage/static-main-site.ts`, `src/storage/suppressed-pages.ts`)
-- **VM/Terminal:** `setVMBootMode`, `openTerminalSession`, `sendTerminalInput` (`src/core/orchestrator/utils/operations/vm.ts`)
+- **VM/Terminal:** `setVMBootMode`, `setVMEngine`, `setVMUnkernelAssetBaseUrl`, `openTerminalSession`, `sendTerminalInput`, `resizeTerminalSession` (`src/core/orchestrator/utils/operations/vm.ts`)
 - **Tasks:** `syncTaskToServer`, `deleteTaskFromServer`, `shouldStartLocalScheduler` (`src/core/orchestrator/utils/operations/task.ts`)
 
 Initialization is handled by modular setup functions (`initCoreConfig`, `initChannelsAndRooms`, `initWorkerAndScheduler`) coordinated during app startup. Non-critical tasks (such as background model registry fetching and full static site manifest syncing) are deferred via `requestIdleCallback` during `initTasks` (`src/core/orchestrator/utils/init-tasks.ts`) to maintain immediate UI responsiveness.
@@ -241,7 +242,7 @@ Initialization is handled by modular setup functions (`initCoreConfig`, `initCha
 
 To avoid spinning up the agent worker, channel registry, and secondary data stores (chat history, tasks, files) when the user interface only displays the Pages sidebar — a common static-site publishing scenario — both `Orchestrator.init()` and `OrchestratorStore.init()` read sidebar visibility from IndexedDB (`CONFIG_KEYS.SIDEBAR_CHAT_HIDDEN`, `CONFIG_KEYS.SIDEBAR_TASKS_HIDDEN`, `CONFIG_KEYS.SIDEBAR_FILES_HIDDEN`) and `shadow-claw.config.json` (`sidebar.chatHidden`, `sidebar.tasksHidden`, `sidebar.filesHidden`) before initiating any deferred setup:
 
-- **Worker initialization** (`initWorkerAndScheduler`): Skipped entirely on static sites or deferred 15 s when both chat and tasks sidebars are hidden.
+- **Worker initialization** (`initWorkerAndScheduler`): Skipped entirely on static sites or deferred 15 s when both chat and tasks sidebars are hidden. `ensureWorkerReady()` deduplicates concurrent initialization via `workerReadyPromise` and is invoked on-demand by `openTerminalSession()` and WebVM configuration updates (`setVMBootMode`, `setVMEngine`, `setVMUnkernelAssetBaseUrl`, `setVMBootHost`, `setVMNetworkRelayURL`).
 - **Channel setup** (`initChannelsAndRooms` + `browserChat.onDisplay`): Skipped when both chat and tasks are hidden; a `channelsInitialized` flag on the `Orchestrator` instance prevents double-init if `ensureWorkerReady()` is later called on-demand.
 - **Tools & WebMCP sync** (`toolsStore.load`, `syncWebMcpRegistration`): Also gated on the same `areChatAndTasksHidden` flag, preventing unnecessary IndexedDB reads and MCP registration on pages-only deployments.
 - **Secondary store loads** in `OrchestratorStore` (`loadHistory`, `loadTasks`, `loadFiles`): Each data-load is individually gated — `loadHistory` is skipped when chat is hidden (unless `activePage === "chat"`), `loadTasks` when tasks are hidden, and `loadFiles` when files are hidden — covering both the deferred background path and the immediate await path.

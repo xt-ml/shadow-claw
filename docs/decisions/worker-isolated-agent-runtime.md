@@ -10,7 +10,7 @@ The core of ShadowClaw is an LLM agent that:
 1. Makes HTTP requests to cloud providers
 2. Executes arbitrary code (`bash`, `javascript` tools)
 3. Reads and writes files via OPFS
-4. Optionally runs a full Alpine Linux VM (v86 WebAssembly)
+4. Optionally runs a full Alpine Linux VM (Unkernel / v86 WebAssembly)
 
 If all of this ran on the main thread, the browser UI would freeze during LLM calls, bash execution, or VM operations. The question was how to isolate the agent runtime.
 
@@ -63,7 +63,7 @@ graph TD
 
 ### Worker ownership of the VM
 
-The WebVM (v86) is **worker-owned**. This was an explicit choice:
+The WebVM (Unkernel / v86) is **worker-owned**. This was an explicit choice:
 
 - The VM is compute-intensive (WASM) — it would block the main thread if run there
 - SharedArrayBuffer is unavailable in many contexts (COEP/COOP headers required)

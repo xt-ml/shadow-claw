@@ -1,6 +1,6 @@
 import type { ProviderConfig } from "../../config/config.js";
 import type { ShadowClawDatabase } from "../../db/db.js";
-import type { VMBootMode, VMStatus } from "../../shell/vm.js";
+import type { VMBootMode, VMEngine, VMStatus } from "../../shell/vm.js";
 import type { OrchestratorDisplayState } from "../../stores/orchestrator.js";
 import type { BrowserChatChannel } from "../../subsystems/channels/browser-chat.js";
 import type { ChannelRegistry } from "../../subsystems/channels/channel-registry.js";
@@ -19,6 +19,7 @@ export interface OrchestratorState {
   agentWorker: Worker | null;
   assistantName: string;
   db: ShadowClawDatabase | null;
+  ensureWorkerReady?: () => Promise<void>;
   events: EventBus;
   router: Router | null;
   state: OrchestratorDisplayState;
@@ -110,6 +111,7 @@ export interface OrchestratorState {
   transformersProgressPollers: Map<string, number>;
   vmBashFullInternetAccess: boolean;
   vmBootMode: VMBootMode;
+  vmEngine: VMEngine;
   vmStatus: VMStatus;
 
   // ── WebMCP ────────────────────────────────────────────────────────────────

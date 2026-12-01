@@ -12,11 +12,21 @@
 /// <reference lib="dom" />
 import {
   BASH_DEFAULT_TIMEOUT_SEC,
+  DEFAULT_VM_ENGINE,
   DEFAULT_VM_NETWORK_RELAY_URL,
 } from "../config/config.js";
 import { ShadowClawDatabase } from "../db/db.js";
 import { getGroupDir } from "../storage/get-group-dir.js";
 import { getStorageRoot, getStorageStatus } from "../storage/storage.js";
+import {
+  DEFAULT_UNKERNEL_ASSET_BASE_URL,
+  UNKERNEL_ASSETS_SUBPATH,
+  resolveUnkernelAssetUrls,
+} from "./unkernel-assets.js";
+import {
+  checkUnkernelRuntimeSupport,
+  createUnkernelVM,
+} from "./unkernel-vm.js";
 
 export interface V86BootConfig {
   mode: VMBootMode;
@@ -39,11 +49,32 @@ export interface VMResult {
   timedOut: boolean;
 }
 
+export type VMEngine = "unkernel" | "v86";
+
+export function normalizeVMEngine(engine: unknown): VMEngine {
+  return engine === "v86" ? "v86" : "unkernel";
+}
+
 export interface VMInstance {
   isReady: () => boolean;
-  execute: (command: string, timeoutSec: number) => Promise<VMResult>;
+  execute: (
+    command: string,
+    timeoutSec: number,
+    signal?: AbortSignal,
+  ) => Promise<VMResult>;
   getEmulator: () => any;
+  getEngine?: () => VMEngine;
   getMode: () => "ext2" | "9p";
+  createTerminalSession?: (
+    onOutput: (chunk: string) => void,
+  ) => VMTerminalSession;
+  syncWorkspaceFromHost?: (context: VMExecuteContext) => Promise<void>;
+  flushWorkspaceToHost?: (context: VMExecuteContext) => Promise<void>;
+  attachWorkspaceAutoSync?: (
+    context: VMExecuteContext,
+    onFlushed: (() => void) | null,
+  ) => (() => void) | null;
+  setTerminalSuspended?: (suspended: boolean) => void;
   destroy: () => void | Promise<void>;
 }
 
@@ -59,12 +90,14 @@ export interface VMStatus {
   booting: boolean;
   bootAttempted: boolean;
   error: string | null;
+  engine?: VMEngine;
   mode?: "ext2" | "9p" | null;
 }
 
 export interface VMTerminalSession {
   close: () => void;
   send: (data: string) => void;
+  resize?: (cols: number, rows: number) => void;
 }
 
 export interface TerminalAutoSyncState {
@@ -107,6 +140,8 @@ const workspaceFlushTimers: Map<
 > = new Map();
 
 let activeEmulator: any = null; // Track emulator for cleanup on failure
+let activeEngine: VMEngine | null = null;
+let activeInstanceSession: VMTerminalSession | null = null;
 let activeMode: "ext2" | "9p" | null = null;
 let activeUsage: "command" | "terminal" | null = null;
 let bootAttempted = false;
@@ -119,12 +154,16 @@ let liveBootTranscript: string = "";
 let pendingBootTranscript: string = "";
 let preferredBootHost: string | null = null;
 let preferredBootMode: VMBootMode = "disabled";
+let preferredEngine: VMEngine = DEFAULT_VM_ENGINE;
 let preferredNetworkRelayURL: string = DEFAULT_VM_NETWORK_RELAY_URL;
+let preferredUnkernelAssetBaseUrl: string | null = null;
 let suppressBootTranscriptReplay: boolean = false;
 let terminalAutoSyncState: TerminalAutoSyncState | null = null;
 let terminalOutputAttached: boolean = false;
 let terminalOutputListener: ((byte: number) => void) | null = null;
 let terminalSuspended: boolean = false;
+let unkernelLoaderOverride: typeof createUnkernelVM | null = null;
+let vmBootModeRevision = 0;
 
 function isCurrentBoot(bootToken: number): boolean {
   return bootToken === bootGeneration;
@@ -217,10 +256,14 @@ export async function executeInVM(
       : status.booting
         ? "\nReason: VM is still booting in the background..."
         : "";
+    const engine = status.engine ?? preferredEngine;
+    const assetHint =
+      engine === "unkernel"
+        ? "The Unkernel VM requires WebAssembly JSPI and hosted runtime assets"
+        : "The VM requires local assets served at /assets/ (alpine-fs.json, libv86.mjs, etc)";
 
     return (
-      "Error: WebVM is not available. The VM requires local assets " +
-      "served at /assets/ (alpine-fs.json, libv86.mjs, etc). " +
+      `Error: WebVM is not available. ${assetHint}. ` +
       'Use the "javascript" tool for code execution, or the "fetch_url" tool for HTTP requests.' +
       detail
     );
@@ -232,10 +275,15 @@ export async function executeInVM(
 
   let resumeTerminalWhenDone = false;
   const emulator = instance.getEmulator();
+  const isUnkernel = instance.getEngine?.() === "unkernel";
 
   if (activeUsage === "terminal") {
-    terminalSuspended = true;
-    detachActiveTerminalOutputListener(emulator);
+    if (instance.setTerminalSuspended) {
+      instance.setTerminalSuspended(true);
+    } else {
+      terminalSuspended = true;
+      detachActiveTerminalOutputListener(emulator);
+    }
     activeUsage = "command";
     resumeTerminalWhenDone = true;
   } else {
@@ -243,37 +291,59 @@ export async function executeInVM(
   }
 
   try {
-    if (instance.getMode() === "9p" && context && context.groupId) {
-      try {
-        await syncHostWorkspaceToVM(emulator, context);
-      } catch (err) {
-        console.warn("[WebVM] Failed to seed host workspace into 9p VM:", err);
+    if (context && context.groupId) {
+      if (instance.syncWorkspaceFromHost) {
+        try {
+          await instance.syncWorkspaceFromHost(context);
+        } catch (err) {
+          console.warn("[WebVM] Failed to sync host workspace to VM:", err);
+        }
+      } else if (instance.getMode() === "9p") {
+        try {
+          await syncHostWorkspaceToVM(emulator, context);
+        } catch (err) {
+          console.warn(
+            "[WebVM] Failed to seed host workspace into 9p VM:",
+            err,
+          );
+        }
       }
     }
 
-    // In 9p mode, prefix user commands with `cd /home/user` so they execute
+    // In v86 9p mode, prefix user commands with `cd /home/user` so they execute
     // in the workspace directory (matching just-bash's /home/user prefix).
+    // Unkernel runs exec directly with cwd: "/home/user".
     const wrappedCommand =
-      instance.getMode() === "9p" ? `cd /home/user && ${command}` : command;
+      !isUnkernel && instance.getMode() === "9p"
+        ? `cd /home/user && ${command}`
+        : command;
     const result = await instance.execute(wrappedCommand, timeoutSec);
 
-    if (instance.getMode() === "9p" && context && context.groupId) {
-      // Run `sync` in the guest before reading the JS-side 9p FS.
-      // The command may have left pending virtio-9p TWRITE/TCLUNK requests in
-      // v86's virtio queue that haven't been processed by the JS 9p server yet
-      // (the serial marker fires before the virtio queue drains). `sync` is a
-      // blocking syscall from the guest's perspective — it only returns after
-      // the kernel has fully flushed all pending I/O to every mounted FS,
-      // which forces v86 to process those virtio-9p requests synchronously.
-      // Without this, fs9p.read_dir() misses files written by the command.
-      await instance.execute("sync", 10).catch(() => {});
-      try {
-        await syncVMWorkspaceToHost(emulator, context);
-      } catch (err) {
-        console.warn(
-          "[WebVM] Failed to sync 9p VM workspace back to host:",
-          err,
-        );
+    if (context && context.groupId) {
+      if (instance.flushWorkspaceToHost) {
+        try {
+          await instance.flushWorkspaceToHost(context);
+        } catch (err) {
+          console.warn("[WebVM] Failed to flush VM workspace to host:", err);
+        }
+      } else if (instance.getMode() === "9p") {
+        // Run `sync` in the guest before reading the JS-side 9p FS.
+        // The command may have left pending virtio-9p TWRITE/TCLUNK requests in
+        // v86's virtio queue that haven't been processed by the JS 9p server yet
+        // (the serial marker fires before the virtio queue drains). `sync` is a
+        // blocking syscall from the guest's perspective — it only returns after
+        // the kernel has fully flushed all pending I/O to every mounted FS,
+        // which forces v86 to process those virtio-9p requests synchronously.
+        // Without this, fs9p.read_dir() misses files written by the command.
+        await instance.execute("sync", 10).catch(() => {});
+        try {
+          await syncVMWorkspaceToHost(emulator, context);
+        } catch (err) {
+          console.warn(
+            "[WebVM] Failed to sync 9p VM workspace back to host:",
+            err,
+          );
+        }
       }
     }
 
@@ -297,9 +367,14 @@ export async function executeInVM(
     return output || "(no output)";
   } finally {
     if (resumeTerminalWhenDone) {
-      terminalSuspended = false;
-      attachActiveTerminalOutputListener(emulator);
-      activeUsage = terminalOutputListener ? "terminal" : null;
+      if (instance?.setTerminalSuspended) {
+        instance.setTerminalSuspended(false);
+        activeUsage = activeInstanceSession ? "terminal" : null;
+      } else {
+        terminalSuspended = false;
+        attachActiveTerminalOutputListener(emulator);
+        activeUsage = terminalOutputListener ? "terminal" : null;
+      }
     } else if (activeUsage === "command") {
       activeUsage = null;
     }
@@ -309,7 +384,9 @@ export async function executeInVM(
 export function __setVMInstanceForTests(nextInstance: VMInstance | null) {
   instance = nextInstance;
   activeEmulator = nextInstance?.getEmulator?.() ?? null;
+  activeEngine = nextInstance?.getEngine?.() ?? (nextInstance ? "v86" : null);
   activeMode = nextInstance?.getMode?.() ?? null;
+  activeInstanceSession = null;
   booting = false;
   bootPromise = null;
   bootAttempted = !!nextInstance;
@@ -326,10 +403,18 @@ export function __setVMInstanceForTests(nextInstance: VMInstance | null) {
   vmObservedWorkspaceFilesByGroup.clear();
 }
 
+export function __setUnkernelLoaderForTests(
+  loader: typeof createUnkernelVM | null,
+) {
+  unkernelLoaderOverride = loader;
+}
+
 export async function shutdownVM(): Promise<void> {
   bootGeneration += 1;
   booting = false;
   bootAttempted = false;
+  activeInstanceSession?.close();
+  activeInstanceSession = null;
   activeUsage = null;
   terminalOutputListener = null;
   terminalOutputAttached = false;
@@ -346,7 +431,8 @@ export async function shutdownVM(): Promise<void> {
     try {
       await Promise.resolve(instance.destroy());
       destroyedViaInstance = true;
-    } catch {
+    } catch (err) {
+      console.warn("[WebVM] Shutdown teardown error:", err);
       destroyedViaInstance = false;
     }
   }
@@ -354,6 +440,7 @@ export async function shutdownVM(): Promise<void> {
   instance = null;
   bootPromise = null;
   lastBootError = null;
+  activeEngine = null;
   activeMode = null;
 
   workspaceFlushTimers.forEach((timer) => clearTimeout(timer));
@@ -379,15 +466,45 @@ export function isVMReady(): boolean {
   return instance?.isReady() ?? false;
 }
 
+export function isVMBusy(): boolean {
+  return activeUsage !== null;
+}
+
 export function getVMStatus(): VMStatus {
   return {
     ready: instance?.isReady() ?? false,
     booting,
     bootAttempted,
+    engine: activeEngine ?? preferredEngine,
     mode: activeMode,
     error:
       preferredBootMode === "disabled" ? WEBVM_DISABLED_MESSAGE : lastBootError,
   };
+}
+
+export function setVMEnginePreference(engine: VMEngine): void {
+  preferredEngine = normalizeVMEngine(engine);
+  emitVMStatus();
+}
+
+export function getVMEnginePreference(): VMEngine {
+  return preferredEngine;
+}
+
+export function setVMUnkernelAssetBaseUrlPreference(
+  assetBaseUrl: string | null | undefined,
+): void {
+  if (typeof assetBaseUrl !== "string") {
+    preferredUnkernelAssetBaseUrl = null;
+    return;
+  }
+
+  const trimmed = assetBaseUrl.trim();
+  preferredUnkernelAssetBaseUrl = trimmed || null;
+}
+
+export function getVMUnkernelAssetBaseUrlPreference(): string | null {
+  return preferredUnkernelAssetBaseUrl;
 }
 
 export function setVMBootModePreference(mode: VMBootMode) {
@@ -400,6 +517,7 @@ export function setVMBootModePreference(mode: VMBootMode) {
     return;
   }
 
+  vmBootModeRevision += 1;
   preferredBootMode = mode;
 
   if (mode !== "disabled" && lastBootError === WEBVM_DISABLED_MESSAGE) {
@@ -407,6 +525,10 @@ export function setVMBootModePreference(mode: VMBootMode) {
   }
 
   emitVMStatus();
+}
+
+export function getVMBootModeRevision(): number {
+  return vmBootModeRevision;
 }
 
 export function getVMBootModePreference(): VMBootMode {
@@ -504,7 +626,9 @@ export function subscribeVMStatus(listener: (status: VMStatus) => void) {
 /**
  * Create a serial terminal session connected to the running VM.
  */
-export function createTerminalSession(onOutput: (chunk: string) => void) {
+export function createTerminalSession(
+  onOutput: (chunk: string) => void,
+): VMTerminalSession {
   if (!instance?.isReady()) {
     throw new Error("WebVM is not ready.");
   }
@@ -515,6 +639,41 @@ export function createTerminalSession(onOutput: (chunk: string) => void) {
 
   if (activeUsage === "terminal") {
     throw new Error("WebVM terminal is already attached.");
+  }
+
+  if (instance.createTerminalSession) {
+    if (pendingBootTranscript && !suppressBootTranscriptReplay) {
+      onOutput(pendingBootTranscript);
+    }
+
+    pendingBootTranscript = "";
+    suppressBootTranscriptReplay = false;
+
+    activeUsage = "terminal";
+    const backendSession = instance.createTerminalSession(onOutput);
+    const wrappedSession: VMTerminalSession = {
+      close() {
+        backendSession.close();
+        if (activeInstanceSession === wrappedSession) {
+          activeInstanceSession = null;
+        }
+        if (activeUsage === "terminal") {
+          activeUsage = null;
+        }
+      },
+      send(data: string) {
+        backendSession.send(data);
+      },
+      ...(backendSession.resize
+        ? {
+            resize(cols: number, rows: number) {
+              backendSession.resize?.(cols, rows);
+            },
+          }
+        : {}),
+    };
+    activeInstanceSession = wrappedSession;
+    return wrappedSession;
   }
 
   const emulator = instance.getEmulator();
@@ -606,7 +765,16 @@ export function __setBootTranscriptForTests(
  * Ensure /home/user in the running 9p VM reflects host storage contents.
  */
 export async function syncVMWorkspaceFromHost(context: VMExecuteContext) {
-  if (!instance?.isReady() || instance.getMode() !== "9p") {
+  if (!instance?.isReady()) {
+    return;
+  }
+
+  if (instance.syncWorkspaceFromHost) {
+    await instance.syncWorkspaceFromHost(context);
+    return;
+  }
+
+  if (instance.getMode() !== "9p") {
     return;
   }
 
@@ -620,7 +788,15 @@ export function attachTerminalWorkspaceAutoSync(
   context: VMExecuteContext,
   onFlushed: (() => void) | null = null,
 ): (() => void) | null {
-  if (!instance?.isReady() || instance.getMode() !== "9p") {
+  if (!instance?.isReady()) {
+    return null;
+  }
+
+  if (instance.attachWorkspaceAutoSync) {
+    return instance.attachWorkspaceAutoSync(context, onFlushed);
+  }
+
+  if (instance.getMode() !== "9p") {
     return null;
   }
 
@@ -688,7 +864,20 @@ export function attachTerminalWorkspaceAutoSync(
 export async function flushVMWorkspaceToHost(
   context: VMExecuteContext,
 ): Promise<void> {
-  if (!instance?.isReady() || instance.getMode() !== "9p") {
+  if (!instance?.isReady()) {
+    return;
+  }
+
+  if (instance.flushWorkspaceToHost) {
+    try {
+      await instance.flushWorkspaceToHost(context);
+    } catch (err) {
+      console.warn("[WebVM] Failed to flush VM workspace to host:", err);
+    }
+    return;
+  }
+
+  if (instance.getMode() !== "9p") {
     return;
   }
 
@@ -699,10 +888,152 @@ export async function flushVMWorkspaceToHost(
   }
 }
 
+function appendBootTranscriptChunk(ch: string, bootLogState: { line: string }) {
+  liveBootTranscript += ch;
+  if (liveBootTranscript.length > VM_MAX_BOOT_TRANSCRIPT_LENGTH) {
+    liveBootTranscript = liveBootTranscript.slice(
+      -VM_MAX_BOOT_TRANSCRIPT_LENGTH,
+    );
+  }
+
+  if (bootOutputListeners.size > 0) {
+    suppressBootTranscriptReplay = true;
+    bootOutputListeners.forEach((listener) => {
+      try {
+        listener(ch);
+      } catch {
+        /* ignore boot listener failures */
+      }
+    });
+  }
+
+  bootLogState.line += ch;
+  if (bootLogState.line.includes("\n")) {
+    const lines = bootLogState.line.split("\n");
+    bootLogState.line = lines.pop() ?? "";
+    for (const rawLine of lines) {
+      const trimmed = rawLine.replace(/\r$/, "").trimEnd();
+      if (trimmed) {
+        console.log(`${getVMLogPrefix()} [boot]`, trimmed);
+      }
+    }
+  }
+}
+
+async function bootUnkernelVM(bootToken: number): Promise<void> {
+  let unkernelInstance: VMInstance | null = null;
+  const bootLogState = { line: "" };
+
+  try {
+    pendingBootTranscript = "";
+    suppressBootTranscriptReplay = false;
+    liveBootTranscript = "";
+
+    const support = checkUnkernelRuntimeSupport();
+    if (!support.supported) {
+      lastBootError = support.reason || "Unkernel runtime is unsupported.";
+      console.warn(`${getVMLogPrefix()} ${lastBootError}`);
+      emitVMStatus();
+      return;
+    }
+
+    console.log(`${getVMLogPrefix()} Booting Unkernel Alpine WebVM...`);
+
+    const fallbackHost = getDefaultBootHost();
+    const unkernelHost =
+      preferredUnkernelAssetBaseUrl ||
+      (fallbackHost.startsWith("http://") || fallbackHost.startsWith("https://")
+        ? fallbackHost
+        : DEFAULT_UNKERNEL_ASSET_BASE_URL);
+
+    if (!unkernelLoaderOverride) {
+      const urls = resolveUnkernelAssetUrls(unkernelHost);
+      const ok = await assetsExist([urls.sdk, urls.kernel, urls.distro]);
+      if (!isCurrentBoot(bootToken)) {
+        return;
+      }
+
+      if (!ok) {
+        const msg = `Assets not found. Checked for files at ${UNKERNEL_ASSETS_SUBPATH}.`;
+        console.warn(
+          `${getVMLogPrefix()} ${msg} Bash tool execution is unavailable.`,
+        );
+        lastBootError = msg;
+        emitVMStatus();
+        return;
+      }
+    }
+
+    const loader = unkernelLoaderOverride ?? createUnkernelVM;
+    unkernelInstance = await loader({
+      assetBaseUrl: unkernelHost,
+      onBootOutput: (chunk) => {
+        if (!isCurrentBoot(bootToken)) {
+          return;
+        }
+        appendBootTranscriptChunk(chunk, bootLogState);
+      },
+      onExit: () => {
+        if (!isCurrentBoot(bootToken) || instance !== unkernelInstance) {
+          return;
+        }
+        instance = null;
+        activeEngine = null;
+        activeMode = null;
+        lastBootError = "Unkernel VM exited unexpectedly.";
+        emitVMStatus();
+      },
+    });
+
+    if (!isCurrentBoot(bootToken)) {
+      await Promise.resolve(unkernelInstance.destroy()).catch(() => {});
+      return;
+    }
+
+    if (liveBootTranscript) {
+      pendingBootTranscript = liveBootTranscript;
+    }
+
+    instance = unkernelInstance;
+    activeEmulator = null;
+    activeEngine = "unkernel";
+    activeMode = "9p";
+    lastBootError = null;
+    console.log(`${getVMLogPrefix()} Unkernel WebVM booted successfully`);
+    emitVMStatus();
+  } catch (err) {
+    if (!isCurrentBoot(bootToken)) {
+      if (unkernelInstance) {
+        await Promise.resolve(unkernelInstance.destroy()).catch(() => {});
+      }
+      return;
+    }
+
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`${getVMLogPrefix()} Failed to boot Unkernel WebVM:`, msg);
+    lastBootError = msg;
+
+    if (unkernelInstance) {
+      await Promise.resolve(unkernelInstance.destroy()).catch(() => {});
+    }
+    if (instance === unkernelInstance) {
+      instance = null;
+    }
+    activeEngine = null;
+    activeMode = null;
+    emitVMStatus();
+  }
+}
+
 /**
  * Boot the VM (internal implementation)
  */
 async function doBootVM(bootToken: number): Promise<void> {
+  if (preferredEngine === "unkernel") {
+    await bootUnkernelVM(bootToken);
+    return;
+  }
+
   let emulator: any = null;
 
   try {
@@ -944,6 +1275,7 @@ async function doBootVM(bootToken: number): Promise<void> {
 
     // Keep reference for cleanup
     activeEmulator = emulator;
+    activeEngine = "v86";
 
     console.log(
       `${getVMLogPrefix()} WebVM booted successfully (${bootConfig.mode})`,

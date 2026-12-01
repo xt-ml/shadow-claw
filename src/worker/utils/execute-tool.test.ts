@@ -242,6 +242,7 @@ describe("executeTool.js", () => {
       bootVM: mockBootVM,
       executeInVM: mockExecuteInVM,
       getVMBootModePreference: mockGetVMBootModePreference,
+      getVMEnginePreference: jest.fn(() => "unkernel"),
       getVMStatus: mockGetVMStatus,
       isVMReady: mockIsVMReady,
     }));

@@ -70,7 +70,12 @@ module.exports = {
       // Serve immutable content-hashed Rolldown JS chunks Cache-First so
       // active sessions never 404 when a deployment swaps chunk hashes.
       urlPattern: ({ url, sameOrigin }) => {
-        if (url.pathname.startsWith("/assets/v86.9pfs/")) {
+        if (
+          url.pathname.startsWith("/assets/v86.9pfs/") ||
+          url.pathname.startsWith("/assets/unkernel/") ||
+          url.pathname.startsWith("/assets/v0.3.0-261130-3ef745b/") ||
+          url.pathname.startsWith("/unkernel/assets/")
+        ) {
           return false;
         }
 
@@ -185,7 +190,10 @@ module.exports = {
       urlPattern: ({ url, sameOrigin }) => {
         // Skip VM asset paths to avoid flooding CacheStorage with high-volume chunk requests.
         if (
-          url.pathname.startsWith("/assets/v86.9pfs/")
+          url.pathname.startsWith("/assets/v86.9pfs/") ||
+          url.pathname.startsWith("/assets/unkernel/") ||
+          url.pathname.startsWith("/assets/v0.3.0-261130-3ef745b/") ||
+          url.pathname.startsWith("/unkernel/assets/")
           //   || url.pathname.startsWith("/assets/v86.ext2/")
         ) {
           return false;

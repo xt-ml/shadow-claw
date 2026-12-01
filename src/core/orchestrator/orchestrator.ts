@@ -7,6 +7,7 @@ import {
   DEFAULT_PROMPT_API_FALLBACK_MODEL,
   DEFAULT_PROVIDER,
   DEFAULT_TASK_SERVER_ENABLED,
+  DEFAULT_VM_ENGINE,
   ProviderConfig,
   buildTriggerPattern,
   getDefaultProvider,
@@ -26,7 +27,7 @@ import { roomIdFromGroupId } from "../../db/rooms.js";
 import { saveMessage } from "../../db/save-message.js";
 import { setConfig } from "../../db/set-config.js";
 import { decryptValue, encryptValue } from "../../security/crypto.js";
-import { VMBootMode, VMStatus } from "../../shell/vm.js";
+import { VMBootMode, VMEngine, VMStatus } from "../../shell/vm.js";
 import { readGroupFile } from "../../storage/read-group-file.js";
 import { STATIC_ROUTING_SCRIPT_ID } from "../../storage/static-routing.js";
 
@@ -197,6 +198,7 @@ export class Orchestrator {
 
   vmBashFullInternetAccess: boolean = false;
   vmBootMode: VMBootMode = "disabled";
+  vmEngine: VMEngine = DEFAULT_VM_ENGINE;
   vmStatus: VMStatus = {
     ready: false,
     booting: false,
@@ -206,6 +208,7 @@ export class Orchestrator {
 
   webMcpEffectCleanup: (() => void) | null = null;
   webMcpRegistrationLock: Promise<void> = Promise.resolve();
+  workerReadyPromise: Promise<void> | null = null;
 
   #apiKeyCache: { value: string; expiresAt: number } | null = null;
   #encryptedApiKey: string | null = null;
@@ -236,17 +239,34 @@ export class Orchestrator {
   }
 
   async ensureWorkerReady(): Promise<void> {
-    if (this.db && !this.channelsInitialized) {
-      this.channelsInitialized = true;
-      await initChannelsAndRooms(this, this.db);
-      this.browserChat.onDisplay(() => {});
+    if (this.workerReadyPromise) {
+      return this.workerReadyPromise;
     }
-    if (!this.agentWorker && this.db) {
-      await initWorkerAndScheduler(this, this.db);
-    }
-    if (this.db) {
-      void toolsStore.load(this.db);
-      syncWebMcpRegistration(this, this.db);
+
+    const readyPromise = (async () => {
+      if (this.db && !this.channelsInitialized) {
+        this.channelsInitialized = true;
+        await initChannelsAndRooms(this, this.db);
+        this.browserChat.onDisplay(() => {});
+      }
+      if (!this.agentWorker && this.db) {
+        await initWorkerAndScheduler(this, this.db);
+      }
+      if (this.db) {
+        void toolsStore.load(this.db);
+        syncWebMcpRegistration(this, this.db);
+      }
+    })();
+
+    this.workerReadyPromise = readyPromise;
+
+    try {
+      await readyPromise;
+    } catch (err) {
+      if (this.workerReadyPromise === readyPromise) {
+        this.workerReadyPromise = null;
+      }
+      throw err;
     }
   }
 
@@ -303,6 +323,7 @@ export class Orchestrator {
     }
 
     this.agentWorker?.terminate();
+    this.workerReadyPromise = null;
 
     if (typeof this.webMcpEffectCleanup === "function") {
       this.webMcpEffectCleanup();

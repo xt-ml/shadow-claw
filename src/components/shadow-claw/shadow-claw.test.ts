@@ -124,6 +124,9 @@ jest.unstable_mockModule("../../shell/vm.js", () => ({
     error: null,
   })),
   setVMBootModePreference: jest.fn(),
+  normalizeVMEngine: jest.fn((v: unknown) =>
+    v === "v86" ? "v86" : "unkernel",
+  ),
   shutdownVM: (jest.fn() as any).mockResolvedValue(undefined),
   subscribeVMStatus: jest.fn((listener: any) => {
     listener({ ready: false, booting: true, bootAttempted: true, error: null });

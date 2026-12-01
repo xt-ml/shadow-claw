@@ -18,12 +18,12 @@ export function syncTerminalPlacement(
     return;
   }
 
+  const shouldHide = !terminalVisible;
+  terminal.hidden = shouldHide;
+
   if (terminal.parentElement !== slot) {
     slot.appendChild(terminal);
   }
-
-  const shouldHide = !terminalVisible;
-  terminal.hidden = shouldHide;
 
   if (shouldHide) {
     slot.setAttribute("hidden", "hidden");
@@ -33,5 +33,6 @@ export function syncTerminalPlacement(
   } else {
     slot.removeAttribute("hidden");
     shadow?.querySelector("shadow-claw-terminal")?.removeAttribute("hidden");
+    (terminal as any).ensureConnected?.();
   }
 }

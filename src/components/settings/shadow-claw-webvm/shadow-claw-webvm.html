@@ -1,6 +1,28 @@
 <template>
   <div class="settings-section">
     <h3>🖥️ WebVM</h3>
+    <div class="vm-status-summary" data-role="vm-status-summary">
+      Backend: Unkernel — Disabled (using JavaScript Bash Emulator)
+    </div>
+
+    <div class="form-group">
+      <label class="form-label">WebVM Backend</label>
+      <select class="form-select" data-setting="vm-engine-select">
+        <option value="unkernel">
+          Unkernel (Default — Linux in WebAssembly, requires JSPI)
+        </option>
+        <option value="v86">v86 (Compatibility — x86 PC emulator)</option>
+      </select>
+      <div class="form-helper">
+        Unkernel is the default Linux backend (requires Chrome/Edge 137+,
+        Firefox 153+, or Safari 27+ with WebAssembly JSPI). Select v86 for
+        browsers without JSPI or compatibility with x86 disk images.
+      </div>
+      <button class="save-btn save-btn--inline" data-action="save-vm-engine">
+        💾 Save WebVM Backend
+      </button>
+    </div>
+
     <div class="form-group">
       <label class="form-label">Boot Mode</label>
       <select class="form-select" data-setting="vm-boot-mode-select">
@@ -13,8 +35,8 @@
       </select>
       <div class="form-helper">
         Disabled is the default and uses the JavaScript Bash Emulator. Auto
-        keeps fallback behavior (favoring 9p). Selecting 9p or ext2 forces that
-        mode.
+        enables WebVM (Unkernel boots Alpine over 9p; v86 prefers 9p with ext2
+        fallback). Selecting 9p or ext2 forces that v86 image mode.
       </div>
       <button class="save-btn save-btn--inline" data-action="save-vm-boot-mode">
         💾 Save WebVM Mode
@@ -44,41 +66,70 @@
       </button>
     </div>
 
-    <div class="form-group">
-      <label class="form-label">Boot Asset Host</label>
-      <!-- https://xt-ml.github.io/v86 -->
-      <input
-        class="form-input"
-        data-setting="vm-boot-host-input"
-        placeholder="Auto (use current deployment host)"
-        type="url"
-        value="${DEFAULT_VM_BOOT_HOST}"
-      />
-      <div class="form-helper">
-        Leave empty to use this app's deployed host.
+    <div data-engine-group="unkernel">
+      <div class="form-group">
+        <label class="form-label">Boot Asset Host (Unkernel)</label>
+        <input
+          class="form-input"
+          data-setting="vm-unkernel-asset-base-url-input"
+          placeholder="Auto (use current deployment host)"
+          type="url"
+          value="http://localhost:8888"
+        />
+        <div class="form-helper">
+          Unkernel only. Leave empty to use this app's deployed host. Expects
+          files under /assets/v0.3.0-261130-3ef745b/ (web.mjs, unkernel.wasm,
+          alpine.erofs).
+        </div>
+        <button
+          class="save-btn save-btn--inline"
+          data-action="save-vm-unkernel-asset-base-url"
+        >
+          💾 Save Boot Host
+        </button>
       </div>
-      <button class="save-btn save-btn--inline" data-action="save-vm-boot-host">
-        💾 Save Boot Host
-      </button>
     </div>
 
-    <div class="form-group">
-      <label class="form-label">Network Relay URL</label>
-      <input
-        class="form-input"
-        data-setting="vm-network-relay-url-input"
-        type="url"
-        value="wss://relay.widgetry.org/"
-      />
-      <div class="form-helper">
-        Default is wss://relay.widgetry.org/. Use ws:// or wss://.
+    <div data-engine-group="v86">
+      <div class="form-group">
+        <label class="form-label">Boot Asset Host (v86 compatibility)</label>
+        <!-- https://xt-ml.github.io/v86 -->
+        <input
+          class="form-input"
+          data-setting="vm-boot-host-input"
+          placeholder="Auto (use current deployment host)"
+          type="url"
+          value="${DEFAULT_VM_BOOT_HOST}"
+        />
+        <div class="form-helper">
+          v86 only. Leave empty to use this app's deployed host.
+        </div>
+        <button
+          class="save-btn save-btn--inline"
+          data-action="save-vm-boot-host"
+        >
+          💾 Save Boot Host
+        </button>
       </div>
-      <button
-        class="save-btn save-btn--inline"
-        data-action="save-vm-network-relay-url"
-      >
-        💾 Save Relay URL
-      </button>
+
+      <div class="form-group">
+        <label class="form-label">Network Relay URL (v86 compatibility)</label>
+        <input
+          class="form-input"
+          data-setting="vm-network-relay-url-input"
+          type="url"
+          value="wss://relay.widgetry.org/"
+        />
+        <div class="form-helper">
+          v86 only. Default is wss://relay.widgetry.org/. Use ws:// or wss://.
+        </div>
+        <button
+          class="save-btn save-btn--inline"
+          data-action="save-vm-network-relay-url"
+        >
+          💾 Save Relay URL
+        </button>
+      </div>
     </div>
   </div>
 </template>

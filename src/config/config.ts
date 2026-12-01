@@ -208,6 +208,9 @@ export const BASH_DEFAULT_TIMEOUT_SEC = 900;
 /** Max bash tool timeout in WebVM (seconds) */
 export const BASH_MAX_TIMEOUT_SEC = 1_800;
 
+/** Default VM backend engine */
+export const DEFAULT_VM_ENGINE = "unkernel" as const;
+
 /** Default VM network relay URL */
 export const DEFAULT_VM_NETWORK_RELAY_URL = "wss://relay.widgetry.org/";
 
@@ -1171,7 +1174,9 @@ export const CONFIG_KEYS = {
   VM_BASH_TIMEOUT_SEC: "vm_bash_timeout_sec",
   VM_BOOT_HOST: "vm_boot_host",
   VM_BOOT_MODE: "vm_boot_mode",
+  VM_ENGINE: "vm_engine",
   VM_NETWORK_RELAY_URL: "vm_network_relay_url",
+  VM_UNKERNEL_ASSET_BASE_URL: "vm_unkernel_asset_base_url",
   WEB_SEARCH_PROXY_URL: "web_search_proxy_url",
   WEB_SEARCH_URL: "web_search_url",
   WEB_SEARCH_USE_PROXY: "web_search_use_proxy",

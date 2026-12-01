@@ -11,6 +11,7 @@ import {
   bootVM,
   executeInVM,
   getVMBootModePreference,
+  getVMEnginePreference,
   getVMStatus,
   isVMReady,
 } from "../../../shell/vm.js";
@@ -61,6 +62,7 @@ export async function executeBash(
   const allowFullInternetAccess = await getAllowFullInternetAccess(db);
 
   const bootMode = getVMBootModePreference();
+  const isV86Ext2 = getVMEnginePreference() === "v86" && bootMode === "ext2";
   const stdin = input.stdin ? String(input.stdin) : "";
   const hasStdin = stdin.length > 0;
   const stdinFile = ".shadowclaw_stdin";
@@ -79,7 +81,7 @@ export async function executeBash(
     );
   }
   if (hasStdin) {
-    if (bootMode === "ext2") {
+    if (isV86Ext2) {
       const eofMarker = `EOF_SC_${Date.now()}`;
       command = `(cat << '${eofMarker}'\n${stdin}\n${eofMarker}\n) | (${command})`;
     } else {
@@ -88,7 +90,7 @@ export async function executeBash(
   }
 
   try {
-    if (hasStdin && bootMode !== "ext2") {
+    if (hasStdin && !isV86Ext2) {
       await writeGroupFile(db, groupId, stdinFile, stdin);
     }
 
@@ -143,7 +145,7 @@ export async function executeBash(
       allowFullInternetAccess,
     );
   } finally {
-    if (hasStdin && bootMode !== "ext2") {
+    if (hasStdin && !isV86Ext2) {
       await deleteGroupFile(db, groupId, stdinFile).catch(() => {});
     }
   }

@@ -10,13 +10,16 @@ jest.unstable_mockModule("../../../../db/set-config.js", () => ({
 const {
   closeTerminalSession,
   openTerminalSession,
+  resizeTerminalSession,
   sendTerminalInput,
   syncTerminalWorkspace,
   flushTerminalWorkspace,
   answerUserPrompt,
   setVMBootMode,
   setVMBootHost,
+  setVMEngine,
   setVMNetworkRelayURL,
+  setVMUnkernelAssetBaseUrl,
 } = await import("./vm.js");
 
 import type { OrchestratorState } from "../../orchestrator-state.js";
@@ -211,5 +214,94 @@ describe("vm operations", () => {
       "vm_network_relay_url",
       "",
     );
+  });
+
+  it("setVMEngine normalizes engine, updates state/config, and notifies worker", async () => {
+    const state = makeState();
+    const mockSetConfig = jest.fn().mockResolvedValue(undefined as never);
+
+    await setVMEngine(state, {} as any, "v86", mockSetConfig as any);
+    expect(state.vmEngine).toBe("v86");
+    expect(mockSetConfig).toHaveBeenCalledWith({}, "vm_engine", "v86");
+    expect(state.agentWorker?.postMessage).toHaveBeenCalledWith({
+      payload: { engine: "v86" },
+      type: "set-vm-mode",
+    });
+
+    await setVMEngine(state, {} as any, "unknown" as any, mockSetConfig as any);
+    expect(state.vmEngine).toBe("unkernel");
+    expect(mockSetConfig).toHaveBeenCalledWith({}, "vm_engine", "unkernel");
+  });
+
+  it("setVMUnkernelAssetBaseUrl saves URL and notifies worker", async () => {
+    const state = makeState();
+    const mockSetConfig = jest.fn().mockResolvedValue(undefined as never);
+
+    await setVMUnkernelAssetBaseUrl(
+      state,
+      {} as any,
+      " https://cdn.example.com/unkernel/ ",
+      mockSetConfig as any,
+    );
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      {},
+      "vm_unkernel_asset_base_url",
+      "https://cdn.example.com/unkernel/",
+    );
+    expect(state.agentWorker?.postMessage).toHaveBeenCalledWith({
+      payload: { unkernelAssetBaseUrl: "https://cdn.example.com/unkernel/" },
+      type: "set-vm-mode",
+    });
+  });
+
+  it("resizeTerminalSession sends resize message", () => {
+    const state = makeState();
+    resizeTerminalSession(state, 120, 40);
+    expect(state.agentWorker?.postMessage).toHaveBeenCalledWith({
+      payload: { cols: 120, rows: 40 },
+      type: "vm-terminal-resize",
+    });
+  });
+
+  it("openTerminalSession initializes deferred worker via ensureWorkerReady before posting", async () => {
+    const worker = { postMessage: jest.fn() } as any;
+    const ensureWorkerReady = jest.fn(async () => {
+      state.agentWorker = worker;
+    });
+    const state = {
+      agentWorker: null,
+      ensureWorkerReady,
+    } as any;
+
+    openTerminalSession(state, "g-deferred");
+    expect(ensureWorkerReady).toHaveBeenCalledTimes(1);
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(worker.postMessage).toHaveBeenCalledWith({
+      payload: { groupId: "g-deferred" },
+      type: "vm-terminal-open",
+    });
+  });
+
+  it("setVMBootMode initializes deferred worker only for non-disabled modes", async () => {
+    const worker = { postMessage: jest.fn() } as any;
+    const ensureWorkerReady = jest.fn(async () => {
+      state.agentWorker = worker;
+    });
+    const state = {
+      agentWorker: null,
+      vmBootMode: "disabled",
+      ensureWorkerReady,
+    } as any;
+
+    await setVMBootMode(state, {} as any, "disabled");
+    expect(ensureWorkerReady).not.toHaveBeenCalled();
+
+    await setVMBootMode(state, {} as any, "auto");
+    expect(ensureWorkerReady).toHaveBeenCalledTimes(1);
+    expect(worker.postMessage).toHaveBeenCalledWith({
+      payload: { mode: "auto" },
+      type: "set-vm-mode",
+    });
   });
 });

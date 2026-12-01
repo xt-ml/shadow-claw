@@ -11,19 +11,20 @@ All communication uses `postMessage()` with typed payloads defined in `src/subsy
 
 ### Main → Worker
 
-| Type                 | Payload                                           | Purpose                                           |
-| -------------------- | ------------------------------------------------- | ------------------------------------------------- |
-| `invoke`             | `InvokePayload`                                   | Start agent invocation (LLM + tool loop)          |
-| `compact`            | `CompactPayload`                                  | Summarize conversation context                    |
-| `cancel`             | `{ groupId }`                                     | Abort in-flight task                              |
-| `set-storage`        | `{ storageHandle }`                               | Set OPFS root directory handle                    |
-| `set-vm-mode`        | `{ mode?, bootHost?, networkRelayUrl? }`          | Change VM configuration                           |
-| `update-tools`       | `{ groupId, enabledTools, systemPromptOverride }` | Refresh worker-side tool state for a conversation |
-| `vm-terminal-open`   | `{ groupId?: string }`                            | Open interactive terminal session                 |
-| `vm-terminal-input`  | `{ data: string }`                                | Send stdin bytes to terminal                      |
-| `vm-terminal-close`  | `{ groupId?: string }`                            | Close terminal session                            |
-| `vm-workspace-sync`  | `{ groupId?: string }`                            | Push host workspace into VM                       |
-| `vm-workspace-flush` | `{ groupId?: string }`                            | Pull VM workspace back to host                    |
+| Type                 | Payload                                                                  | Purpose                                           |
+| -------------------- | ------------------------------------------------------------------------ | ------------------------------------------------- |
+| `invoke`             | `InvokePayload`                                                          | Start agent invocation (LLM + tool loop)          |
+| `compact`            | `CompactPayload`                                                         | Summarize conversation context                    |
+| `cancel`             | `{ groupId }`                                                            | Abort in-flight task                              |
+| `set-storage`        | `{ storageHandle }`                                                      | Set OPFS root directory handle                    |
+| `set-vm-mode`        | `{ mode?, engine?, unkernelAssetBaseUrl?, bootHost?, networkRelayUrl? }` | Change VM configuration                           |
+| `update-tools`       | `{ groupId, enabledTools, systemPromptOverride }`                        | Refresh worker-side tool state for a conversation |
+| `vm-terminal-open`   | `{ groupId?: string }`                                                   | Open interactive terminal session                 |
+| `vm-terminal-input`  | `{ data: string }`                                                       | Send stdin bytes to terminal                      |
+| `vm-terminal-resize` | `{ cols: number, rows: number }`                                         | Resize active terminal PTY                        |
+| `vm-terminal-close`  | `{ groupId?: string }`                                                   | Close terminal session                            |
+| `vm-workspace-sync`  | `{ groupId?: string }`                                                   | Push host workspace into VM                       |
+| `vm-workspace-flush` | `{ groupId?: string }`                                                   | Pull VM workspace back to host                    |
 
 ### Invoke and compact payload fields
 
@@ -77,13 +78,12 @@ When the worker initializes (`src/worker/worker.ts`):
 
 1. Import message handler from `src/worker/agent.ts`
 2. Subscribe to VM status changes → forward as `vm-status` messages
-3. **Eager VM boot** — if persisted mode is `ext2` or `9p`:
-   - Load boot host, network relay URL from config
-   - Start boot (non-blocking)
-4. Expose toast helpers on `globalThis` (for `javascript` tool sandbox):
+3. **Hydrate VM preferences (`vmConfigReady`)** — load persisted `VM_ENGINE` (Unkernel default or v86 compatibility), `VM_UNKERNEL_ASSET_BASE_URL`, `VM_BOOT_MODE`, `VM_BOOT_HOST`, and `VM_NETWORK_RELAY_URL` from IndexedDB (without clobbering any newer `set-vm-mode` message via `getVMBootModeRevision()`)
+4. **Eager VM boot** — if persisted mode is `ext2` or `9p`, start boot (non-blocking); in `auto` mode, boot on demand on the first `vm-terminal-open` or `bash` invocation
+5. Expose toast helpers on `globalThis` (for `javascript` tool sandbox):
    - `showToast(message, type?, duration?)`
    - `showSuccess()`, `showError()`, `showWarning()`, `showInfo()`
-5. Attach `self.onmessage = handleMessage`
+6. Attach `self.onmessage` — awaits `vmConfigReady` before calling `handleMessage` for all messages except `set-vm-mode`
 
 ## Tool-Use Loop
 

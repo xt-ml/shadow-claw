@@ -7,6 +7,7 @@ import {
   DEFAULT_PROMPT_API_FALLBACK_MODEL,
   DEFAULT_PROVIDER,
   DEFAULT_TASK_SERVER_ENABLED,
+  DEFAULT_VM_BOOT_MODE,
   DEFAULT_VM_ENGINE,
   ProviderConfig,
   buildTriggerPattern,
@@ -197,7 +198,7 @@ export class Orchestrator {
   useProxy: boolean = false;
 
   vmBashFullInternetAccess: boolean = false;
-  vmBootMode: VMBootMode = "disabled";
+  vmBootMode: VMBootMode = DEFAULT_VM_BOOT_MODE;
   vmEngine: VMEngine = DEFAULT_VM_ENGINE;
   vmStatus: VMStatus = {
     ready: false,

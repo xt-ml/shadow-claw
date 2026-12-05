@@ -26,6 +26,9 @@ graph TD
     Main["electron/main.ts"]
     Express["Express Server<br>(in-process, same as dist/server.js)"]
     Proxy["proxy.ts<br>Bedrock + Azure routes"]
+    VmNet["vm-net-bridge.ts<br>/api/vm/net-capabilities, /ws/wisp, /ws/gateway"]
+    OAuth["oauth.ts<br>OAuth callback + exchange"]
+    Peer["peer.ts<br>/peerjs/* signaling"]
     Push["push-routes.ts<br>+ push-store.ts"]
     Tasks["task-schedule-routes.ts<br>+ task-schedule-store.ts"]
     Scheduler["ServerTaskScheduler<br>60s cron ticks"]
@@ -40,6 +43,9 @@ graph TD
 
   Main --> Express
   Express --> Proxy
+  Express --> VmNet
+  Express --> OAuth
+  Express --> Peer
   Express --> Push
   Express --> Tasks
   Tasks --> Scheduler
@@ -54,13 +60,15 @@ The Electron main process:
 
 1. **Starts Express server** — same static serving + routes as `src/server/server.ts`
 2. **Registers proxy routes** — Bedrock + Azure OpenAI pass-through
-3. **Applies CSP report-only middleware** — `Content-Security-Policy-Report-Only` parity with the dev server plus `/__cspreport` logging
-4. **Opens push store** — SQLite database for VAPID keys + push subscriptions
-5. **Opens task store** — SQLite database for scheduled tasks
-6. **Starts server scheduler** — 60-second cron ticks for scheduled tasks
-7. **Registers activity log routes** — persistence under `.cache/logs`
-8. **Creates BrowserWindow** — loads `http://127.0.0.1:<port>`
-9. **Enables power-save blocker** — prevents OS from suspending the app
+3. **Registers WebVM network bridges** — `/api/vm/net-capabilities` discovery plus `/ws/wisp` and `/ws/gateway` WebSocket bridges
+4. **Registers OAuth & PeerJS routes** — `/oauth/*` callbacks and `/peerjs/*` signaling
+5. **Applies CSP report-only middleware** — `Content-Security-Policy-Report-Only` parity with the dev server plus `/__cspreport` logging
+6. **Opens push store** — SQLite database for VAPID keys + push subscriptions
+7. **Opens task store** — SQLite database for scheduled tasks
+8. **Starts server scheduler** — 60-second cron ticks for scheduled tasks
+9. **Registers activity log routes** — persistence under `.cache/logs`
+10. **Creates BrowserWindow** — loads `http://127.0.0.1:<port>`
+11. **Enables power-save blocker** — prevents OS from suspending the app
 
 ## Window Configuration
 
@@ -82,6 +90,8 @@ The Electron app runs the **exact same server stack** as `src/server/server.ts`:
 | --------------------- | ------------------------------------------------------------------------------------------------------ |
 | Static file serving   | `express.static()`                                                                                     |
 | Bedrock + Azure proxy | `src/server/proxy.ts` → `registerProxyRoutes()`                                                        |
+| WebVM network bridges | `src/server/vm-net-bridge.ts` → `registerVmNetRoutes()` + `attachVmNetBridge()`                        |
+| OAuth & PeerJS        | `src/server/routes/oauth.ts` → `registerOAuthRoutes()`, `src/server/peer.ts` → `attachPeerServer()`    |
 | CSP report-only       | `src/server/middleware/csp.ts` → `createCspReportOnlyMiddleware()` + `src/server/routes/csp-report.ts` |
 | Push notifications    | `src/subsystems/notifications/push-routes.ts`                                                          |
 | Task scheduling       | `src/subsystems/notifications/task-schedule-routes.ts`                                                 |
@@ -95,17 +105,19 @@ Both entry points call the same functions from shared modules — no code duplic
 Unmatched routes serve `index.html` — standard SPA behavior:
 
 ```ts
-app.get("*", (req, res) => res.sendFile("index.html"));
+srv.use((_req, res) => {
+  res.sendFile(path.join(ROOT, "index.html"));
+});
 ```
 
 ## Lifecycle Management
 
-| Event               | Action                                     |
-| ------------------- | ------------------------------------------ |
-| `ready`             | Create window, start server                |
-| `window-all-closed` | Quit on Windows/Linux; stay alive on macOS |
-| `activate`          | Recreate window on macOS dock click        |
-| `will-quit`         | Stop power blocker, close server           |
+| Event               | Action                                                |
+| ------------------- | ----------------------------------------------------- |
+| `ready`             | Create window, start server                           |
+| `window-all-closed` | Quit on Windows/Linux; stay alive on macOS            |
+| `activate`          | Recreate window on macOS dock click                   |
+| `will-quit`         | Stop power blocker, close VM net bridge, close server |
 
 ## Preload Script (`electron/preload.cjs`)
 

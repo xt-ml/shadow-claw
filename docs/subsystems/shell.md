@@ -3,6 +3,11 @@
 > A sandboxed POSIX-compliant shell environment powered by `just-bash`,
 > providing an AST-based interpreter and over 100 Unix-style commands.
 
+Browser shell commands use `just-bash` by default. WebVM is optional and can
+be enabled in **Settings → Environment → WebVM**; Unkernel is its default
+backend, with v86 available for compatibility. The interactive WebVM terminal
+requires WebVM to be enabled.
+
 **Source:** `src/shell/shell.ts` · `src/shell/fs.ts`
 
 ## Architecture
@@ -125,7 +130,7 @@ Commands are constrained by `timeoutSec` (default 30 seconds). For long-running 
 
 Network connectivity for the POSIX shell environment is managed dynamically:
 
-- **Toggle State:** Controlled via the shared **Internet Access** option in the Tools configuration panel (`VM_BASH_FULL_INTERNET_ACCESS`).
+- **Toggle State:** Controlled via the shared **Allow full internet access** option in **Settings → Networking** (`VM_BASH_FULL_INTERNET_ACCESS`, shared with WebVM Unkernel/v86 and the `bash`/`javascript` tools).
 - **Enabled:** `just-bash` network property has `dangerouslyAllowFullInternetAccess: true` and `denyPrivateRanges: false`.
 - **Disabled:** Public ranges are blocked (`denyPrivateRanges: true`), preventing outgoing internet access while retaining local sandboxed operations.
 

@@ -22,6 +22,10 @@ import {
   DEFAULT_TRANSFORMERS_JS_BACKEND,
   DEFAULT_TRANSFORMERS_JS_DTYPE_STRATEGY,
   DEFAULT_VM_BOOT_HOST,
+  DEFAULT_VM_BOOT_MODE,
+  DEFAULT_VM_X11_BACKDROP,
+  DEFAULT_VM_X11_ENABLED,
+  DEFAULT_VM_X11_TRANSPORT,
   FETCH_MAX_RESPONSE,
   GENERAL_ACCOUNT_PROVIDER_CAPABILITIES,
   getAvailableProviders,
@@ -133,7 +137,7 @@ describe("config.js", () => {
     });
 
     it("should have valid DEFAULT_VM_BOOT_HOST", () => {
-      expect(DEFAULT_VM_BOOT_HOST).toBe("http://localhost:8888");
+      expect(DEFAULT_VM_BOOT_HOST).toBe("https://xt-ml.github.io/v86/");
     });
 
     it("should have valid DEFAULT_PROMPT_API_FALLBACK_MODEL", () => {
@@ -559,11 +563,30 @@ describe("config.js", () => {
       expect(CONFIG_KEYS.VM_BASH_TIMEOUT_SEC).toBe("vm_bash_timeout_sec");
       expect(CONFIG_KEYS.VM_BOOT_HOST).toBe("vm_boot_host");
       expect(CONFIG_KEYS.VM_BOOT_MODE).toBe("vm_boot_mode");
+      expect(DEFAULT_VM_BOOT_MODE).toBe("disabled");
       expect(CONFIG_KEYS.VM_ENGINE).toBe("vm_engine");
       expect(CONFIG_KEYS.VM_NETWORK_RELAY_URL).toBe("vm_network_relay_url");
       expect(CONFIG_KEYS.VM_UNKERNEL_ASSET_BASE_URL).toBe(
         "vm_unkernel_asset_base_url",
       );
+      expect(CONFIG_KEYS.VM_UNKERNEL_DATA_DISK_MODE).toBe(
+        "vm_unkernel_data_disk_mode",
+      );
+      expect(CONFIG_KEYS.VM_UNKERNEL_DATA_DISK_SIZE_GIB).toBe(
+        "vm_unkernel_data_disk_size_gib",
+      );
+      expect(CONFIG_KEYS.VM_UNKERNEL_GATEWAY_URL).toBe(
+        "vm_unkernel_gateway_url",
+      );
+      expect(CONFIG_KEYS.VM_UNKERNEL_MEMORY_MIB).toBe("vm_unkernel_memory_mib");
+      expect(CONFIG_KEYS.VM_UNKERNEL_NET_MODE).toBe("vm_unkernel_net_mode");
+      expect(CONFIG_KEYS.VM_UNKERNEL_WISP_URL).toBe("vm_unkernel_wisp_url");
+      expect(CONFIG_KEYS.VM_X11_BACKDROP).toBe("vm_x11_backdrop");
+      expect(DEFAULT_VM_X11_BACKDROP).toBe(false);
+      expect(CONFIG_KEYS.VM_X11_ENABLED).toBe("vm_x11_enabled");
+      expect(DEFAULT_VM_X11_ENABLED).toBe(true);
+      expect(CONFIG_KEYS.VM_X11_TRANSPORT).toBe("vm_x11_transport");
+      expect(DEFAULT_VM_X11_TRANSPORT).toBe("tcp");
     });
 
     it("should include STREAMING_ENABLED config key", () => {

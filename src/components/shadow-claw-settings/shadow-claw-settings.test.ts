@@ -505,6 +505,25 @@ describe("shadow-claw-settings", () => {
     document.body.removeChild(el);
   });
 
+  it("opens and scrolls to the WebVM section for its settings anchor", async () => {
+    const el = new ShadowClawSettings();
+    document.body.appendChild(el);
+    await el.render();
+    const section = el.shadowRoot?.querySelector<HTMLDetailsElement>(
+      '[data-settings-section="webvm"]',
+    );
+    expect(section).not.toBeNull();
+    const scroll = jest.fn();
+    section!.scrollIntoView = scroll;
+
+    expect(el.handleAnchorNavigation("webvm")).toBe(true);
+    expect(el.activeTab).toBe("environment");
+    expect(section!.open).toBe(true);
+    expect(scroll).toHaveBeenCalledWith({ block: "start" });
+    expect(el.handleAnchorNavigation("unknown")).toBe(false);
+    document.body.removeChild(el);
+  });
+
   it("renders networking at top of environment panel", async () => {
     const el = new ShadowClawSettings();
     document.body.appendChild(el);
@@ -2249,6 +2268,27 @@ describe("shadow-claw-settings", () => {
     setNamespacedItem("shadow-claw-override-prerender-skeleton", "false");
     await el.populateAssistantSettings();
     expect(overrideToggle.checked).toBe(false);
+
+    document.body.removeChild(el);
+  });
+
+  it("renders a hidden data-terminal-slot and dispatches shadow-claw-terminal-slot-ready on connect", async () => {
+    const el = new ShadowClawSettings();
+    const slot = el.shadowRoot?.querySelector(
+      "[data-terminal-slot]",
+    ) as HTMLElement | null;
+    expect(slot).not.toBeNull();
+    expect(slot?.hasAttribute("hidden")).toBe(true);
+
+    const eventSpy = jest.fn();
+    el.addEventListener("shadow-claw-terminal-slot-ready", eventSpy);
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(eventSpy).toHaveBeenCalledTimes(1);
+    const evt = eventSpy.mock.calls[0][0] as CustomEvent;
+    expect(evt.bubbles).toBe(true);
+    expect(evt.composed).toBe(true);
 
     document.body.removeChild(el);
   });

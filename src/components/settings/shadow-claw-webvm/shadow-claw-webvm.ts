@@ -3,31 +3,51 @@ import {
   BASH_MAX_TIMEOUT_SEC,
   CONFIG_KEYS,
   DEFAULT_VM_BOOT_HOST,
+  DEFAULT_VM_BOOT_MODE,
   DEFAULT_VM_ENGINE,
 } from "../../../config/config.js";
 
 import { effect } from "../../../core/effect.js";
 
 import {
+  resetVMUnkernelDataDisk,
   setVMBootHost,
   setVMBootMode,
   setVMEngine,
   setVMNetworkRelayURL,
   setVMUnkernelAssetBaseUrl,
+  setVMUnkernelDataDiskMode,
+  setVMUnkernelDataDiskSizeGiB,
+  setVMUnkernelGatewayUrl,
+  setVMUnkernelMemoryMiB,
+  setVMUnkernelNetMode,
+  setVMUnkernelWispUrl,
+  setVMX11Backdrop,
+  setVMX11Enabled,
+  setVMX11Transport,
 } from "../../../core/orchestrator/utils/operations/vm.js";
 
 import { setVMBashTimeout } from "../../../core/orchestrator/utils/settings.js";
 import { getDb } from "../../../db/db.js";
 import { getConfig } from "../../../db/get-config.js";
 import { DEFAULT_UNKERNEL_ASSET_BASE_URL } from "../../../shell/unkernel-assets.js";
+import {
+  normalizeUnkernelDataDiskMode,
+  normalizeUnkernelDataDiskSizeGiB,
+  normalizeUnkernelMemoryMiB,
+  normalizeUnkernelNetMode,
+} from "../../../shell/unkernel-vm.js";
 import type { VMEngine, VMStatus } from "../../../shell/vm.js";
+import { normalizeX11Transport } from "../../../shell/x11-guest-helper.js";
 import { orchestratorStore } from "../../../stores/orchestrator.js";
 import { showError, showSuccess, showWarning } from "../../../ui/toast.js";
+import { parseBooleanConfig } from "../../../utils/parse-boolean-config.js";
 
 import type { Orchestrator } from "../../../core/orchestrator/orchestrator.js";
 import type { ShadowClawDatabase } from "../../../db/types.js";
 
 import ShadowClawElement, { defineElement } from "../../shadow-claw-element.js";
+import { renderWebVMError } from "../../common/webvm-status.js";
 import shadowClawWebvmStyles from "./shadow-claw-webvm.css" with { type: "css" };
 import shadowClawWebvmTemplate from "./shadow-claw-webvm.html" with { type: "html" };
 
@@ -90,6 +110,13 @@ export class ShadowClawWebvm extends ShadowClawElement {
       ?.addEventListener("click", () => this.saveVMEngine());
 
     root
+      .querySelector('[data-setting="vm-boot-mode-select"]')
+      ?.addEventListener("change", (event) => {
+        const target = event.target as HTMLSelectElement;
+        this.updateBootModeControls(target.value);
+      });
+
+    root
       .querySelector('[data-action="save-vm-boot-mode"]')
       ?.addEventListener("click", () => this.saveVMBootMode());
 
@@ -100,6 +127,52 @@ export class ShadowClawWebvm extends ShadowClawElement {
     root
       .querySelector('[data-action="save-vm-unkernel-asset-base-url"]')
       ?.addEventListener("click", () => this.saveVMUnkernelAssetBaseUrl());
+
+    root
+      .querySelector('[data-action="save-vm-unkernel-net-mode"]')
+      ?.addEventListener("click", () => this.saveVMUnkernelNetMode());
+
+    root
+      .querySelector('[data-action="save-vm-unkernel-wisp-url"]')
+      ?.addEventListener("click", () => this.saveVMUnkernelWispUrl());
+
+    root
+      .querySelector('[data-action="save-vm-unkernel-gateway-url"]')
+      ?.addEventListener("click", () => this.saveVMUnkernelGatewayUrl());
+
+    root
+      .querySelector('[data-action="save-vm-unkernel-memory-mib"]')
+      ?.addEventListener("click", () => this.saveVMUnkernelMemoryMiB());
+
+    root
+      .querySelector('[data-action="save-vm-unkernel-data-disk-mode"]')
+      ?.addEventListener("click", () => this.saveVMUnkernelDataDiskMode());
+
+    root
+      .querySelector('[data-action="save-vm-unkernel-data-disk-size"]')
+      ?.addEventListener("click", () => this.saveVMUnkernelDataDiskSize());
+
+    root
+      .querySelector('[data-action="reset-vm-unkernel-data-disk"]')
+      ?.addEventListener("click", () => this.resetVMUnkernelDataDisk());
+
+    root
+      .querySelector('[data-setting="vm-x11-enabled-toggle"]')
+      ?.addEventListener("change", (event) => {
+        const target = event.target as HTMLInputElement | null;
+        void this.saveVMX11Enabled(Boolean(target?.checked));
+      });
+
+    root
+      .querySelector('[data-setting="vm-x11-backdrop-toggle"]')
+      ?.addEventListener("change", (event) => {
+        const target = event.target as HTMLInputElement | null;
+        void this.saveVMX11Backdrop(Boolean(target?.checked));
+      });
+
+    root
+      .querySelector('[data-action="save-vm-x11-transport"]')
+      ?.addEventListener("click", () => this.saveVMX11Transport());
 
     root
       .querySelector('[data-action="save-vm-boot-host"]')
@@ -162,6 +235,15 @@ export class ShadowClawWebvm extends ShadowClawElement {
     }
   }
 
+  updateBootModeControls(mode: string) {
+    const settings = this.shadowRoot?.querySelector(
+      '[data-role="vm-dependent-settings"]',
+    );
+    if (settings instanceof HTMLFieldSetElement) {
+      settings.disabled = mode !== "auto" && mode !== "9p" && mode !== "ext2";
+    }
+  }
+
   updateStatusSummary(status?: VMStatus) {
     const root = this.shadowRoot;
     if (!root) {
@@ -196,13 +278,24 @@ export class ShadowClawWebvm extends ShadowClawElement {
 
     if (vmStatus.error) {
       el.dataset.state = "error";
-      el.textContent = `Backend: ${engineLabel} — ${vmStatus.error}`;
+      renderWebVMError(el, `Backend: ${engineLabel} — `, vmStatus.error);
       return;
     }
 
     if (vmStatus.ready) {
       el.dataset.state = "ready";
-      const modeSuffix = vmStatus.mode ? ` (${vmStatus.mode})` : "";
+      const modeParts: string[] = [];
+      if (vmStatus.mode) {
+        modeParts.push(vmStatus.mode);
+      }
+      if (vmStatus.netMode) {
+        modeParts.push(vmStatus.netMode);
+      }
+      if (vmStatus.diskMode) {
+        modeParts.push(vmStatus.diskMode);
+      }
+      const modeSuffix =
+        modeParts.length > 0 ? ` (${modeParts.join(", ")})` : "";
       el.textContent = `Backend: ${engineLabel}${modeSuffix} — Running`;
       return;
     }
@@ -247,10 +340,11 @@ export class ShadowClawWebvm extends ShadowClawElement {
         vmBootMode === "ext2" ||
         vmBootMode === "auto"
           ? vmBootMode
-          : "disabled";
+          : DEFAULT_VM_BOOT_MODE;
       if (vmBootModeSelect) {
         vmBootModeSelect.value = normalizedVMBootMode;
       }
+      this.updateBootModeControls(normalizedVMBootMode);
 
       // Bash timeout
       const vmBashTimeoutInput = root.querySelector(
@@ -284,6 +378,123 @@ export class ShadowClawWebvm extends ShadowClawElement {
           typeof vmUnkernelAssetRaw === "string"
             ? vmUnkernelAssetRaw.trim()
             : DEFAULT_UNKERNEL_ASSET_BASE_URL;
+      }
+
+      // Unkernel network mode
+      const vmUnkernelNetModeSelect = root.querySelector(
+        '[data-setting="vm-unkernel-net-mode-select"]',
+      ) as HTMLSelectElement | null;
+      const vmUnkernelNetModeRaw = await getConfig(
+        this.db,
+        CONFIG_KEYS.VM_UNKERNEL_NET_MODE,
+      );
+      if (vmUnkernelNetModeSelect) {
+        vmUnkernelNetModeSelect.value =
+          normalizeUnkernelNetMode(vmUnkernelNetModeRaw);
+      }
+
+      // Unkernel Wisp server URL (unconfigured by default)
+      const vmUnkernelWispInput = root.querySelector(
+        '[data-setting="vm-unkernel-wisp-url-input"]',
+      ) as HTMLInputElement | null;
+      const vmUnkernelWispRaw = await getConfig(
+        this.db,
+        CONFIG_KEYS.VM_UNKERNEL_WISP_URL,
+      );
+      if (vmUnkernelWispInput) {
+        vmUnkernelWispInput.value =
+          typeof vmUnkernelWispRaw === "string" ? vmUnkernelWispRaw.trim() : "";
+      }
+
+      // Unkernel Gateway server URL (unconfigured by default)
+      const vmUnkernelGatewayInput = root.querySelector(
+        '[data-setting="vm-unkernel-gateway-url-input"]',
+      ) as HTMLInputElement | null;
+      const vmUnkernelGatewayRaw = await getConfig(
+        this.db,
+        CONFIG_KEYS.VM_UNKERNEL_GATEWAY_URL,
+      );
+      if (vmUnkernelGatewayInput) {
+        vmUnkernelGatewayInput.value =
+          typeof vmUnkernelGatewayRaw === "string"
+            ? vmUnkernelGatewayRaw.trim()
+            : "";
+      }
+
+      // Unkernel memory
+      const vmUnkernelMemorySelect = root.querySelector(
+        '[data-setting="vm-unkernel-memory-mib-select"]',
+      ) as HTMLSelectElement | null;
+      const vmUnkernelMemoryRaw = await getConfig(
+        this.db,
+        CONFIG_KEYS.VM_UNKERNEL_MEMORY_MIB,
+      );
+      if (vmUnkernelMemorySelect) {
+        vmUnkernelMemorySelect.value = String(
+          normalizeUnkernelMemoryMiB(vmUnkernelMemoryRaw),
+        );
+      }
+
+      // Unkernel data disk mode
+      const vmUnkernelDiskModeSelect = root.querySelector(
+        '[data-setting="vm-unkernel-data-disk-mode-select"]',
+      ) as HTMLSelectElement | null;
+      const vmUnkernelDiskModeRaw = await getConfig(
+        this.db,
+        CONFIG_KEYS.VM_UNKERNEL_DATA_DISK_MODE,
+      );
+      if (vmUnkernelDiskModeSelect) {
+        vmUnkernelDiskModeSelect.value = normalizeUnkernelDataDiskMode(
+          vmUnkernelDiskModeRaw,
+        );
+      }
+
+      // Unkernel data disk size
+      const vmUnkernelDiskSizeSelect = root.querySelector(
+        '[data-setting="vm-unkernel-data-disk-size-gib-select"]',
+      ) as HTMLSelectElement | null;
+      const vmUnkernelDiskSizeRaw = await getConfig(
+        this.db,
+        CONFIG_KEYS.VM_UNKERNEL_DATA_DISK_SIZE_GIB,
+      );
+      if (vmUnkernelDiskSizeSelect) {
+        vmUnkernelDiskSizeSelect.value = String(
+          normalizeUnkernelDataDiskSizeGiB(vmUnkernelDiskSizeRaw),
+        );
+      }
+
+      // X11 Display Forwarding
+      const vmX11Toggle = root.querySelector(
+        '[data-setting="vm-x11-enabled-toggle"]',
+      ) as HTMLInputElement | null;
+      const vmX11Raw = await getConfig(this.db, CONFIG_KEYS.VM_X11_ENABLED);
+      if (vmX11Toggle) {
+        vmX11Toggle.checked = parseBooleanConfig(vmX11Raw) !== false;
+      }
+
+      // X11 Desktop Backdrop (off by default)
+      const vmX11BackdropToggle = root.querySelector(
+        '[data-setting="vm-x11-backdrop-toggle"]',
+      ) as HTMLInputElement | null;
+      const vmX11BackdropRaw = await getConfig(
+        this.db,
+        CONFIG_KEYS.VM_X11_BACKDROP,
+      );
+      if (vmX11BackdropToggle) {
+        vmX11BackdropToggle.checked =
+          parseBooleanConfig(vmX11BackdropRaw) === true;
+      }
+
+      // X11 Transport
+      const vmX11TransportSelect = root.querySelector(
+        '[data-setting="vm-x11-transport-select"]',
+      ) as HTMLSelectElement | null;
+      const vmX11TransportRaw = await getConfig(
+        this.db,
+        CONFIG_KEYS.VM_X11_TRANSPORT,
+      );
+      if (vmX11TransportSelect) {
+        vmX11TransportSelect.value = normalizeX11Transport(vmX11TransportRaw);
       }
 
       // Boot host (v86)
@@ -427,6 +638,122 @@ export class ShadowClawWebvm extends ShadowClawElement {
   }
 
   /**
+   * Save Unkernel network mode.
+   */
+  async saveVMUnkernelNetMode() {
+    if (!this.orchestrator || !this.db) {
+      return;
+    }
+
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+
+    const select = root.querySelector(
+      '[data-setting="vm-unkernel-net-mode-select"]',
+    ) as HTMLSelectElement | null;
+    const mode = normalizeUnkernelNetMode(select?.value);
+
+    try {
+      await setVMUnkernelNetMode(this.orchestrator, this.db, mode);
+      this.updateStatusSummary();
+      showSuccess("Unkernel network mode saved", 3000);
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error saving Unkernel network mode: " + errorMsg, 6000);
+    }
+  }
+
+  /**
+   * Save Unkernel Wisp server URL override.
+   */
+  async saveVMUnkernelWispUrl() {
+    if (!this.orchestrator || !this.db) {
+      return;
+    }
+
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+
+    const input = root.querySelector(
+      '[data-setting="vm-unkernel-wisp-url-input"]',
+    ) as HTMLInputElement | null;
+    const value = input?.value?.trim() || "";
+
+    if (value) {
+      try {
+        const parsed = new URL(value);
+        if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
+          throw new Error("Wisp URL must use ws:// or wss://");
+        }
+      } catch {
+        showWarning("Please enter a valid ws:// or wss:// Wisp URL", 3500);
+
+        return;
+      }
+    }
+
+    if (input) {
+      input.value = value;
+    }
+
+    try {
+      await setVMUnkernelWispUrl(this.orchestrator, this.db, value);
+      showSuccess("Unkernel Wisp URL saved", 3000);
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error saving Unkernel Wisp URL: " + errorMsg, 6000);
+    }
+  }
+
+  /**
+   * Save Unkernel Gateway server URL override.
+   */
+  async saveVMUnkernelGatewayUrl() {
+    if (!this.orchestrator || !this.db) {
+      return;
+    }
+
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+
+    const input = root.querySelector(
+      '[data-setting="vm-unkernel-gateway-url-input"]',
+    ) as HTMLInputElement | null;
+    const value = input?.value?.trim() || "";
+
+    if (value) {
+      try {
+        const parsed = new URL(value);
+        if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
+          throw new Error("Gateway URL must use ws:// or wss://");
+        }
+      } catch {
+        showWarning("Please enter a valid ws:// or wss:// Gateway URL", 3500);
+
+        return;
+      }
+    }
+
+    if (input) {
+      input.value = value;
+    }
+
+    try {
+      await setVMUnkernelGatewayUrl(this.orchestrator, this.db, value);
+      showSuccess("Unkernel Gateway URL saved", 3000);
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error saving Unkernel Gateway URL: " + errorMsg, 6000);
+    }
+  }
+
+  /**
    * Save boot host URL (v86).
    */
   async saveVMBootHost() {
@@ -482,14 +809,14 @@ export class ShadowClawWebvm extends ShadowClawElement {
     const select = root.querySelector(
       '[data-setting="vm-boot-mode-select"]',
     ) as HTMLSelectElement | null;
-    const selected = select?.value || "disabled";
+    const selected = select?.value || DEFAULT_VM_BOOT_MODE;
     const mode =
       selected === "disabled" ||
       selected === "9p" ||
       selected === "ext2" ||
       selected === "auto"
         ? selected
-        : "disabled";
+        : DEFAULT_VM_BOOT_MODE;
 
     try {
       await setVMBootMode(this.orchestrator, this.db, mode);
@@ -517,16 +844,27 @@ export class ShadowClawWebvm extends ShadowClawElement {
     const input = root.querySelector(
       '[data-setting="vm-network-relay-url-input"]',
     ) as HTMLInputElement | null;
-    const value = input?.value?.trim() || "";
+    const rawValue = input?.value?.trim() || "";
+    const value = rawValue.toLowerCase() === "fetch" ? "fetch" : rawValue;
 
-    if (value) {
+    if (value && value !== "fetch") {
       try {
         const parsed = new URL(value);
-        if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
-          throw new Error("Relay URL must use ws:// or wss://");
+        if (
+          parsed.protocol !== "ws:" &&
+          parsed.protocol !== "wss:" &&
+          parsed.protocol !== "wisp:" &&
+          parsed.protocol !== "wisps:"
+        ) {
+          throw new Error(
+            "Relay URL must use wisp://, wisps://, ws://, wss://, or fetch",
+          );
         }
       } catch {
-        showWarning("Please enter a valid ws:// or wss:// relay URL", 3500);
+        showWarning(
+          "Please enter a valid wisp://, wisps://, ws://, wss:// relay URL, or fetch",
+          3500,
+        );
 
         return;
       }
@@ -542,6 +880,175 @@ export class ShadowClawWebvm extends ShadowClawElement {
     } catch (err) {
       const errorMsg = err instanceof Error ? err.message : String(err);
       showError("Error saving WebVM relay URL: " + errorMsg, 6000);
+    }
+  }
+
+  /**
+   * Save Unkernel memory limit.
+   */
+  async saveVMUnkernelMemoryMiB() {
+    if (!this.orchestrator || !this.db) {
+      return;
+    }
+
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+
+    const select = root.querySelector(
+      '[data-setting="vm-unkernel-memory-mib-select"]',
+    ) as HTMLSelectElement | null;
+    const memoryMiB = normalizeUnkernelMemoryMiB(select?.value);
+
+    try {
+      await setVMUnkernelMemoryMiB(this.orchestrator, this.db, memoryMiB);
+      showSuccess("Unkernel memory saved", 3000);
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error saving Unkernel memory: " + errorMsg, 6000);
+    }
+  }
+
+  /**
+   * Save Unkernel data disk persistence mode.
+   */
+  async saveVMUnkernelDataDiskMode() {
+    if (!this.orchestrator || !this.db) {
+      return;
+    }
+
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+
+    const select = root.querySelector(
+      '[data-setting="vm-unkernel-data-disk-mode-select"]',
+    ) as HTMLSelectElement | null;
+    const mode = normalizeUnkernelDataDiskMode(select?.value);
+
+    try {
+      await setVMUnkernelDataDiskMode(this.orchestrator, this.db, mode);
+      showSuccess("Unkernel data disk mode saved", 3000);
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error saving Unkernel data disk mode: " + errorMsg, 6000);
+    }
+  }
+
+  /**
+   * Save Unkernel data disk size (GiB).
+   */
+  async saveVMUnkernelDataDiskSize() {
+    if (!this.orchestrator || !this.db) {
+      return;
+    }
+
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+
+    const select = root.querySelector(
+      '[data-setting="vm-unkernel-data-disk-size-gib-select"]',
+    ) as HTMLSelectElement | null;
+    const sizeGiB = normalizeUnkernelDataDiskSizeGiB(select?.value);
+
+    try {
+      await setVMUnkernelDataDiskSizeGiB(this.orchestrator, this.db, sizeGiB);
+      showSuccess("Unkernel data disk size saved", 3000);
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error saving Unkernel data disk size: " + errorMsg, 6000);
+    }
+  }
+
+  /**
+   * Toggle X11 desktop backdrop behind floating/maximized X11 windows.
+   */
+  async saveVMX11Backdrop(enabled: boolean) {
+    if (!this.orchestrator || !this.db) {
+      return;
+    }
+
+    try {
+      await setVMX11Backdrop(this.orchestrator, this.db, enabled);
+      showSuccess(
+        enabled
+          ? "X11 desktop backdrop enabled"
+          : "X11 desktop backdrop disabled",
+        3000,
+      );
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error saving X11 desktop backdrop: " + errorMsg, 6000);
+    }
+  }
+
+  /**
+   * Toggle Unkernel X11 display forwarding.
+   */
+  async saveVMX11Enabled(enabled: boolean) {
+    if (!this.orchestrator || !this.db) {
+      return;
+    }
+
+    try {
+      await setVMX11Enabled(this.orchestrator, this.db, enabled);
+      showSuccess(
+        enabled
+          ? "X11 display forwarding enabled"
+          : "X11 display forwarding disabled",
+        3000,
+      );
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error saving X11 display forwarding: " + errorMsg, 6000);
+    }
+  }
+
+  /**
+   * Save Unkernel X11 forwarding transport ("tcp" | "unix").
+   */
+  async saveVMX11Transport() {
+    if (!this.orchestrator || !this.db) {
+      return;
+    }
+
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+
+    const select = root.querySelector(
+      '[data-setting="vm-x11-transport-select"]',
+    ) as HTMLSelectElement | null;
+    const transport = normalizeX11Transport(select?.value);
+
+    try {
+      await setVMX11Transport(this.orchestrator, this.db, transport);
+      showSuccess("X11 transport saved", 3000);
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error saving X11 transport: " + errorMsg, 6000);
+    }
+  }
+
+  /**
+   * Request reset of Unkernel's persistent IndexedDB data disk.
+   */
+  async resetVMUnkernelDataDisk() {
+    if (!this.orchestrator) {
+      return;
+    }
+
+    try {
+      await resetVMUnkernelDataDisk(this.orchestrator);
+      showSuccess("Unkernel data disk reset requested", 3000);
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error resetting Unkernel data disk: " + errorMsg, 6000);
     }
   }
 }

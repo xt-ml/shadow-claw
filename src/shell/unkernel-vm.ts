@@ -2,7 +2,21 @@
 // Copyright (C) 2026 ShadowClaw contributors
 
 import { getGroupDir } from "../storage/get-group-dir.js";
+import { createUnkernelGatewayBackend } from "./unkernel-gateway-backend.js";
 import { resolveUnkernelAssetUrls } from "./unkernel-assets.js";
+import {
+  DEFAULT_X11_VSOCK_PORT,
+  attachUnkernelX11Bridge,
+  type UnkernelVsockHost,
+  type UnkernelX11BridgeHandle,
+  type VMX11ConnectionMeta,
+} from "./unkernel-x11-bridge.js";
+import {
+  buildX11GuestBootSetupCmd,
+  getX11DisplayForTransport,
+  normalizeX11Transport,
+  type X11Transport,
+} from "./x11-guest-helper.js";
 import type {
   VMExecuteContext,
   VMInstance,
@@ -10,7 +24,22 @@ import type {
   VMTerminalSession,
 } from "./vm.js";
 
-const DEFAULT_MEMORY_MIB = 128;
+export type UnkernelDataDiskMode = "persistent" | "ephemeral" | "off";
+export type UnkernelActiveDiskMode = "persistent" | "ephemeral" | "tmpfs";
+export type UnkernelMemorySetting = "auto" | number;
+
+export const DEFAULT_UNKERNEL_DATA_DISK_MODE: UnkernelDataDiskMode =
+  "persistent";
+export const DEFAULT_UNKERNEL_DATA_DISK_SIZE_GIB = 4;
+export const DEFAULT_UNKERNEL_MEMORY_MIB = 512;
+
+const GIB_BYTES = 1024 ** 3;
+const MIN_DATA_DISK_GIB = 4;
+const MAX_DATA_DISK_GIB = 32;
+const MIN_MEMORY_MIB = 128;
+const MAX_MEMORY_MIB = 2048;
+const DATA_DISK_NAME = "kwdata";
+const DATA_DISK_SYNC_TIMEOUT_MS = 3_000;
 const DEFAULT_BOOT_READY_TIMEOUT_MS = 30_000;
 const DEFAULT_TERM = "xterm-256color";
 const DEFAULT_PTY_COLS = 80;
@@ -87,6 +116,7 @@ export interface UnkernelPty {
 export interface UnkernelKernelInstance {
   readonly exited: Promise<unknown>;
   readonly distro?: { name?: string };
+  readonly vsock?: UnkernelVsockHost;
   exec(
     file: string,
     args?: readonly string[],
@@ -109,6 +139,7 @@ export interface UnkernelKernelInstance {
       signal?: AbortSignal;
     },
   ): Promise<UnkernelPty>;
+  sync?: (opts?: { timeout?: number }) => Promise<boolean>;
   stop(): void;
 }
 
@@ -129,11 +160,19 @@ export interface UnkernelBlockDevice {
 
 export interface UnkernelWebSdk {
   checkSupport?: () => Promise<UnkernelSupportReport>;
+  autoMemoryMiB?: () => { mib: number; why: string };
+  resetDataDisk?: (opts?: { name?: string; version?: string }) => Promise<void>;
   MemoryFs: new () => UnkernelMemoryFs;
   wispBackend?: (url: string) => unknown;
+  fetchRoutes?: (
+    inner: unknown,
+    routes: Record<string, unknown>,
+    opts?: { log?: (msg: string) => void },
+  ) => unknown;
   createKernel(opts: {
     kernel: string;
     distro: string | UnkernelBlockDevice;
+    disks?: unknown[];
     mounts?: Record<string, UnkernelMemoryFs>;
     net?: unknown;
     memoryMiB?: number;
@@ -141,16 +180,43 @@ export interface UnkernelWebSdk {
   }): Promise<UnkernelKernelInstance>;
 }
 
+export type UnkernelNetMode = "auto" | "wisp" | "gateway" | "packages" | "off";
+export type UnkernelActiveNetMode = "offline" | "wisp" | "gateway" | "packages";
+
+export interface UnkernelNetCapabilities {
+  wisp?: boolean;
+  gateway?: boolean;
+  wispPath?: string;
+  gatewayPath?: string;
+}
+
 export interface UnkernelAdapterOptions {
   assetBaseUrl?: string | null;
+  serverBaseUrl?: string | null;
   allowFullInternetAccess?: boolean;
+  netMode?: UnkernelNetMode;
   wispUrl?: string | null;
-  memoryMiB?: number;
+  gatewayUrl?: string | null;
+  allowLoopbackProxy?: boolean;
+  probeNetCapabilities?: (
+    baseUrl: string,
+  ) => Promise<UnkernelNetCapabilities | null>;
+  memoryMiB?: UnkernelMemorySetting;
+  dataDiskMode?: UnkernelDataDiskMode;
+  dataDiskSizeGiB?: number;
+  acquireDiskLock?: (
+    name?: string,
+  ) => Promise<{ held: boolean; release: () => void }>;
+  estimateStorageQuota?: () => Promise<number | undefined>;
   metadataCacheWindowMs?: number;
   waitForReady?: boolean;
   bootReadyTimeoutMs?: number;
   onBootOutput?: (chunk: string) => void;
   onExit?: (result: unknown) => void;
+  x11Enabled?: boolean;
+  x11Transport?: X11Transport;
+  x11Port?: number;
+  onX11Connection?: (port: MessagePort, meta: VMX11ConnectionMeta) => void;
   loadSdk?: (url: string) => Promise<UnkernelWebSdk>;
   loadDistro?: (
     url: string,
@@ -274,6 +340,585 @@ export function isPrivateOrLoopbackHost(hostname: string): boolean {
   return false;
 }
 
+export const ALPINE_PACKAGES_HTTP_REWRITE_CMD = [
+  "set -e",
+  'repos="${ALPINE_REPOS_FILE:-/etc/apk/repositories}"',
+  'lazy="${ALPINE_LAZY_REPOS_FILE:-/etc/kw-apk-lazy}"',
+  'rel="${ALPINE_RELEASE_FILE:-/etc/alpine-release}"',
+  "changed=0",
+  "run_root() {",
+  '  if [ "$(id -u)" = 0 ]; then',
+  '    "$@"',
+  "  elif command -v sudo >/dev/null 2>&1; then",
+  '    sudo -n "$@"',
+  "  else",
+  '    "$@"',
+  "  fi",
+  "}",
+  "resolve_target() {",
+  '  readlink -f "$1" 2>/dev/null || printf "%s" "$1"',
+  "}",
+  "write_file_atomic() {",
+  '  dst="$1"',
+  '  content="$2"',
+  '  tmp="${dst}.sc-tmp.$$"',
+  '  dir=$(dirname "$dst")',
+  '  [ -d "$dir" ] || run_root mkdir -p "$dir"',
+  '  printf "%s\\n" "$content" | run_root tee "$tmp" >/dev/null',
+  '  run_root chmod 644 "$tmp" 2>/dev/null || true',
+  "  run_root sync 2>/dev/null || sync 2>/dev/null || true",
+  '  run_root mv -f "$tmp" "$dst"',
+  "  changed=1",
+  "}",
+  "detect_ver() {",
+  '  for cand in "$repos" "$lazy"; do',
+  '    [ -f "$cand" ] || continue',
+  '    t=$(resolve_target "$cand")',
+  "    v=$(sed -n 's|^https\\{0,1\\}://dl-cdn\\.alpinelinux\\.org/alpine/\\(v[0-9.]*\\)/.*|\\1|p' \"$t\" 2>/dev/null | head -n 1)",
+  '    if [ -z "$v" ]; then',
+  "      v=$(sed -n 's|^https\\{0,1\\}://dl-cdn\\.alpinelinux\\.org/alpine/\\(v[0-9.]*\\) .*|\\1|p' \"$t\" 2>/dev/null | head -n 1)",
+  "    fi",
+  '    if [ -n "$v" ]; then',
+  '      printf "%s" "$v"',
+  "      return 0",
+  "    fi",
+  "  done",
+  '  if [ -f "$rel" ]; then',
+  "    v=$(sed -n 's|^\\([0-9][0-9]*\\.[0-9][0-9]*\\).*|v\\1|p' \"$rel\" 2>/dev/null | head -n 1)",
+  '    if [ -n "$v" ]; then',
+  '      printf "%s" "$v"',
+  "      return 0",
+  "    fi",
+  "  fi",
+  '  printf "v3.24"',
+  "}",
+  "rewrite_file() {",
+  '  f="$1"',
+  '  [ -f "$f" ] || return 0',
+  '  target=$(resolve_target "$f")',
+  "  if grep -qE '^(https://dl-cdn\\.alpinelinux\\.org/alpine/|http://dl-cdn\\.alpinelinux\\.org/alpine/v[0-9.]* main community$)' \"$target\" 2>/dev/null; then",
+  "    updated=$(sed \\",
+  "      -e 's|^http://dl-cdn\\.alpinelinux\\.org/alpine/\\(v[0-9.]*\\) main community$|http://dl-cdn.alpinelinux.org/alpine/\\1/main\\nhttp://dl-cdn.alpinelinux.org/alpine/\\1/community|' \\",
+  "      -e 's|^https://dl-cdn\\.alpinelinux\\.org/alpine/|http://dl-cdn.alpinelinux.org/alpine/|' \\",
+  '      "$target")',
+  '    write_file_atomic "$target" "$updated"',
+  "  fi",
+  "}",
+  'rewrite_file "$repos"',
+  'rewrite_file "$lazy"',
+  "ver=$(detect_ver)",
+  'main_repo="http://dl-cdn.alpinelinux.org/alpine/${ver}/main"',
+  'comm_repo="http://dl-cdn.alpinelinux.org/alpine/${ver}/community"',
+  'target=$(resolve_target "$repos")',
+  'if [ ! -f "$target" ] || ! grep -qE \'^[[:space:]]*[^[:space:]#]\' "$target" 2>/dev/null; then',
+  '  write_file_atomic "$target" "$(printf \'%s\\n%s\' "$main_repo" "$comm_repo")"',
+  'elif grep -qxF "$main_repo" "$target" 2>/dev/null && ! grep -qxF "$comm_repo" "$target" 2>/dev/null; then',
+  '  existing=$(cat "$target")',
+  '  write_file_atomic "$target" "$(printf \'%s\\n%s\' "$existing" "$comm_repo")"',
+  "fi",
+  'if [ -f "$lazy" ]; then',
+  '  lazy_target=$(resolve_target "$lazy")',
+  "  if ! grep -qE '^[[:space:]]*[^[:space:]#]' \"$lazy_target\" 2>/dev/null; then",
+  '    write_file_atomic "$lazy_target" "$comm_repo"',
+  "  fi",
+  "fi",
+  'if [ "$changed" = 1 ]; then',
+  "  run_root sync 2>/dev/null || sync 2>/dev/null || true",
+  '  printf "changed\\n"',
+  "fi",
+].join("\n");
+
+const DEFAULT_ALPINE_CORS_MIRROR = "https://repo.c48.uk";
+const NET_CAPABILITIES_TIMEOUT_MS = 2_000;
+
+export function normalizeUnkernelDataDiskMode(
+  value: unknown,
+): UnkernelDataDiskMode {
+  if (value === "persistent" || value === "ephemeral" || value === "off") {
+    return value;
+  }
+  return DEFAULT_UNKERNEL_DATA_DISK_MODE;
+}
+
+export function normalizeUnkernelDataDiskSizeGiB(value: unknown): number {
+  const num =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim()
+        ? Number(value.trim())
+        : NaN;
+  if (!Number.isFinite(num)) {
+    return DEFAULT_UNKERNEL_DATA_DISK_SIZE_GIB;
+  }
+  const rounded = Math.floor(num);
+  if (rounded <= MIN_DATA_DISK_GIB) {
+    return MIN_DATA_DISK_GIB;
+  }
+  if (rounded >= MAX_DATA_DISK_GIB) {
+    return MAX_DATA_DISK_GIB;
+  }
+  return rounded;
+}
+
+export function normalizeUnkernelMemoryMiB(
+  value: unknown,
+): UnkernelMemorySetting {
+  if (
+    value === undefined ||
+    value === null ||
+    value === "" ||
+    value === "auto"
+  ) {
+    return "auto";
+  }
+  const num =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim()
+        ? Number(value.trim())
+        : NaN;
+  if (!Number.isFinite(num)) {
+    return "auto";
+  }
+  return Math.min(Math.max(Math.floor(num), MIN_MEMORY_MIB), MAX_MEMORY_MIB);
+}
+
+export function resolveUnkernelMemoryMiB(
+  setting: UnkernelMemorySetting | unknown,
+  sdk?: Pick<UnkernelWebSdk, "autoMemoryMiB">,
+): number {
+  const normalized = normalizeUnkernelMemoryMiB(setting);
+  if (normalized !== "auto") {
+    return normalized;
+  }
+  if (typeof sdk?.autoMemoryMiB === "function") {
+    try {
+      const auto = sdk.autoMemoryMiB();
+      if (auto && Number.isFinite(auto.mib) && auto.mib >= MIN_MEMORY_MIB) {
+        return Math.min(Math.floor(auto.mib), MAX_MEMORY_MIB);
+      }
+    } catch {
+      /* ignore autoMemoryMiB failures */
+    }
+  }
+  return DEFAULT_UNKERNEL_MEMORY_MIB;
+}
+
+export async function acquireUnkernelDataDiskLock(
+  name: string = DATA_DISK_NAME,
+): Promise<{ held: boolean; release: () => void }> {
+  const locks = (
+    globalThis as {
+      navigator?: {
+        locks?: {
+          request?: (
+            name: string,
+            options: { ifAvailable: boolean },
+            callback: (lock: unknown) => Promise<void> | void,
+          ) => Promise<void>;
+        };
+      };
+    }
+  ).navigator?.locks;
+
+  if (typeof locks?.request !== "function") {
+    return { held: true, release: () => {} };
+  }
+
+  return await new Promise<{ held: boolean; release: () => void }>(
+    (resolve) => {
+      let resolved = false;
+      locks.request!(`kwdisk:${name}`, { ifAvailable: true }, (lock) => {
+        if (!lock) {
+          if (!resolved) {
+            resolved = true;
+            resolve({ held: false, release: () => {} });
+          }
+          return;
+        }
+        return new Promise<void>((releaseLock) => {
+          if (!resolved) {
+            resolved = true;
+            resolve({ held: true, release: releaseLock });
+          } else {
+            releaseLock();
+          }
+        });
+      }).catch(() => {
+        if (!resolved) {
+          resolved = true;
+          resolve({ held: true, release: () => {} });
+        }
+      });
+    },
+  );
+}
+
+async function defaultEstimateStorageQuota(): Promise<number | undefined> {
+  try {
+    const estimate = await (
+      globalThis as {
+        navigator?: {
+          storage?: { estimate?: () => Promise<{ quota?: number }> };
+        };
+      }
+    ).navigator?.storage?.estimate?.();
+    if (
+      typeof estimate?.quota === "number" &&
+      Number.isFinite(estimate.quota) &&
+      estimate.quota > 0
+    ) {
+      return estimate.quota;
+    }
+  } catch {
+    /* ignore storage.estimate() failures */
+  }
+  return undefined;
+}
+
+export async function resolveUnkernelDataDiskSpec(options: {
+  mode?: UnkernelDataDiskMode;
+  sizeGiB?: number;
+  acquireDiskLock?: (
+    name?: string,
+  ) => Promise<{ held: boolean; release: () => void }>;
+  estimateStorageQuota?: () => Promise<number | undefined>;
+}): Promise<{
+  disks: unknown[] | undefined;
+  activeMode: UnkernelActiveDiskMode;
+  releaseLock: (() => void) | null;
+}> {
+  const mode = normalizeUnkernelDataDiskMode(options.mode);
+  if (mode === "off") {
+    return { disks: undefined, activeMode: "tmpfs", releaseLock: null };
+  }
+
+  const sizeGiB = normalizeUnkernelDataDiskSizeGiB(options.sizeGiB);
+  const requestedBytes = sizeGiB * GIB_BYTES;
+
+  if (mode === "ephemeral") {
+    return {
+      disks: [
+        {
+          kind: "data",
+          template: "bundled",
+          mode: "snapshot",
+          snapshotLimit: 0,
+          size: requestedBytes,
+        },
+      ],
+      activeMode: "ephemeral",
+      releaseLock: null,
+    };
+  }
+
+  const acquire = options.acquireDiskLock ?? acquireUnkernelDataDiskLock;
+  const lock = await acquire(DATA_DISK_NAME);
+  if (!lock.held) {
+    return {
+      disks: [
+        {
+          kind: "data",
+          template: "bundled",
+          mode: "snapshot",
+          snapshotLimit: 0,
+          size: requestedBytes,
+        },
+      ],
+      activeMode: "ephemeral",
+      releaseLock: null,
+    };
+  }
+
+  const quota = await (
+    options.estimateStorageQuota ?? defaultEstimateStorageQuota
+  )();
+  const effectiveBytes =
+    typeof quota === "number" && Number.isFinite(quota) && quota > 0
+      ? Math.max(
+          MIN_DATA_DISK_GIB * GIB_BYTES,
+          Math.min(requestedBytes, Math.floor(quota / 4096) * 4096),
+        )
+      : requestedBytes;
+
+  return {
+    disks: [
+      {
+        kind: "data",
+        template: "bundled",
+        mode: "persistent",
+        size: effectiveBytes,
+      },
+    ],
+    activeMode: "persistent",
+    releaseLock: lock.release,
+  };
+}
+
+export async function resetUnkernelDataDisk(
+  options: {
+    assetBaseUrl?: string | null;
+    loadSdk?: (url: string) => Promise<UnkernelWebSdk>;
+  } = {},
+): Promise<void> {
+  const urls = resolveUnkernelAssetUrls(options.assetBaseUrl || undefined);
+  const loadSdk = options.loadSdk ?? defaultLoadSdk;
+  const sdk = await loadSdk(urls.sdk);
+  if (typeof sdk?.resetDataDisk !== "function") {
+    throw new Error(
+      "Unkernel SDK does not expose resetDataDisk() for clearing persistent storage.",
+    );
+  }
+  await sdk.resetDataDisk();
+}
+
+export function normalizeUnkernelNetMode(value: unknown): UnkernelNetMode {
+  if (
+    value === "auto" ||
+    value === "wisp" ||
+    value === "gateway" ||
+    value === "packages" ||
+    value === "off"
+  ) {
+    return value;
+  }
+  return "auto";
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const normalized = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "");
+  return (
+    normalized === "localhost" ||
+    normalized.endsWith(".localhost") ||
+    normalized === "127.0.0.1" ||
+    normalized === "::1"
+  );
+}
+
+function validateWsProxyUrl(
+  rawUrl: string,
+  label: string,
+  allowLoopbackProxy: boolean,
+): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(
+      `Unkernel ${label} URL must be a valid ws:// or wss:// URL`,
+    );
+  }
+
+  if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
+    throw new Error(`Unkernel ${label} URL must use ws:// or wss://`);
+  }
+
+  if (isPrivateOrLoopbackHost(parsed.hostname)) {
+    if (!(allowLoopbackProxy && isLoopbackHost(parsed.hostname))) {
+      throw new Error(
+        `Unkernel ${label} host "${parsed.hostname}" is blocked (private/loopback address).`,
+      );
+    }
+  }
+
+  return parsed.href;
+}
+
+function toWebSocketOriginUrl(baseUrl: string, wsPath: string): string {
+  const parsed = new URL(baseUrl);
+  parsed.protocol = parsed.protocol === "https:" ? "wss:" : "ws:";
+  parsed.pathname = wsPath.startsWith("/") ? wsPath : `/${wsPath}`;
+  parsed.search = "";
+  parsed.hash = "";
+  return parsed.href;
+}
+
+const DEFAULT_LOCAL_BRIDGE_HOST = "http://localhost:8888";
+
+export function collectNetBridgeProbeOrigins(options: {
+  serverBaseUrl?: string | null;
+  assetBaseUrl?: string | null;
+}): string[] {
+  const seen = new Set<string>();
+  const origins: string[] = [];
+
+  for (const raw of [
+    options.serverBaseUrl,
+    options.assetBaseUrl,
+    DEFAULT_LOCAL_BRIDGE_HOST,
+  ]) {
+    if (typeof raw !== "string") {
+      continue;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      continue;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        continue;
+      }
+      if (!seen.has(parsed.origin)) {
+        seen.add(parsed.origin);
+        origins.push(parsed.origin);
+      }
+    } catch {
+      /* ignore invalid candidate URL */
+    }
+  }
+
+  return origins;
+}
+
+async function defaultProbeNetCapabilities(
+  baseUrl: string,
+): Promise<UnkernelNetCapabilities | null> {
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return null;
+  }
+
+  const probeUrl = new URL("/api/vm/net-capabilities", parsed.origin).href;
+  const controller =
+    typeof AbortController === "function" ? new AbortController() : null;
+  const timer = controller
+    ? setTimeout(() => controller.abort(), NET_CAPABILITIES_TIMEOUT_MS)
+    : null;
+
+  try {
+    const init: RequestInit & {
+      targetAddressSpace?: "loopback" | "private";
+    } = {
+      method: "GET",
+      ...(controller ? { signal: controller.signal } : {}),
+    };
+    if (isLoopbackHost(parsed.hostname)) {
+      init.targetAddressSpace = "loopback";
+    }
+
+    const res = await fetch(probeUrl, init);
+    if (!res.ok) {
+      return null;
+    }
+    const json = (await res.json()) as UnkernelNetCapabilities | null;
+    if (
+      !json ||
+      typeof json !== "object" ||
+      (typeof json.wisp !== "boolean" && typeof json.gateway !== "boolean")
+    ) {
+      return null;
+    }
+    return json;
+  } catch {
+    return null;
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+async function probeFirstAvailableCapabilities(
+  origins: readonly string[],
+  probe: (baseUrl: string) => Promise<UnkernelNetCapabilities | null>,
+  predicate: (caps: UnkernelNetCapabilities) => boolean,
+): Promise<{ origin: string; caps: UnkernelNetCapabilities } | null> {
+  for (const origin of origins) {
+    const caps = await probe(origin);
+    if (caps && predicate(caps)) {
+      return { origin, caps };
+    }
+  }
+  return null;
+}
+
+/**
+ * Probe local server/asset origins for a Wisp v1 bridge (`/ws/wisp`) and return
+ * a `wisp://` or `wisps://` URL suitable for v86's `WispNetworkAdapter`, or
+ * `null` when no local Wisp bridge responds.
+ */
+export async function probeLocalWispBridgeUrl(options: {
+  serverBaseUrl?: string | null;
+  assetBaseUrl?: string | null;
+  probeNetCapabilities?: (
+    baseUrl: string,
+  ) => Promise<UnkernelNetCapabilities | null>;
+}): Promise<string | null> {
+  const origins = collectNetBridgeProbeOrigins({
+    serverBaseUrl: options.serverBaseUrl,
+    assetBaseUrl: options.assetBaseUrl,
+  });
+  const probe = options.probeNetCapabilities ?? defaultProbeNetCapabilities;
+  const found = await probeFirstAvailableCapabilities(origins, probe, (caps) =>
+    Boolean(caps.wisp),
+  );
+  if (!found) {
+    return null;
+  }
+
+  const wsUrl = toWebSocketOriginUrl(
+    found.origin,
+    found.caps.wispPath || "/ws/wisp",
+  );
+  return wsUrl.replace(/^ws(s?):\/\//, "wisp$1://");
+}
+
+/**
+ * Create a zero-server Alpine package repository backend using unkernel's
+ * `fetchRoutes()` against a CORS-enabled Alpine mirror.
+ */
+export function createAlpinePackagesBackend(
+  sdk: Pick<UnkernelWebSdk, "fetchRoutes">,
+  fetchImpl: typeof fetch = globalThis.fetch,
+): unknown {
+  if (!sdk.fetchRoutes) {
+    return undefined;
+  }
+
+  const handler = async (request: Request): Promise<Response> => {
+    const { pathname } = new URL(request.url);
+    if (/%(?:2f|5c|25)/i.test(pathname) || !pathname.startsWith("/alpine/")) {
+      return new Response(null, { status: 404 });
+    }
+
+    const options: RequestInit = {
+      method: request.method,
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      redirect: "error",
+      signal: request.signal,
+    };
+    const url = `${DEFAULT_ALPINE_CORS_MIRROR}${pathname}`;
+    const range = request.headers.get("Range");
+    if (!range || request.headers.has("If-Range")) {
+      return fetchImpl(url, options);
+    }
+
+    const response = await fetchImpl(url, {
+      ...options,
+      headers: { Range: range },
+    });
+    if (response.status !== 206 || response.headers.has("Content-Range")) {
+      return response;
+    }
+    await response.body?.cancel();
+    return fetchImpl(url, options);
+  };
+
+  return sdk.fetchRoutes(undefined, {
+    "dl-cdn.alpinelinux.org": handler,
+  });
+}
+
 /**
  * Enforce ShadowClaw's default-deny Internet Access policy for unkernel.
  * When disabled, returns undefined so the guest boots with no eth0 interface.
@@ -281,6 +926,7 @@ export function isPrivateOrLoopbackHost(hostname: string): boolean {
 export function resolveUnkernelNetOption(options: {
   allowFullInternetAccess: boolean;
   wispUrl?: string | null;
+  allowLoopbackProxy?: boolean;
   sdk?: Pick<UnkernelWebSdk, "wispBackend">;
 }): unknown {
   if (!options.allowFullInternetAccess) {
@@ -293,26 +939,187 @@ export function resolveUnkernelNetOption(options: {
     return undefined;
   }
 
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new Error(
-      "Unkernel Wisp proxy URL must be a valid ws:// or wss:// URL",
+  const validated = validateWsProxyUrl(
+    rawUrl,
+    "Wisp proxy",
+    Boolean(options.allowLoopbackProxy),
+  );
+  return options.sdk.wispBackend(validated);
+}
+
+/**
+ * Resolve the effective Unkernel network backend according to `allowFullInternetAccess`,
+ * `netMode`, explicit Wisp/Gateway URLs, local server capability probing, and
+ * zero-server Alpine `fetchRoutes()` fallback.
+ */
+export async function resolveUnkernelNetwork(options: {
+  allowFullInternetAccess: boolean;
+  netMode?: UnkernelNetMode;
+  wispUrl?: string | null;
+  gatewayUrl?: string | null;
+  assetBaseUrl?: string | null;
+  serverBaseUrl?: string | null;
+  allowLoopbackProxy?: boolean;
+  probeNetCapabilities?: (
+    baseUrl: string,
+  ) => Promise<UnkernelNetCapabilities | null>;
+  sdk: Pick<UnkernelWebSdk, "wispBackend" | "fetchRoutes">;
+}): Promise<{
+  net: unknown;
+  mode: UnkernelActiveNetMode;
+  needsAlpineHttpRepos: boolean;
+}> {
+  const mode = normalizeUnkernelNetMode(options.netMode);
+  if (!options.allowFullInternetAccess || mode === "off") {
+    return { net: undefined, mode: "offline", needsAlpineHttpRepos: false };
+  }
+
+  const allowLoopback = Boolean(options.allowLoopbackProxy);
+  const rawWisp =
+    typeof options.wispUrl === "string" ? options.wispUrl.trim() : "";
+  const rawGateway =
+    typeof options.gatewayUrl === "string" ? options.gatewayUrl.trim() : "";
+  const probeOrigins = collectNetBridgeProbeOrigins({
+    serverBaseUrl: options.serverBaseUrl,
+    assetBaseUrl: options.assetBaseUrl,
+  });
+  const probe = options.probeNetCapabilities ?? defaultProbeNetCapabilities;
+
+  if (mode === "packages") {
+    const pkgNet = createAlpinePackagesBackend(options.sdk);
+    if (pkgNet !== undefined) {
+      return { net: pkgNet, mode: "packages", needsAlpineHttpRepos: true };
+    }
+    return { net: undefined, mode: "offline", needsAlpineHttpRepos: false };
+  }
+
+  if (mode === "wisp") {
+    if (rawWisp) {
+      if (!options.sdk.wispBackend) {
+        return { net: undefined, mode: "offline", needsAlpineHttpRepos: false };
+      }
+      const validated = validateWsProxyUrl(
+        rawWisp,
+        "Wisp proxy",
+        allowLoopback,
+      );
+      return {
+        net: options.sdk.wispBackend(validated),
+        mode: "wisp",
+        needsAlpineHttpRepos: false,
+      };
+    }
+
+    const found = await probeFirstAvailableCapabilities(
+      probeOrigins,
+      probe,
+      (caps) => Boolean(caps.wisp),
     );
+    if (found && options.sdk.wispBackend) {
+      const derived = toWebSocketOriginUrl(
+        found.origin,
+        found.caps.wispPath || "/ws/wisp",
+      );
+      return {
+        net: options.sdk.wispBackend(derived),
+        mode: "wisp",
+        needsAlpineHttpRepos: false,
+      };
+    }
+    return { net: undefined, mode: "offline", needsAlpineHttpRepos: false };
   }
 
-  if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
-    throw new Error("Unkernel Wisp proxy URL must use ws:// or wss://");
-  }
+  if (mode === "gateway") {
+    if (rawGateway) {
+      const validated = validateWsProxyUrl(
+        rawGateway,
+        "Gateway proxy",
+        allowLoopback,
+      );
+      return {
+        net: createUnkernelGatewayBackend(validated),
+        mode: "gateway",
+        needsAlpineHttpRepos: false,
+      };
+    }
 
-  if (isPrivateOrLoopbackHost(parsed.hostname)) {
-    throw new Error(
-      `Unkernel Wisp proxy host "${parsed.hostname}" is blocked (private/loopback address).`,
+    const found = await probeFirstAvailableCapabilities(
+      probeOrigins,
+      probe,
+      (caps) => Boolean(caps.gateway),
     );
+    if (found) {
+      const derived = toWebSocketOriginUrl(
+        found.origin,
+        found.caps.gatewayPath || "/ws/gateway",
+      );
+      return {
+        net: createUnkernelGatewayBackend(derived),
+        mode: "gateway",
+        needsAlpineHttpRepos: false,
+      };
+    }
+    return { net: undefined, mode: "offline", needsAlpineHttpRepos: false };
   }
 
-  return options.sdk.wispBackend(parsed.href);
+  // mode === "auto": explicit Wisp -> explicit Gateway -> probed local Gateway -> probed local Wisp -> Alpine packages
+  if (rawWisp && options.sdk.wispBackend) {
+    const validated = validateWsProxyUrl(rawWisp, "Wisp proxy", allowLoopback);
+    return {
+      net: options.sdk.wispBackend(validated),
+      mode: "wisp",
+      needsAlpineHttpRepos: false,
+    };
+  }
+
+  if (rawGateway) {
+    const validated = validateWsProxyUrl(
+      rawGateway,
+      "Gateway proxy",
+      allowLoopback,
+    );
+    return {
+      net: createUnkernelGatewayBackend(validated),
+      mode: "gateway",
+      needsAlpineHttpRepos: false,
+    };
+  }
+
+  const found = await probeFirstAvailableCapabilities(
+    probeOrigins,
+    probe,
+    (caps) => Boolean(caps.gateway || caps.wisp),
+  );
+  if (found?.caps.gateway) {
+    const derived = toWebSocketOriginUrl(
+      found.origin,
+      found.caps.gatewayPath || "/ws/gateway",
+    );
+    return {
+      net: createUnkernelGatewayBackend(derived),
+      mode: "gateway",
+      needsAlpineHttpRepos: false,
+    };
+  }
+
+  if (found?.caps.wisp && options.sdk.wispBackend) {
+    const derived = toWebSocketOriginUrl(
+      found.origin,
+      found.caps.wispPath || "/ws/wisp",
+    );
+    return {
+      net: options.sdk.wispBackend(derived),
+      mode: "wisp",
+      needsAlpineHttpRepos: false,
+    };
+  }
+
+  const pkgNet = createAlpinePackagesBackend(options.sdk);
+  if (pkgNet !== undefined) {
+    return { net: pkgNet, mode: "packages", needsAlpineHttpRepos: true };
+  }
+
+  return { net: undefined, mode: "offline", needsAlpineHttpRepos: false };
 }
 
 /**
@@ -890,15 +1697,49 @@ export async function createUnkernelVM(
     }
   }
 
-  const net = resolveUnkernelNetOption({
+  const resolvedNet = await resolveUnkernelNetwork({
     allowFullInternetAccess: Boolean(options.allowFullInternetAccess),
+    netMode: options.netMode,
     wispUrl: options.wispUrl,
+    gatewayUrl: options.gatewayUrl,
+    assetBaseUrl: options.assetBaseUrl,
+    serverBaseUrl: options.serverBaseUrl,
+    allowLoopbackProxy: options.allowLoopbackProxy,
+    probeNetCapabilities: options.probeNetCapabilities,
     sdk,
   });
+  const net = resolvedNet.net;
 
-  const rawDistro = options.loadDistro
-    ? await options.loadDistro(urls.distro)
-    : await fetchDistroBlockDevice(urls.distro);
+  const resolvedMemoryMiB = resolveUnkernelMemoryMiB(options.memoryMiB, sdk);
+  const resolvedDisk = await resolveUnkernelDataDiskSpec({
+    mode: options.dataDiskMode,
+    sizeGiB: options.dataDiskSizeGiB,
+    acquireDiskLock: options.acquireDiskLock,
+    estimateStorageQuota: options.estimateStorageQuota,
+  });
+
+  let diskLockReleased = false;
+  const releaseDiskLock = () => {
+    if (diskLockReleased) {
+      return;
+    }
+    diskLockReleased = true;
+    try {
+      resolvedDisk.releaseLock?.();
+    } catch {
+      /* ignore lock release failures */
+    }
+  };
+
+  let rawDistro: Uint8Array | UnkernelBlockDevice | string;
+  try {
+    rawDistro = options.loadDistro
+      ? await options.loadDistro(urls.distro)
+      : await fetchDistroBlockDevice(urls.distro);
+  } catch (err) {
+    releaseDiskLock();
+    throw err;
+  }
   const distro =
     rawDistro instanceof Uint8Array
       ? createMemoryBlockDevice(rawDistro, urls.distro)
@@ -911,13 +1752,15 @@ export async function createUnkernelVM(
   const bootDecoder = new TextDecoder();
 
   let kernel: UnkernelKernelInstance;
+  let x11Bridge: UnkernelX11BridgeHandle | null = null;
   try {
     kernel = await sdk.createKernel({
       kernel: urls.kernel,
       distro,
+      ...(resolvedDisk.disks ? { disks: resolvedDisk.disks } : {}),
       mounts: { [WORKSPACE_MOUNT_PATH]: memoryFs },
       ...(net !== undefined ? { net } : {}),
-      memoryMiB: options.memoryMiB ?? DEFAULT_MEMORY_MIB,
+      memoryMiB: resolvedMemoryMiB,
       onOutput: options.onBootOutput
         ? (chunk) => {
             const text = bootDecoder.decode(chunk, { stream: true });
@@ -929,7 +1772,23 @@ export async function createUnkernelVM(
     });
   } catch (err) {
     bridge.dispose();
+    releaseDiskLock();
     throw err;
+  }
+
+  const x11Enabled = options.x11Enabled !== false;
+  const x11Transport = normalizeX11Transport(options.x11Transport);
+  const guestEnv: Record<string, string> = x11Enabled
+    ? {
+        ...GUEST_DEFAULT_ENV,
+        DISPLAY: getX11DisplayForTransport(x11Transport),
+      }
+    : GUEST_DEFAULT_ENV;
+
+  if (x11Enabled && options.onX11Connection) {
+    x11Bridge = attachUnkernelX11Bridge(kernel, options.onX11Connection, {
+      port: options.x11Port,
+    });
   }
 
   if (options.waitForReady !== false) {
@@ -962,13 +1821,71 @@ export async function createUnkernelVM(
           `Unkernel guest readiness check failed with exit code ${probe.exitCode}${detail ? `: ${detail}` : ""}`,
         );
       }
+
+      if (x11Enabled) {
+        try {
+          const setupCmd = buildX11GuestBootSetupCmd(
+            options.x11Port ?? DEFAULT_X11_VSOCK_PORT,
+            x11Transport,
+          );
+          await kernel.exec("/bin/sh", ["-c", setupCmd], {
+            cwd: WORKSPACE_MOUNT_PATH,
+            env: GUEST_DEFAULT_ENV,
+            encoding: "utf8",
+            signal: readyAbort.signal,
+          });
+        } catch (x11Err) {
+          console.warn(
+            "[WebVM:unkernel] Failed to set up guest X11 helper:",
+            x11Err,
+          );
+        }
+      }
+
+      if (resolvedNet.needsAlpineHttpRepos) {
+        try {
+          const rewrite = await kernel.exec(
+            "/bin/sh",
+            ["-c", ALPINE_PACKAGES_HTTP_REWRITE_CMD],
+            {
+              cwd: WORKSPACE_MOUNT_PATH,
+              env: GUEST_DEFAULT_ENV,
+              encoding: "utf8",
+              signal: readyAbort.signal,
+            },
+          );
+          if (rewrite.exitCode !== 0) {
+            console.warn(
+              "[WebVM:unkernel] Failed to rewrite /etc/apk/repositories for fetchRoutes:",
+              (rewrite.stderr || rewrite.stdout || "").trim(),
+            );
+          } else if (
+            resolvedDisk.activeMode === "persistent" &&
+            typeof kernel.sync === "function" &&
+            /(?:^|\n)changed(?:\r?\n|$)/.test(rewrite.stdout || "")
+          ) {
+            try {
+              await kernel.sync({ timeout: DATA_DISK_SYNC_TIMEOUT_MS });
+            } catch {
+              /* non-fatal if persistent disk sync fails during boot */
+            }
+          }
+        } catch (rewriteErr) {
+          console.warn(
+            "[WebVM:unkernel] Error configuring /etc/apk/repositories for fetchRoutes:",
+            rewriteErr,
+          );
+        }
+      }
     } catch (err) {
+      await x11Bridge?.dispose().catch(() => {});
       bridge.dispose();
       try {
         kernel.stop();
       } catch {
         /* ignore stop errors during failed boot cleanup */
       }
+      releaseDiskLock();
       throw err instanceof Error ? err : new Error(String(err));
     } finally {
       clearTimeout(readyTimer);
@@ -1006,12 +1923,14 @@ export async function createUnkernelVM(
     (res) => {
       exited = true;
       setTerminalSuspended(false);
+      releaseDiskLock();
       options.onExit?.(res);
       return res;
     },
     (err) => {
       exited = true;
       setTerminalSuspended(false);
+      releaseDiskLock();
       options.onExit?.(err);
       return err;
     },
@@ -1072,7 +1991,7 @@ export async function createUnkernelVM(
     try {
       const res = await kernel.exec("/bin/sh", ["-c", command], {
         cwd: WORKSPACE_MOUNT_PATH,
-        env: GUEST_DEFAULT_ENV,
+        env: guestEnv,
         encoding: "utf8",
         signal: controller.signal,
       });
@@ -1200,7 +2119,7 @@ export async function createUnkernelVM(
     void kernel
       .spawn("/bin/sh", ["-l"], {
         cwd: WORKSPACE_MOUNT_PATH,
-        env: { ...GUEST_DEFAULT_ENV, TERM: DEFAULT_TERM },
+        env: { ...guestEnv, TERM: DEFAULT_TERM },
         cols: DEFAULT_PTY_COLS,
         rows: DEFAULT_PTY_ROWS,
         term: DEFAULT_TERM,
@@ -1275,7 +2194,20 @@ export async function createUnkernelVM(
       activePtyClose?.();
       activePtyClose = null;
 
+      await x11Bridge?.dispose().catch(() => {});
       bridge.dispose();
+
+      if (
+        resolvedDisk.activeMode === "persistent" &&
+        !exited &&
+        typeof kernel.sync === "function"
+      ) {
+        try {
+          await kernel.sync({ timeout: DATA_DISK_SYNC_TIMEOUT_MS });
+        } catch {
+          /* ignore sync failures during shutdown */
+        }
+      }
 
       let stopError: unknown = null;
       try {
@@ -1288,6 +2220,8 @@ export async function createUnkernelVM(
         exitedPromise,
         new Promise((resolve) => setTimeout(resolve, DESTROY_EXIT_TIMEOUT_MS)),
       ]);
+
+      releaseDiskLock();
 
       if (stopError) {
         throw stopError;
@@ -1303,6 +2237,8 @@ export async function createUnkernelVM(
     getEmulator: () => null,
     getEngine: () => "unkernel",
     getMode: () => "9p",
+    getNetworkMode: () => resolvedNet.mode,
+    getDiskMode: () => resolvedDisk.activeMode,
     createTerminalSession,
     syncWorkspaceFromHost: (context) => bridge.syncHostToGuest(context),
     flushWorkspaceToHost: (context) => bridge.syncGuestToHost(context),

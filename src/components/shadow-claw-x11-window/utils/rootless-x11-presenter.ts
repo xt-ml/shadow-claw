@@ -1,0 +1,782 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 ShadowClaw contributors
+
+import domkeys from "x11/browser/domkeys";
+
+const { keyboardEventToKeysym } = domkeys as {
+  keyboardEventToKeysym: (ev: KeyboardEvent) => number;
+};
+
+const EXPOSURE_MASK = 1 << 15;
+const CW_WIDTH = 0x0004;
+const CW_HEIGHT = 0x0008;
+const CW_STACK_MODE = 0x0040;
+const patchedMapServers = new WeakSet<object>();
+const patchedConfigureServers = new WeakSet<object>();
+
+export const MIN_X11_WINDOW_WIDTH = 160;
+export const MIN_X11_WINDOW_HEIGHT = 100;
+
+function makeX11BodyBuffer(bytes: Uint8Array): Uint8Array & {
+  readUInt32LE: (offset: number) => number;
+  readUInt16LE: (offset: number) => number;
+  readInt16LE: (offset: number) => number;
+  readUInt8: (offset: number) => number;
+  readInt8: (offset: number) => number;
+} {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const body = bytes as Uint8Array & {
+    readUInt32LE: (offset: number) => number;
+    readUInt16LE: (offset: number) => number;
+    readInt16LE: (offset: number) => number;
+    readUInt8: (offset: number) => number;
+    readInt8: (offset: number) => number;
+  };
+  body.readUInt32LE = (offset: number) => dv.getUint32(offset, true);
+  body.readUInt16LE = (offset: number) => dv.getUint16(offset, true);
+  body.readInt16LE = (offset: number) => dv.getInt16(offset, true);
+  body.readUInt8 = (offset: number) => dv.getUint8(offset);
+  body.readInt8 = (offset: number) => dv.getInt8(offset);
+  return body;
+}
+
+export interface X11WindowProperty {
+  type: number;
+  format: number;
+  data: Uint8Array;
+}
+
+export interface X11ClientLike {
+  sendEvent?(buf: Uint8Array): void;
+  destroy?(): void;
+}
+
+export interface X11WindowLike {
+  id: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  borderWidth?: number;
+  borderPixel?: number;
+  backgroundPixel?: number;
+  bitGravity?: number;
+  mapped: boolean;
+  raster?: {
+    width: number;
+    height: number;
+    data: Uint32Array;
+  };
+  children?: X11WindowLike[];
+  properties?: Map<number, X11WindowProperty>;
+  eventMasks?: Map<X11ClientLike, number>;
+  owner?: X11ClientLike;
+  isViewable?: () => boolean;
+}
+
+export interface XServerLike {
+  width: number;
+  height: number;
+  root: X11WindowLike;
+  atomsByName?: Map<string, number>;
+  atomsById?: Map<number, string>;
+  resources?: Map<number, unknown>;
+  keymap?: {
+    keycodeForKeysym?: (keysym: number) => number;
+  };
+  handlers?: Array<
+    ((client: any, detail: number, body: any) => void) | undefined
+  >;
+  now?: () => number;
+  on(event: string, listener: (...args: any[]) => void): void;
+  off?(event: string, listener: (...args: any[]) => void): void;
+  removeListener?(event: string, listener: (...args: any[]) => void): void;
+  getWindow?(wid: number): X11WindowLike;
+  damageWindow?(win: X11WindowLike): void;
+  injectPointerMove(x: number, y: number): void;
+  injectButton(button: number, isPress: boolean): void;
+  injectKey(keycode: number, isPress: boolean): void;
+}
+
+export interface X11WindowInfo {
+  id: number;
+  title: string;
+  width: number;
+  height: number;
+}
+
+export interface RootlessX11PresenterCallbacks {
+  onWindowOpen: (info: X11WindowInfo) => void;
+  onWindowUpdate: (info: X11WindowInfo) => void;
+  onWindowClose: (windowId: number) => void;
+  getCanvasContext: (windowId: number) => CanvasRenderingContext2D | null;
+}
+
+interface TrackedWindow {
+  info: X11WindowInfo;
+  imageData: ImageData | null;
+}
+
+function buildExposePacket(
+  wid: number,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): Uint8Array {
+  const buf = new Uint8Array(32);
+  const dv = new DataView(buf.buffer);
+  buf[0] = 12; // Expose
+  dv.setUint32(4, wid >>> 0, true);
+  dv.setUint16(8, x & 0xffff, true);
+  dv.setUint16(10, y & 0xffff, true);
+  dv.setUint16(12, width & 0xffff, true);
+  dv.setUint16(14, height & 0xffff, true);
+  dv.setUint16(16, 0, true); // count
+  return buf;
+}
+
+function sendFullWindowExpose(win: X11WindowLike): void {
+  if (!win.eventMasks) {
+    return;
+  }
+  const packet = buildExposePacket(win.id, 0, 0, win.width, win.height);
+  for (const [client, mask] of win.eventMasks) {
+    if ((mask & EXPOSURE_MASK) !== 0) {
+      client.sendEvent?.(packet);
+    }
+  }
+}
+
+function exposeMappedDescendants(win: X11WindowLike): void {
+  for (const child of win.children ?? []) {
+    if (!child.mapped) {
+      continue;
+    }
+    const viewable =
+      typeof child.isViewable === "function" ? child.isViewable() : true;
+    if (!viewable) {
+      continue;
+    }
+    sendFullWindowExpose(child);
+    exposeMappedDescendants(child);
+  }
+}
+
+/**
+ * Ensures resizing a ForgetGravity (bitGravity === 0) window clears stale
+ * pixels to backgroundPixel and emits a full-window Expose (on both grow and
+ * shrink), matching X11 Core Protocol semantics so widgets such as Xaw/xcalc
+ * do not smudge repainted text across border-drag or maximize resizes.
+ */
+function installForgetGravityResizePatch(server: XServerLike): void {
+  if (
+    patchedConfigureServers.has(server) ||
+    !Array.isArray(server.handlers) ||
+    typeof server.handlers[12] !== "function"
+  ) {
+    return;
+  }
+  patchedConfigureServers.add(server);
+  const origConfigureWindow = server.handlers[12];
+  server.handlers[12] = (client: any, detail: number, body: any) => {
+    let win: X11WindowLike | undefined;
+    let prevW: number | undefined;
+    let prevH: number | undefined;
+    try {
+      const wid =
+        typeof body?.readUInt32LE === "function"
+          ? body.readUInt32LE(0)
+          : new DataView(
+              body.buffer,
+              body.byteOffset,
+              body.byteLength,
+            ).getUint32(0, true);
+      win =
+        server.getWindow?.(wid) ??
+        (server.resources?.get(wid) as X11WindowLike | undefined);
+      prevW = win?.width;
+      prevH = win?.height;
+    } catch {
+      /* ignore lookup errors before ConfigureWindow validates the packet */
+    }
+
+    origConfigureWindow(client, detail, body);
+
+    if (
+      win &&
+      (win.width !== prevW || win.height !== prevH) &&
+      (win.bitGravity ?? 0) === 0
+    ) {
+      if (win.raster?.data) {
+        win.raster.data.fill(win.backgroundPixel ?? 0);
+      }
+      if (win.mapped && (win.isViewable?.() ?? true)) {
+        sendFullWindowExpose(win);
+      }
+      server.damageWindow?.(win);
+    }
+  };
+}
+
+/**
+ * Ensures mapping a top-level window sends Expose events to already-mapped
+ * child windows (e.g. xeyes calls MapSubwindows before MapWindow).
+ */
+function installDescendantExposePatch(server: XServerLike): void {
+  if (
+    patchedMapServers.has(server) ||
+    !Array.isArray(server.handlers) ||
+    typeof server.handlers[8] !== "function"
+  ) {
+    return;
+  }
+  patchedMapServers.add(server);
+  const origMapWindow = server.handlers[8];
+  server.handlers[8] = (client: any, detail: number, body: any) => {
+    origMapWindow(client, detail, body);
+    try {
+      const wid =
+        typeof body?.readUInt32LE === "function"
+          ? body.readUInt32LE(0)
+          : new DataView(
+              body.buffer,
+              body.byteOffset,
+              body.byteLength,
+            ).getUint32(0, true);
+      const win =
+        server.getWindow?.(wid) ??
+        (server.resources?.get(wid) as X11WindowLike | undefined);
+      if (win?.mapped && (win.isViewable?.() ?? true)) {
+        exposeMappedDescendants(win);
+      }
+    } catch {
+      /* ignore lookup errors */
+    }
+  };
+}
+
+function decodePropertyText(
+  prop: X11WindowProperty,
+  atomsById?: Map<number, string>,
+): string {
+  const typeName = atomsById?.get(prop.type);
+  const bytes = prop.data;
+  if (typeName === "UTF8_STRING") {
+    return new TextDecoder("utf-8", { fatal: false })
+      .decode(bytes)
+      .replace(/\0+$/, "")
+      .trim();
+  }
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] === 0) break;
+    out += String.fromCharCode(bytes[i]);
+  }
+  return out.trim();
+}
+
+function readWindowTitle(win: X11WindowLike, server: XServerLike): string {
+  const props = win.properties;
+  if (!props || props.size === 0) {
+    return "X11 Window";
+  }
+
+  const netWmNameAtom = server.atomsByName?.get("_NET_WM_NAME");
+  if (netWmNameAtom !== undefined) {
+    const prop = props.get(netWmNameAtom);
+    if (prop && prop.data.length > 0) {
+      const text = decodePropertyText(prop, server.atomsById);
+      if (text) return text;
+    }
+  }
+
+  const wmNameAtom = server.atomsByName?.get("WM_NAME") ?? 39;
+  const wmProp = props.get(wmNameAtom);
+  if (wmProp && wmProp.data.length > 0) {
+    const text = decodePropertyText(wmProp, server.atomsById);
+    if (text) return text;
+  }
+
+  return "X11 Window";
+}
+
+function blitRectRgba(
+  dst: Uint8ClampedArray,
+  dstW: number,
+  dstH: number,
+  src: Uint32Array,
+  srcW: number,
+  srcH: number,
+  ox: number,
+  oy: number,
+): void {
+  const xStart = Math.max(0, ox);
+  const yStart = Math.max(0, oy);
+  const xEnd = Math.min(dstW, ox + srcW);
+  const yEnd = Math.min(dstH, oy + srcH);
+
+  for (let y = yStart; y < yEnd; y++) {
+    const sy = y - oy;
+    const dstRow = y * dstW;
+    const srcRow = sy * srcW;
+    for (let x = xStart; x < xEnd; x++) {
+      const px = src[srcRow + (x - ox)];
+      const o = (dstRow + x) * 4;
+      dst[o] = (px >>> 16) & 0xff;
+      dst[o + 1] = (px >>> 8) & 0xff;
+      dst[o + 2] = px & 0xff;
+      dst[o + 3] = 0xff;
+    }
+  }
+}
+
+function fillSolidRectRgba(
+  dst: Uint8ClampedArray,
+  dstW: number,
+  dstH: number,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number,
+  pixel: number,
+): void {
+  const xStart = Math.max(0, rx);
+  const yStart = Math.max(0, ry);
+  const xEnd = Math.min(dstW, rx + rw);
+  const yEnd = Math.min(dstH, ry + rh);
+  const r = (pixel >>> 16) & 0xff;
+  const g = (pixel >>> 8) & 0xff;
+  const b = pixel & 0xff;
+
+  for (let y = yStart; y < yEnd; y++) {
+    const rowOff = y * dstW;
+    for (let x = xStart; x < xEnd; x++) {
+      const o = (rowOff + x) * 4;
+      dst[o] = r;
+      dst[o + 1] = g;
+      dst[o + 2] = b;
+      dst[o + 3] = 0xff;
+    }
+  }
+}
+
+function compositeWindowSubtree(
+  win: X11WindowLike,
+  ox: number,
+  oy: number,
+  dst: Uint8ClampedArray,
+  dstW: number,
+  dstH: number,
+): void {
+  if (win.raster?.data) {
+    blitRectRgba(
+      dst,
+      dstW,
+      dstH,
+      win.raster.data,
+      win.raster.width,
+      win.raster.height,
+      ox,
+      oy,
+    );
+  }
+
+  for (const child of win.children ?? []) {
+    if (!child.mapped) {
+      continue;
+    }
+    const cx = ox + child.x;
+    const cy = oy + child.y;
+    const bw = child.borderWidth ?? 0;
+    if (bw > 0) {
+      const bp = child.borderPixel ?? 0;
+      fillSolidRectRgba(
+        dst,
+        dstW,
+        dstH,
+        cx - bw,
+        cy - bw,
+        child.width + 2 * bw,
+        bw,
+        bp,
+      );
+      fillSolidRectRgba(
+        dst,
+        dstW,
+        dstH,
+        cx - bw,
+        cy + child.height,
+        child.width + 2 * bw,
+        bw,
+        bp,
+      );
+      fillSolidRectRgba(dst, dstW, dstH, cx - bw, cy, bw, child.height, bp);
+      fillSolidRectRgba(
+        dst,
+        dstW,
+        dstH,
+        cx + child.width,
+        cy,
+        bw,
+        child.height,
+        bp,
+      );
+    }
+    compositeWindowSubtree(child, cx, cy, dst, dstW, dstH);
+  }
+}
+
+/**
+ * Presents each mapped top-level window from a node-x11 XServer into its own
+ * HTML5 Canvas and forwards DOM pointer/keyboard events back into the server.
+ */
+export class RootlessX11Presenter {
+  readonly server: XServerLike;
+  private readonly callbacks: RootlessX11PresenterCallbacks;
+  private readonly windows = new Map<number, TrackedWindow>();
+  private readonly keycodeCache = new Map<number, number>();
+  private pendingFrame = 0;
+  private pendingIsTimeout = false;
+  private disposed = false;
+
+  private readonly onDamage = () => this.scheduleSync();
+  private readonly onClientDisconnect = () => this.scheduleSync();
+
+  constructor(server: XServerLike, callbacks: RootlessX11PresenterCallbacks) {
+    this.server = server;
+    this.callbacks = callbacks;
+
+    installDescendantExposePatch(server);
+    installForgetGravityResizePatch(server);
+    server.on("damage", this.onDamage);
+    server.on("clientDisconnect", this.onClientDisconnect);
+
+    this.scheduleSync();
+  }
+
+  getWindowIds(): number[] {
+    return [...this.windows.keys()];
+  }
+
+  getWindowInfo(windowId: number): X11WindowInfo | undefined {
+    return this.windows.get(windowId)?.info;
+  }
+
+  private findTopWindow(windowId: number): X11WindowLike | undefined {
+    return (this.server.root.children ?? []).find(
+      (w) => w.id === windowId && w.mapped,
+    );
+  }
+
+  handlePointerMove(windowId: number, localX: number, localY: number): void {
+    if (this.disposed) return;
+    const win = this.findTopWindow(windowId);
+    const ox = win?.x ?? 0;
+    const oy = win?.y ?? 0;
+    this.server.injectPointerMove(
+      Math.round(ox + localX),
+      Math.round(oy + localY),
+    );
+  }
+
+  handlePointerButton(
+    windowId: number,
+    localX: number,
+    localY: number,
+    domButton: number,
+    isPress: boolean,
+  ): void {
+    if (this.disposed) return;
+    this.handlePointerMove(windowId, localX, localY);
+    const x11Button = domButton === 1 ? 2 : domButton === 2 ? 3 : domButton + 1;
+    this.server.injectButton(x11Button, isPress);
+  }
+
+  handleWheel(
+    windowId: number,
+    localX: number,
+    localY: number,
+    deltaY: number,
+  ): void {
+    if (this.disposed || deltaY === 0) return;
+    this.handlePointerMove(windowId, localX, localY);
+    const btn = deltaY < 0 ? 4 : 5;
+    this.server.injectButton(btn, true);
+    this.server.injectButton(btn, false);
+  }
+
+  handleKey(ev: KeyboardEvent, isPress: boolean): boolean {
+    if (this.disposed) return false;
+    const keysym = keyboardEventToKeysym(ev);
+    if (!keysym) return false;
+
+    let keycode = this.keycodeCache.get(keysym);
+    if (keycode === undefined) {
+      keycode = this.server.keymap?.keycodeForKeysym?.(keysym) ?? 0;
+      this.keycodeCache.set(keysym, keycode);
+    }
+    if (!keycode) return false;
+
+    this.server.injectKey(keycode, isPress);
+    return true;
+  }
+
+  closeWindow(windowId: number): void {
+    if (this.disposed) return;
+    const win = this.findTopWindow(windowId);
+    if (!win) return;
+
+    const protocolsAtom = this.server.atomsByName?.get("WM_PROTOCOLS");
+    const deleteAtom = this.server.atomsByName?.get("WM_DELETE_WINDOW");
+    const protocolsProp =
+      protocolsAtom !== undefined
+        ? win.properties?.get(protocolsAtom)
+        : undefined;
+
+    let supportsDelete = false;
+    if (
+      protocolsProp &&
+      deleteAtom !== undefined &&
+      protocolsProp.format === 32 &&
+      protocolsProp.data.byteLength >= 4
+    ) {
+      const dv = new DataView(
+        protocolsProp.data.buffer,
+        protocolsProp.data.byteOffset,
+        protocolsProp.data.byteLength,
+      );
+      for (let off = 0; off + 4 <= protocolsProp.data.byteLength; off += 4) {
+        if (dv.getUint32(off, true) === deleteAtom) {
+          supportsDelete = true;
+          break;
+        }
+      }
+    }
+
+    if (
+      supportsDelete &&
+      protocolsAtom !== undefined &&
+      deleteAtom !== undefined &&
+      win.owner?.sendEvent
+    ) {
+      const msg = new Uint8Array(32);
+      const dv = new DataView(msg.buffer);
+      msg[0] = 33; // ClientMessage
+      msg[1] = 32; // format
+      dv.setUint32(4, win.id >>> 0, true);
+      dv.setUint32(8, protocolsAtom >>> 0, true);
+      dv.setUint32(12, deleteAtom >>> 0, true);
+      dv.setUint32(16, (this.server.now?.() ?? 0) >>> 0, true);
+      win.owner.sendEvent(msg);
+      return;
+    }
+
+    win.owner?.destroy?.();
+    this.scheduleSync();
+  }
+
+  resizeWindow(windowId: number, width: number, height: number): void {
+    if (this.disposed) return;
+    const win = this.findTopWindow(windowId);
+    if (!win) return;
+
+    const nextW = Math.min(0xffff, Math.max(1, Math.round(width)));
+    const nextH = Math.min(0xffff, Math.max(1, Math.round(height)));
+    if (win.width === nextW && win.height === nextH) {
+      return;
+    }
+
+    const reqW = Math.max(this.server.width, (win.x ?? 0) + nextW);
+    const reqH = Math.max(this.server.height, (win.y ?? 0) + nextH);
+    if (reqW > this.server.width) {
+      this.server.width = reqW;
+      if (this.server.root) {
+        this.server.root.width = reqW;
+      }
+    }
+    if (reqH > this.server.height) {
+      this.server.height = reqH;
+      if (this.server.root) {
+        this.server.root.height = reqH;
+      }
+    }
+
+    if (typeof this.server.handlers?.[12] === "function") {
+      const buf = new Uint8Array(16);
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(0, win.id >>> 0, true);
+      dv.setUint16(4, CW_WIDTH | CW_HEIGHT, true);
+      dv.setUint16(8, nextW, true);
+      dv.setUint16(12, nextH, true);
+      this.server.handlers[12](null, 0, makeX11BodyBuffer(buf));
+      this.syncNow();
+      return;
+    }
+
+    const oldW = win.width;
+    const oldH = win.height;
+    const oldData = win.raster?.data;
+    win.width = nextW;
+    win.height = nextH;
+    if (win.raster) {
+      const nextData = new Uint32Array(nextW * nextH);
+      if ((win.bitGravity ?? 0) === 0) {
+        nextData.fill(win.backgroundPixel ?? 0);
+      } else if (oldData) {
+        const copyW = Math.min(oldW, nextW);
+        const copyH = Math.min(oldH, nextH);
+        for (let y = 0; y < copyH; y++) {
+          for (let x = 0; x < copyW; x++) {
+            nextData[y * nextW + x] = oldData[y * oldW + x];
+          }
+        }
+      }
+      win.raster = {
+        width: nextW,
+        height: nextH,
+        data: nextData,
+      };
+    }
+    this.syncNow();
+  }
+
+  raiseWindow(windowId: number): void {
+    if (this.disposed) return;
+    const win = this.findTopWindow(windowId);
+    if (!win) return;
+
+    if (typeof this.server.handlers?.[12] === "function") {
+      const buf = new Uint8Array(12);
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(0, win.id >>> 0, true);
+      dv.setUint16(4, CW_STACK_MODE, true);
+      buf[8] = 0; // Above
+      this.server.handlers[12](null, 0, makeX11BodyBuffer(buf));
+      return;
+    }
+
+    const children = this.server.root?.children;
+    if (Array.isArray(children)) {
+      const idx = children.indexOf(win);
+      if (idx !== -1 && idx !== children.length - 1) {
+        children.splice(idx, 1);
+        children.push(win);
+      }
+    }
+  }
+
+  syncNow(): void {
+    if (this.disposed) return;
+
+    const mappedTops = (this.server.root.children ?? []).filter(
+      (w) => w.mapped && w.width > 0 && w.height > 0,
+    );
+    const activeIds = new Set(mappedTops.map((w) => w.id));
+
+    for (const oldId of [...this.windows.keys()]) {
+      if (!activeIds.has(oldId)) {
+        this.windows.delete(oldId);
+        this.callbacks.onWindowClose(oldId);
+      }
+    }
+
+    for (const win of mappedTops) {
+      const nextInfo: X11WindowInfo = {
+        id: win.id,
+        title: readWindowTitle(win, this.server),
+        width: win.width,
+        height: win.height,
+      };
+
+      let tracked = this.windows.get(win.id);
+      if (!tracked) {
+        tracked = { info: nextInfo, imageData: null };
+        this.windows.set(win.id, tracked);
+        this.callbacks.onWindowOpen(nextInfo);
+      } else if (
+        tracked.info.title !== nextInfo.title ||
+        tracked.info.width !== nextInfo.width ||
+        tracked.info.height !== nextInfo.height
+      ) {
+        if (
+          tracked.info.width !== nextInfo.width ||
+          tracked.info.height !== nextInfo.height
+        ) {
+          tracked.imageData = null;
+        }
+        tracked.info = nextInfo;
+        this.callbacks.onWindowUpdate(nextInfo);
+      }
+
+      const ctx = this.callbacks.getCanvasContext(win.id);
+      if (!ctx) continue;
+
+      if (
+        !tracked.imageData ||
+        tracked.imageData.width !== win.width ||
+        tracked.imageData.height !== win.height
+      ) {
+        tracked.imageData = ctx.createImageData(win.width, win.height);
+      }
+
+      compositeWindowSubtree(
+        win,
+        0,
+        0,
+        tracked.imageData.data,
+        win.width,
+        win.height,
+      );
+      ctx.putImageData(tracked.imageData, 0, 0);
+    }
+  }
+
+  private scheduleSync(): void {
+    if (this.disposed || this.pendingFrame !== 0) {
+      return;
+    }
+
+    if (typeof requestAnimationFrame === "function") {
+      this.pendingIsTimeout = false;
+      this.pendingFrame = requestAnimationFrame(() => {
+        this.pendingFrame = 0;
+        this.syncNow();
+      });
+    } else {
+      this.pendingIsTimeout = true;
+      this.pendingFrame = setTimeout(() => {
+        this.pendingFrame = 0;
+        this.syncNow();
+      }, 16) as unknown as number;
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+
+    if (this.pendingFrame !== 0) {
+      if (this.pendingIsTimeout) {
+        clearTimeout(this.pendingFrame);
+      } else if (typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(this.pendingFrame);
+      }
+      this.pendingFrame = 0;
+    }
+
+    if (typeof this.server.off === "function") {
+      this.server.off("damage", this.onDamage);
+      this.server.off("clientDisconnect", this.onClientDisconnect);
+    } else if (typeof this.server.removeListener === "function") {
+      this.server.removeListener("damage", this.onDamage);
+      this.server.removeListener("clientDisconnect", this.onClientDisconnect);
+    }
+
+    for (const id of [...this.windows.keys()]) {
+      this.callbacks.onWindowClose(id);
+    }
+    this.windows.clear();
+    this.keycodeCache.clear();
+  }
+}

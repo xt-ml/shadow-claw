@@ -11,6 +11,11 @@ import { DEFAULT_DEV_IP } from "../config/config.js";
 import { createApp } from "./app.js";
 import { attachPeerServer } from "./peer.js";
 import { createControlPlane } from "./control-plane.js";
+import {
+  attachVmNetBridge,
+  VM_GATEWAY_WS_PATH,
+  VM_WISP_WS_PATH,
+} from "./vm-net-bridge.js";
 import { registerMcpRoutes } from "./routes/mcp.js";
 import { registerA2ARoutes } from "./a2a/routes.js";
 import { A2AHttpServer } from "./a2a/a2a-http-server.js";
@@ -51,6 +56,18 @@ export async function startServer(
     corsMode: config.corsMode,
   });
 
+  const vmNetBridge = attachVmNetBridge({
+    httpServer,
+    app,
+    token: controlPlane.getToken(),
+    cacheDir: config.cacheDir,
+    allowedOrigins: config.allowedOrigins,
+    corsMode: config.corsMode,
+    allowPrivateProxy: config.allowPrivateProxy,
+    ownPort: () => config.port,
+    verbose: config.verbose,
+  });
+
   const upgradedSockets = new Set<any>();
   if (typeof (httpServer as any).on === "function") {
     httpServer.on("upgrade", (_req, socket) => {
@@ -68,6 +85,9 @@ export async function startServer(
       } catch (_) {}
       try {
         controlPlane.close();
+      } catch (_) {}
+      try {
+        vmNetBridge.close();
       } catch (_) {}
       if (serverPeer) {
         try {
@@ -139,6 +159,9 @@ export async function startServer(
       try {
         controlPlane.close();
       } catch (_) {}
+      try {
+        vmNetBridge.close();
+      } catch (_) {}
       if (serverPeer) {
         try {
           serverPeer.close();
@@ -199,6 +222,9 @@ export async function startServer(
 
       console.log(
         `Control plane active at ${protocol}://${config.bindHost}:${config.port}/api/control/events (SSE) and ${wsProtocol}://${config.bindHost}:${config.port}/ws/control (WebSocket)`,
+      );
+      console.log(
+        `WebVM network bridges active at ${wsProtocol}://${config.bindHost}:${config.port}${VM_WISP_WS_PATH} (Wisp v1) and ${wsProtocol}://${config.bindHost}:${config.port}${VM_GATEWAY_WS_PATH} (Gateway)`,
       );
       console.log(`Control token: ${controlPlane.getToken()}`);
       try {

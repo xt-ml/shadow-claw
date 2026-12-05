@@ -8,7 +8,7 @@ import cssnano from "cssnano";
 import htmlnano from "htmlnano";
 import postcss from "postcss";
 
-import copy from "rollup-plugin-copy";
+import copy from "./copy-assets-plugin.mjs";
 
 import { defineConfig } from "rolldown";
 
@@ -21,10 +21,8 @@ const isProduction = process.env.NODE_ENV === "production";
 const aliasEntries = {
   "^assert$": "assert",
   "^buffer$": "buffer",
-  "^crypto$": "crypto-browserify",
   "^node:assert$": "assert",
   "^node:buffer$": "buffer",
-  "^node:crypto$": "crypto-browserify",
   "^node:path$": "path-browserify",
   "^node:stream$": "stream-browserify",
   "^node:util$": "util",
@@ -34,10 +32,8 @@ const aliasEntries = {
   "^stream$": "stream-browserify",
   "^util$": "util",
   "^zlib$": "browserify-zlib",
-  "node:crypto": "crypto-browserify",
   "node:stream": "stream-browserify",
   "node:zlib": "browserify-zlib",
-  crypto: "crypto-browserify",
   stream: "stream-browserify",
   zlib: "browserify-zlib",
   "^isomorphic-git$": resolve(
@@ -262,6 +258,32 @@ function swWatchPlugin() {
   };
 }
 
+function stubX11NodeBuiltinsPlugin() {
+  const stubId = "\0shadow-claw-x11-node-builtin-stub";
+  return {
+    name: "stub-x11-node-builtins",
+    resolveId(source, importer) {
+      const normalizedImporter = importer?.replaceAll("\\", "/");
+      if (
+        (source === "net" ||
+          source === "node:net" ||
+          source === "fs" ||
+          source === "node:fs") &&
+        normalizedImporter?.includes("/node_modules/x11/")
+      ) {
+        return stubId;
+      }
+      return null;
+    },
+    load(id) {
+      if (id === stubId) {
+        return "export default {};";
+      }
+      return null;
+    },
+  };
+}
+
 const commonResolve = (platform = "browser", extraPlugins = []) => {
   const resolveConfig =
     platform === "browser"
@@ -278,7 +300,9 @@ const commonResolve = (platform = "browser", extraPlugins = []) => {
     commonjs: true,
     plugins: [
       promptApiFirebaseAiCompatPlugin(),
-      ...(platform === "browser" ? [injectGlobalShimPlugin()] : []),
+      ...(platform === "browser"
+        ? [injectGlobalShimPlugin(), stubX11NodeBuiltinsPlugin()]
+        : []),
       replacePrerenderMainMemoryPlugin(),
       patchGrayMatterEvalPlugin(),
       rolldownImportAttributes(),

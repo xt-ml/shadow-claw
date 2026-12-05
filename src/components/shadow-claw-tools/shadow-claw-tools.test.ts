@@ -104,8 +104,6 @@ jest.unstable_mockModule("../../utils/ulid.js", () => ({
 
 const { ShadowClawTools } = await import("./shadow-claw-tools.js");
 const { toolsStore } = (await import("../../stores/tools.js")) as any;
-const { orchestratorStore } =
-  (await import("../../stores/orchestrator.js")) as any;
 const { showSuccess, showInfo, showError } =
   (await import("../../ui/toast.js")) as any;
 
@@ -663,19 +661,8 @@ describe("shadow-claw-tools", () => {
 
     const root = el.shadowRoot!;
 
-    // 1. Internet access toggle
-    const internetToggle = root.querySelector(
-      ".tools__internet-access-toggle",
-    ) as HTMLInputElement;
-    if (internetToggle) {
-      internetToggle.checked = true;
-      internetToggle.dispatchEvent(new Event("change"));
-      await new Promise((r) => setTimeout(r, 20));
-      expect(orchestratorStore.setVMBashFullInternetAccess).toHaveBeenCalled();
-      expect(showInfo).toHaveBeenCalledWith(
-        "Full internet access enabled for Bash and JavaScript tools",
-      );
-    }
+    // 1. Internet access toggle was moved to Settings -> Networking
+    expect(root.querySelector(".tools__internet-access-toggle")).toBeNull();
 
     // 3. Web Search proxy toggle
     const proxyToggle = root.querySelector(
@@ -814,41 +801,8 @@ describe("shadow-claw-tools", () => {
     addBtn?.click();
     expect(addDialog.showModal).toHaveBeenCalled();
 
-    // 2. Internet access toggle error throw (string error and Error)
-    orchestratorStore.setVMBashFullInternetAccess.mockRejectedValueOnce(
-      "String error",
-    );
-    const internetToggle = root.querySelector(
-      ".tools__internet-access-toggle",
-    ) as HTMLInputElement;
-    internetToggle.checked = true;
-    internetToggle.dispatchEvent(new Event("change"));
-    await new Promise((r) => setTimeout(r, 0));
-    expect(showError).toHaveBeenCalledWith(
-      "Failed to update internet access setting: String error",
-    );
-    expect(internetToggle.checked).toBe(false);
-
-    orchestratorStore.setVMBashFullInternetAccess.mockRejectedValueOnce(
-      new Error("Err obj"),
-    );
-    internetToggle.checked = true;
-    internetToggle.dispatchEvent(new Event("change"));
-    await new Promise((r) => setTimeout(r, 0));
-    expect(showError).toHaveBeenCalledWith(
-      "Failed to update internet access setting: Err obj",
-    );
-
-    // Internet access toggle success (disabled branch)
-    orchestratorStore.setVMBashFullInternetAccess.mockResolvedValueOnce(
-      undefined,
-    );
-    internetToggle.checked = false;
-    internetToggle.dispatchEvent(new Event("change"));
-    await new Promise((r) => setTimeout(r, 0));
-    expect(showInfo).toHaveBeenCalledWith(
-      "Full internet access disabled for Bash and JavaScript tools",
-    );
+    // 2. Internet access toggle is no longer rendered inside Tools view
+    expect(root.querySelector(".tools__internet-access-toggle")).toBeNull();
 
     // 4. Web Search Proxy toggle error throw (Error and string)
     toolsStore.setWebSearchUseProxy.mockRejectedValueOnce(

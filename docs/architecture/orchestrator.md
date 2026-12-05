@@ -114,7 +114,7 @@ Context compaction summarizes the conversation to free token budget:
 4. **Tool usage strategy:**
    - Prefer `read_file` over bash for reading (supports `paths` array for batch reads)
    - Use `patch_file` for targeted edits (safer than sed)
-   - Use `javascript` for computations (must use `return`)
+   - Use `javascript` for computations (single expressions evaluate automatically; multi-statement blocks use `return`)
    - Git merge instructions (read_file + write_file, never bash/sed)
    - `fetch_url` with `use_git_auth: true` for Git hosts
 5. **Shell fallback tips** — grep -r, sed -i, find (no -exec), jq
@@ -146,6 +146,7 @@ The orchestrator dispatches all worker messages through `handleWorkerMessage(db,
 | `model-download-progress` | Emit for Transformers.js / Prompt API model download UI                                                      |
 | `vm-status`               | Update `vmStatus`, emit event                                                                                |
 | `vm-terminal-*`           | Forward to terminal component via events                                                                     |
+| `vm-x11-connection`       | Emit `vm-x11-connection` with transferred `MessagePort` for lazy `<shadow-claw-x11-window>` mounting         |
 | `vm-workspace-synced`     | Emit `file-change` event                                                                                     |
 | `open-file`               | Emit for file viewer                                                                                         |
 | `show-toast`              | Call `showToast()` helper                                                                                    |
@@ -155,22 +156,24 @@ The orchestrator dispatches all worker messages through `handleWorkerMessage(db,
 
 Simple event emitter for orchestrator-to-UI communication:
 
-| Event                                    | When emitted                                                    |
-| ---------------------------------------- | --------------------------------------------------------------- |
-| `ready`                                  | Orchestrator initialized                                        |
-| `state-change`                           | State transitioned                                              |
-| `message`                                | New message received/created                                    |
-| `typing`                                 | Typing indicator toggled                                        |
-| `tool-activity`                          | Tool execution started/finished                                 |
-| `context-usage`                          | Token budget stats updated                                      |
-| `streaming-start/chunk/end/done`         | SSE lifecycle events                                            |
-| `vm-status`                              | VM status changed                                               |
-| `vm-terminal-opened/closed/output/error` | Terminal session events                                         |
-| `file-change`                            | Workspace file system changed                                   |
-| `context-compacted`                      | Context summarized                                              |
-| `task-change`                            | Task created/updated/deleted                                    |
-| `model-download-progress`                | In-browser model downloading (Transformers.js / Prompt API)     |
-| `provider-help`                          | Provider-specific setup/help dialog hint (e.g., local runtimes) |
+| Event                                    | When emitted                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------- |
+| `ready`                                  | Orchestrator initialized                                            |
+| `state-change`                           | State transitioned                                                  |
+| `message`                                | New message received/created                                        |
+| `typing`                                 | Typing indicator toggled                                            |
+| `tool-activity`                          | Tool execution started/finished                                     |
+| `context-usage`                          | Token budget stats updated                                          |
+| `streaming-start/chunk/end/done`         | SSE lifecycle events                                                |
+| `vm-status`                              | VM status changed                                                   |
+| `vm-terminal-opened/closed/output/error` | Terminal session events                                             |
+| `vm-x11-connection`                      | Guest X11 `MessagePort` stream ready for `<shadow-claw-x11-window>` |
+| `vm-x11-backdrop-change`                 | X11 desktop backdrop toggle updated in Settings → WebVM             |
+| `file-change`                            | Workspace file system changed                                       |
+| `context-compacted`                      | Context summarized                                                  |
+| `task-change`                            | Task created/updated/deleted                                        |
+| `model-download-progress`                | In-browser model downloading (Transformers.js / Prompt API)         |
+| `provider-help`                          | Provider-specific setup/help dialog hint (e.g., local runtimes)     |
 
 ## Conversation Isolation
 
@@ -231,9 +234,9 @@ Key operations include:
 - **Invocation & Context:** `invokeAgent`, `compactContext`, `stopCurrentRequest` (`src/core/orchestrator/utils/`)
 - **Providers:** `setProvider`, `setModel`, `setBedrockSettings`, etc. (`src/core/orchestrator/utils/operations/provider.ts`)
 - **Channels & Rooms:** `submitMessage`, `setChannelEnabled`, `createRoom`, `inviteToRoom` (`src/core/orchestrator/utils/operations/channel.ts`, `room.ts`)
-- **Settings:** `setMaxIterations`, `setStreamingEnabled`, `setProxyUrl` (`src/core/orchestrator/utils/settings.ts`)
+- **Settings:** `setMaxIterations`, `setStreamingEnabled`, `setProxyUrl`, `setVMBashFullInternetAccess` (`src/core/orchestrator/utils/settings.ts`)
 - **Pages & Static Site:** `reorderPages`, `setDefaultPinnedPage`, `effectiveDefaultPage`, `seedStaticMainSite`, `suppressPage`/`unsuppressPage` (`src/stores/orchestrator.ts`, `src/storage/static-main-site.ts`, `src/storage/suppressed-pages.ts`)
-- **VM/Terminal:** `setVMBootMode`, `setVMEngine`, `setVMUnkernelAssetBaseUrl`, `openTerminalSession`, `sendTerminalInput`, `resizeTerminalSession` (`src/core/orchestrator/utils/operations/vm.ts`)
+- **VM/Terminal:** `setVMBootMode`, `setVMEngine`, `setVMUnkernelAssetBaseUrl`, `setVMUnkernelNetMode`, `setVMUnkernelWispUrl`, `setVMUnkernelGatewayUrl`, `setVMUnkernelMemoryMiB`, `setVMUnkernelDataDiskMode`, `setVMUnkernelDataDiskSizeGiB`, `setVMX11Enabled`, `setVMX11Backdrop`, `setVMX11Transport`, `resetVMUnkernelDataDisk`, `openTerminalSession`, `sendTerminalInput`, `resizeTerminalSession` (`src/core/orchestrator/utils/operations/vm.ts`)
 - **Tasks:** `syncTaskToServer`, `deleteTaskFromServer`, `shouldStartLocalScheduler` (`src/core/orchestrator/utils/operations/task.ts`)
 
 Initialization is handled by modular setup functions (`initCoreConfig`, `initChannelsAndRooms`, `initWorkerAndScheduler`) coordinated during app startup. Non-critical tasks (such as background model registry fetching and full static site manifest syncing) are deferred via `requestIdleCallback` during `initTasks` (`src/core/orchestrator/utils/init-tasks.ts`) to maintain immediate UI responsiveness.
@@ -242,7 +245,7 @@ Initialization is handled by modular setup functions (`initCoreConfig`, `initCha
 
 To avoid spinning up the agent worker, channel registry, and secondary data stores (chat history, tasks, files) when the user interface only displays the Pages sidebar — a common static-site publishing scenario — both `Orchestrator.init()` and `OrchestratorStore.init()` read sidebar visibility from IndexedDB (`CONFIG_KEYS.SIDEBAR_CHAT_HIDDEN`, `CONFIG_KEYS.SIDEBAR_TASKS_HIDDEN`, `CONFIG_KEYS.SIDEBAR_FILES_HIDDEN`) and `shadow-claw.config.json` (`sidebar.chatHidden`, `sidebar.tasksHidden`, `sidebar.filesHidden`) before initiating any deferred setup:
 
-- **Worker initialization** (`initWorkerAndScheduler`): Skipped entirely on static sites or deferred 15 s when both chat and tasks sidebars are hidden. `ensureWorkerReady()` deduplicates concurrent initialization via `workerReadyPromise` and is invoked on-demand by `openTerminalSession()` and WebVM configuration updates (`setVMBootMode`, `setVMEngine`, `setVMUnkernelAssetBaseUrl`, `setVMBootHost`, `setVMNetworkRelayURL`).
+- **Worker initialization** (`initWorkerAndScheduler`): Skipped entirely on static sites or deferred 15 s when both chat and tasks sidebars are hidden. `ensureWorkerReady()` deduplicates concurrent initialization via `workerReadyPromise` and is invoked on-demand by `openTerminalSession()` and WebVM configuration updates (`setVMBootMode`, `setVMEngine`, `setVMUnkernelAssetBaseUrl`, `setVMUnkernelNetMode`, `setVMUnkernelWispUrl`, `setVMUnkernelGatewayUrl`, `setVMUnkernelMemoryMiB`, `setVMUnkernelDataDiskMode`, `setVMUnkernelDataDiskSizeGiB`, `setVMX11Enabled`, `setVMX11Transport`, `resetVMUnkernelDataDisk`, `setVMBootHost`, `setVMNetworkRelayURL`).
 - **Channel setup** (`initChannelsAndRooms` + `browserChat.onDisplay`): Skipped when both chat and tasks are hidden; a `channelsInitialized` flag on the `Orchestrator` instance prevents double-init if `ensureWorkerReady()` is later called on-demand.
 - **Tools & WebMCP sync** (`toolsStore.load`, `syncWebMcpRegistration`): Also gated on the same `areChatAndTasksHidden` flag, preventing unnecessary IndexedDB reads and MCP registration on pages-only deployments.
 - **Secondary store loads** in `OrchestratorStore` (`loadHistory`, `loadTasks`, `loadFiles`): Each data-load is individually gated — `loadHistory` is skipped when chat is hidden (unless `activePage === "chat"`), `loadTasks` when tasks are hidden, and `loadFiles` when files are hidden — covering both the deferred background path and the immediate await path.

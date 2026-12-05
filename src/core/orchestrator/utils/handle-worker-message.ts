@@ -476,6 +476,10 @@ WORKER_MESSAGE_HANDLERS.set("vm-terminal-error", (o, _db, payload) => {
   o.events.emit("vm-terminal-error", payload);
 });
 
+WORKER_MESSAGE_HANDLERS.set("vm-x11-connection", (o, _db, payload) => {
+  o.events.emit("vm-x11-connection", payload);
+});
+
 // ── UI, Surfaces & Files ────────────────────────────────────────────────────
 
 WORKER_MESSAGE_HANDLERS.set("open-file", (o, _db, payload) => {

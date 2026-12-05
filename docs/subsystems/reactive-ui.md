@@ -141,7 +141,7 @@ src/components/shadow-claw-chat/
 └── shadow-claw-chat.css        # Shadow DOM styles (adopted at runtime)
 ```
 
-Shared common primitives and stylesheets reside in `src/components/common/` (e.g., `base-styles.css`, `shadow-claw-actions`, `shadow-claw-card`, `shadow-claw-empty-state`, `shadow-claw-page-header-action-button`, `shadow-claw-provider-model-picker`, `shadow-claw-provider-module-settings`, `shadow-claw-resize-handle`, `shadow-claw-status-bar`), while settings sections reside in `src/components/settings/`.
+Shared common primitives and stylesheets reside in `src/components/common/` (e.g., `base-styles.css`, `floating-window-controls.ts` for shared non-modal popover dialog chrome, 8-edge resize, minimize tray, and z-index management, `shadow-claw-actions`, `shadow-claw-card`, `shadow-claw-empty-state`, `shadow-claw-page-header-action-button`, `shadow-claw-provider-model-picker`, `shadow-claw-provider-module-settings`, `shadow-claw-resize-handle`, `shadow-claw-status-bar`), while settings sections reside in `src/components/settings/`.
 
 Rolldown's `copy` plugin mirrors `.css` and `.html` files to `dist/public/` preserving the `src/`-relative path, so `fetch("components/shadow-claw-chat/shadow-claw-chat.css")` resolves correctly at runtime.
 
@@ -235,38 +235,39 @@ _profiles (State) ──────────┘
 
 ### Component inventory
 
-| Component                | Element                        | Purpose                                                                       |
-| ------------------------ | ------------------------------ | ----------------------------------------------------------------------------- |
-| Main app                 | `<shadow-claw>`                | Shell, navigation, page routing                                               |
-| Chat                     | `<shadow-claw-chat>`           | Message display, smart auto-scroll, streaming bubble, copy/delete actions     |
-| Files                    | `<shadow-claw-files>`          | File browser for group workspace                                              |
-| Tasks                    | `<shadow-claw-tasks>`          | Task list with cron scheduling                                                |
-| Settings                 | `<shadow-claw-settings>`       | Main settings navigation and layout                                           |
-| Conversations            | `<shadow-claw-conversations>`  | Sidebar list with CRUD, drag-and-drop                                         |
-| File Viewer              | `<shadow-claw-file-viewer>`    | Code editor + MIME-aware preview                                              |
-| PDF Viewer               | `<shadow-claw-pdf-viewer>`     | PDF preview (pdf.js)                                                          |
-| Terminal                 | `<shadow-claw-terminal>`       | Interactive WebVM terminal                                                    |
-| Toast                    | `<shadow-claw-toast>`          | Notification overlay                                                          |
-| Dialog Wrapper           | `<shadow-claw-dialog>`         | Shared wrapper around native `<dialog>` semantics                             |
-| Page Header              | `<shadow-claw-page-header>`    | Reusable mobile-first header                                                  |
-| Settings — Accounts      | `<shadow-claw-accounts>`       | General account connection and OAuth flows                                    |
-| Settings — Channels      | `<shadow-claw-channel-config>` | Third-party messaging channels configuration                                  |
-| Settings — Control Plane | `<shadow-claw-control-plane>`  | CLI and remote control plane client configuration                             |
-| Settings — Git           | `<shadow-claw-git>`            | Git token and proxy settings                                                  |
-| Settings — Integrations  | `<shadow-claw-integrations>`   | Special API integrations and Web Search                                       |
-| Settings — LLM           | `<shadow-claw-llm>`            | Provider and model settings                                                   |
-| Settings — MCP           | `<shadow-claw-mcp-remote>`     | Remote Model Context Protocol server configuration                            |
-| Settings — Networking    | `<shadow-claw-networking>`     | Networking proxy settings                                                     |
-| Settings — Notifications | `<shadow-claw-notifications>`  | Push notification management                                                  |
-| Settings — Storage       | `<shadow-claw-storage>`        | Storage backend, quota, and opt-in Shared Model Cache                         |
-| Settings — Task Server   | `<shadow-claw-task-server>`    | Server-side scheduling configuration                                          |
-| Settings — WebVM         | `<shadow-claw-webvm>`          | VM boot mode and configuration                                                |
-| Tools                    | `<shadow-claw-tools>`          | Tool management and profiles UI                                               |
-| Empty State (common)     | `<shadow-claw-empty-state>`    | Reusable empty/placeholder messaging block                                    |
-| Card (common)            | `<shadow-claw-card>`           | Reusable settings item card layout                                            |
-| Actions (common)         | `<shadow-claw-actions>`        | Reusable settings action button group                                         |
-| Resize Handle (common)   | `<shadow-claw-resize-handle>`  | Accessible split-pane resize separator with keyboard & coarse-pointer support |
-| Status Bar (common)      | `<shadow-claw-status-bar>`     | Container-responsive telemetry status bar with polite status & error alert    |
+| Component                | Element                        | Purpose                                                                                                                                                                    |
+| ------------------------ | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Main app                 | `<shadow-claw>`                | Shell, navigation, page routing                                                                                                                                            |
+| Chat                     | `<shadow-claw-chat>`           | Message display, smart auto-scroll, streaming bubble, copy/delete actions                                                                                                  |
+| Files                    | `<shadow-claw-files>`          | File browser for group workspace                                                                                                                                           |
+| Tasks                    | `<shadow-claw-tasks>`          | Task list with cron scheduling                                                                                                                                             |
+| Settings                 | `<shadow-claw-settings>`       | Main settings navigation and layout                                                                                                                                        |
+| Conversations            | `<shadow-claw-conversations>`  | Sidebar list with CRUD, drag-and-drop                                                                                                                                      |
+| File Viewer              | `<shadow-claw-file-viewer>`    | Code editor + MIME-aware preview                                                                                                                                           |
+| PDF Viewer               | `<shadow-claw-pdf-viewer>`     | PDF preview (pdf.js)                                                                                                                                                       |
+| Terminal                 | `<shadow-claw-terminal>`       | Floating WebVM terminal (`<dialog popover="manual">`, `@xterm/xterm`, light/dark theme sync, PTY resize, minimize/maximize/fullscreen, 8-edge resize, special-key toolbar) |
+| X11 Window               | `<shadow-claw-x11-window>`     | Lazy-loaded rootless X11 presenter (`node-x11`) rendering guest GUI apps in floating resizable `<dialog>` canvases with optional backdrop                                  |
+| Toast                    | `<shadow-claw-toast>`          | Notification overlay                                                                                                                                                       |
+| Dialog Wrapper           | `<shadow-claw-dialog>`         | Shared wrapper around native `<dialog>` semantics                                                                                                                          |
+| Page Header              | `<shadow-claw-page-header>`    | Reusable mobile-first header                                                                                                                                               |
+| Settings — Accounts      | `<shadow-claw-accounts>`       | General account connection and OAuth flows                                                                                                                                 |
+| Settings — Channels      | `<shadow-claw-channel-config>` | Third-party messaging channels configuration                                                                                                                               |
+| Settings — Control Plane | `<shadow-claw-control-plane>`  | CLI and remote control plane client configuration                                                                                                                          |
+| Settings — Git           | `<shadow-claw-git>`            | Git token and proxy settings                                                                                                                                               |
+| Settings — Integrations  | `<shadow-claw-integrations>`   | Special API integrations and Web Search                                                                                                                                    |
+| Settings — LLM           | `<shadow-claw-llm>`            | Provider and model settings                                                                                                                                                |
+| Settings — MCP           | `<shadow-claw-mcp-remote>`     | Remote Model Context Protocol server configuration                                                                                                                         |
+| Settings — Networking    | `<shadow-claw-networking>`     | Global Internet Access toggle (WebVM, `just-bash`, tools) and CORS proxy                                                                                                   |
+| Settings — Notifications | `<shadow-claw-notifications>`  | Push notification management                                                                                                                                               |
+| Settings — Storage       | `<shadow-claw-storage>`        | Storage backend, quota, and opt-in Shared Model Cache                                                                                                                      |
+| Settings — Task Server   | `<shadow-claw-task-server>`    | Server-side scheduling configuration                                                                                                                                       |
+| Settings — WebVM         | `<shadow-claw-webvm>`          | WebVM backend (Unkernel / v86), default `disabled` boot mode, asset host, guest memory, data disk, net mode, X11 forwarding, backdrop & transport                          |
+| Tools                    | `<shadow-claw-tools>`          | Tool management and profiles UI                                                                                                                                            |
+| Empty State (common)     | `<shadow-claw-empty-state>`    | Reusable empty/placeholder messaging block                                                                                                                                 |
+| Card (common)            | `<shadow-claw-card>`           | Reusable settings item card layout                                                                                                                                         |
+| Actions (common)         | `<shadow-claw-actions>`        | Reusable settings action button group                                                                                                                                      |
+| Resize Handle (common)   | `<shadow-claw-resize-handle>`  | Accessible split-pane resize separator with keyboard & coarse-pointer support                                                                                              |
+| Status Bar (common)      | `<shadow-claw-status-bar>`     | Container-responsive telemetry status bar with polite status & error alert                                                                                                 |
 
 ### Rendering strategy
 
@@ -439,7 +440,7 @@ ShadowClaw includes a dedicated component development workbench powered by Story
 - **Documentation**: `@storybook/addon-docs` with autodocs enabled across component stories.
 - **Import Attributes Plugin**: `.storybook/main.ts` includes an import attribute transform plugin to seamlessly import `.css` as `CSSStyleSheet` instances and `.html` templates into Storybook preview sandboxes.
 - **Theme Support**: `.storybook/preview.ts` defaults to dark mode (`#0f172a`), matching ShadowClaw's dark theme, with support for toggling to light mode and injecting root styling variables.
-- **Stories Organization**: Stories live co-located with components as `*.stories.ts` (e.g. `shadow-claw-toast.stories.ts`, `shadow-claw-dialog.stories.ts`, `shadow-claw-card.stories.ts`, `shadow-claw-empty-state.stories.ts`, `shadow-claw-page-header.stories.ts`, and settings stories).
+- **Stories Organization**: Stories live co-located with components as `*.stories.ts` (e.g. `shadow-claw-toast.stories.ts`, `shadow-claw-dialog.stories.ts`, `shadow-claw-x11-window.stories.ts`, `shadow-claw-card.stories.ts`, `shadow-claw-empty-state.stories.ts`, `shadow-claw-page-header.stories.ts`, and settings stories).
 - **Run Locally**:
 
   ```bash

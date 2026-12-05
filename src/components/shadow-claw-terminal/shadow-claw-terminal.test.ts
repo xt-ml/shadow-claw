@@ -1,20 +1,23 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { jest } from "@jest/globals";
 
 const createEventBus = () => {
-  const listeners = new Map();
+  const listeners = new Map<string, Set<(payload: any) => void>>();
 
   return {
-    on(event, callback) {
+    on(event: string, callback: (payload: any) => void) {
       if (!listeners.has(event)) {
         listeners.set(event, new Set());
       }
 
       listeners.get(event)?.add(callback);
     },
-    off(event, callback) {
+    off(event: string, callback: (payload: any) => void) {
       listeners.get(event)?.delete(callback);
     },
-    emit(event, payload) {
+    emit(event: string, payload: any) {
       listeners.get(event)?.forEach((callback) => callback(payload));
     },
   };
@@ -23,6 +26,7 @@ const createEventBus = () => {
 const mockOpenTerminalSession = jest.fn();
 const mockSendTerminalInput = jest.fn();
 const mockCloseTerminalSession = jest.fn();
+const mockResizeTerminalSession = jest.fn();
 
 jest.unstable_mockModule(
   "../../core/orchestrator/utils/operations/vm.js",
@@ -30,6 +34,7 @@ jest.unstable_mockModule(
     openTerminalSession: mockOpenTerminalSession,
     sendTerminalInput: mockSendTerminalInput,
     closeTerminalSession: mockCloseTerminalSession,
+    resizeTerminalSession: mockResizeTerminalSession,
     syncTerminalWorkspace: jest.fn(),
     flushTerminalWorkspace: jest.fn(),
     answerUserPrompt: jest.fn(),
@@ -41,11 +46,11 @@ jest.unstable_mockModule(
 
 const { ShadowClawTerminal } = await import("./shadow-claw-terminal.js");
 
-function createOrchestratorStub(initialStatus) {
+function createOrchestratorStub(initialStatus: any) {
   const events = createEventBus();
 
   mockOpenTerminalSession.mockImplementation(() => {
-    if (initialStatus.error) {
+    if (initialStatus?.error) {
       events.emit("vm-terminal-error", { error: initialStatus.error });
       return;
     }
@@ -60,15 +65,13 @@ function createOrchestratorStub(initialStatus) {
 
   return {
     events,
-    vmStatus: { ...initialStatus },
+    vmStatus: initialStatus ? { ...initialStatus } : undefined,
   };
 }
 
 describe("shadow-claw-terminal", () => {
-  /* @type typeof globalThis.requestAnimationFrame|undefined */
-  let originalRequestAnimationFrame;
-  /* @type typeof globalThis.cancelAnimationFrame|undefined */
-  let originalCancelAnimationFrame;
+  let originalRequestAnimationFrame: typeof globalThis.requestAnimationFrame;
+  let originalCancelAnimationFrame: typeof globalThis.cancelAnimationFrame;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -79,7 +82,6 @@ describe("shadow-claw-terminal", () => {
 
     globalThis.requestAnimationFrame = (callback) => {
       callback(0);
-
       return 1;
     };
 
@@ -100,7 +102,7 @@ describe("shadow-claw-terminal", () => {
     expect(customElements.get("shadow-claw-terminal")).toBe(ShadowClawTerminal);
   });
 
-  it("opens the worker terminal and sends entered commands", async () => {
+  it("mounts xterm.js in the screen, preserves raw ANSI output, and forwards raw keystrokes", async () => {
     const orchestrator = createOrchestratorStub({
       ready: false,
       booting: false,
@@ -118,28 +120,279 @@ describe("shadow-claw-terminal", () => {
       "br:main",
     );
 
-    expect(mockSendTerminalInput).not.toHaveBeenCalledWith(orchestrator, "\n");
+    const screen = element.shadowRoot?.querySelector('[data-role="screen"]');
+    expect(screen?.querySelector(".xterm")).not.toBeNull();
+    expect(element.shadowRoot?.querySelector('[data-role="input"]')).toBeNull();
 
-    orchestrator.events.emit("vm-terminal-output", {
-      chunk: "echo hi\r\nhi\r\n",
-    });
+    // Preserves ANSI escape sequences without stripping them
+    const ansi = "\x1b[?1049h\x1b[2J\x1b[1;1HGNU nano 8.2";
+    orchestrator.events.emit("vm-terminal-output", { chunk: ansi });
+    expect((element as any).terminal.writtenChunks).toContain(ansi);
 
-    const output = element.shadowRoot?.querySelector('[data-role="output"]');
+    // Raw keystrokes from xterm.js onData are sent straight to the worker
+    (element as any).terminal._emitData("ls -la\r");
+    expect(mockSendTerminalInput).toHaveBeenCalledWith(
+      orchestrator,
+      "ls -la\r",
+    );
 
-    expect(output?.textContent).toContain("echo hi\nhi\n");
+    (element as any).terminal._emitData("\x1b[A");
+    expect(mockSendTerminalInput).toHaveBeenCalledWith(orchestrator, "\x1b[A");
 
-    const input = element.shadowRoot?.querySelector('[data-role="input"]');
-    if (!(input instanceof HTMLInputElement)) {
-      throw new Error("Expected terminal input");
-    }
-
-    input.value = "pwd";
-    element.runCommand();
-
-    expect(mockSendTerminalInput).toHaveBeenCalledWith(orchestrator, "pwd\n");
+    document.body.removeChild(element);
   });
 
-  it("shows boot failure state and keeps input disabled", async () => {
+  it("drops unsolicited terminal query replies before vm-terminal-opened and preserves sticky modifiers afterward", async () => {
+    const orchestrator = createOrchestratorStub({
+      ready: false,
+      booting: true,
+      bootAttempted: true,
+      error: null,
+    });
+    // Simulate boot transcript phase before vm-terminal-opened arrives
+    mockOpenTerminalSession.mockImplementationOnce(() => {});
+
+    const element = new ShadowClawTerminal();
+    element.orchestrator = orchestrator;
+    document.body.appendChild(element);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    (element as any).terminal._emitData("\x1b[25;5R");
+    expect(mockSendTerminalInput).not.toHaveBeenCalled();
+
+    orchestrator.events.emit("vm-terminal-opened", { ok: true });
+    (element as any).toggleModifier("ctrl");
+    (element as any).terminal._emitData("\x1b[25;5R");
+    expect(mockSendTerminalInput).toHaveBeenCalledWith(
+      orchestrator,
+      "\x1b[25;5R",
+    );
+    expect((element as any).modifiers.ctrl).toBe(true);
+
+    document.body.removeChild(element);
+  });
+
+  it("supports sticky Ctrl and Alt modifier buttons for keystrokes like Ctrl+W and Alt+U", async () => {
+    const orchestrator = createOrchestratorStub({
+      ready: true,
+      booting: false,
+      bootAttempted: true,
+      error: null,
+    });
+
+    const element = new ShadowClawTerminal();
+    element.orchestrator = orchestrator;
+    document.body.appendChild(element);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const ctrlBtn = element.shadowRoot?.querySelector(
+      '[data-modifier="ctrl"]',
+    ) as HTMLButtonElement | null;
+    const altBtn = element.shadowRoot?.querySelector(
+      '[data-modifier="alt"]',
+    ) as HTMLButtonElement | null;
+
+    expect(ctrlBtn).not.toBeNull();
+    expect(altBtn).not.toBeNull();
+    expect(ctrlBtn?.getAttribute("aria-pressed")).toBe("false");
+    expect(altBtn?.getAttribute("aria-pressed")).toBe("false");
+
+    // Arm Ctrl, send 'w' -> sends \x17 and auto-disarms Ctrl
+    ctrlBtn!.click();
+    expect(ctrlBtn?.getAttribute("aria-pressed")).toBe("true");
+    (element as any).terminal._emitData("w");
+    expect(mockSendTerminalInput).toHaveBeenCalledWith(orchestrator, "\x17");
+    expect(ctrlBtn?.getAttribute("aria-pressed")).toBe("false");
+
+    // Next plain key is unmodified
+    (element as any).terminal._emitData("q");
+    expect(mockSendTerminalInput).toHaveBeenCalledWith(orchestrator, "q");
+
+    // Arm Alt, send 'u' -> sends \x1bu and auto-disarms Alt
+    altBtn!.click();
+    expect(altBtn?.getAttribute("aria-pressed")).toBe("true");
+    (element as any).terminal._emitData("u");
+    expect(mockSendTerminalInput).toHaveBeenCalledWith(orchestrator, "\x1bu");
+    expect(altBtn?.getAttribute("aria-pressed")).toBe("false");
+
+    document.body.removeChild(element);
+  });
+
+  it("sends Nano/Vim special key combos from toolbar buttons and keeps terminal focused", async () => {
+    const orchestrator = createOrchestratorStub({
+      ready: true,
+      booting: false,
+      bootAttempted: true,
+      error: null,
+    });
+
+    const element = new ShadowClawTerminal();
+    element.orchestrator = orchestrator;
+    document.body.appendChild(element);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const term = (element as any).terminal;
+    const focusSpy = jest.spyOn(term, "focus");
+
+    const expected: Array<[string, string]> = [
+      ["esc", "\x1b"],
+      ["tab", "\t"],
+      ["ctrl-o", "\x0f"],
+      ["ctrl-x", "\x18"],
+      ["ctrl-w", "\x17"],
+      ["ctrl-k", "\x0b"],
+      ["ctrl-u", "\x15"],
+      ["ctrl-d", "\x04"],
+      ["ctrl-z", "\x1a"],
+      ["ctrl-l", "\x0c"],
+      ["arrow-up", "\x1b[A"],
+      ["arrow-down", "\x1b[B"],
+      ["arrow-left", "\x1b[D"],
+      ["arrow-right", "\x1b[C"],
+    ];
+
+    for (const [keyId, bytes] of expected) {
+      const btn = element.shadowRoot?.querySelector(
+        `[data-key="${keyId}"]`,
+      ) as HTMLButtonElement | null;
+      expect(btn).not.toBeNull();
+      expect(btn?.disabled).toBe(false);
+      btn!.click();
+      expect(mockSendTerminalInput).toHaveBeenCalledWith(orchestrator, bytes);
+    }
+
+    expect(focusSpy).toHaveBeenCalledTimes(expected.length);
+
+    document.body.removeChild(element);
+  });
+
+  it("handles browser shortcut overrides cleanly while allowing copy on selection", async () => {
+    const orchestrator = createOrchestratorStub({
+      ready: true,
+      booting: false,
+      bootAttempted: true,
+      error: null,
+    });
+
+    const element = new ShadowClawTerminal();
+    element.orchestrator = orchestrator;
+    document.body.appendChild(element);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const term = (element as any).terminal;
+
+    const preventCtrlO = jest.fn();
+    expect(
+      term._invokeKeyEvent({
+        type: "keydown",
+        key: "o",
+        ctrlKey: true,
+        preventDefault: preventCtrlO,
+      }),
+    ).toBe(true);
+    expect(preventCtrlO).toHaveBeenCalledTimes(1);
+
+    const preventTab = jest.fn();
+    expect(
+      term._invokeKeyEvent({
+        type: "keydown",
+        key: "Tab",
+        preventDefault: preventTab,
+      }),
+    ).toBe(true);
+    expect(preventTab).toHaveBeenCalledTimes(1);
+
+    // Without selection, Ctrl+C passes to xterm as interrupt (\x03)
+    term.selection = "";
+    const preventCtrlC = jest.fn();
+    expect(
+      term._invokeKeyEvent({
+        type: "keydown",
+        key: "c",
+        ctrlKey: true,
+        preventDefault: preventCtrlC,
+      }),
+    ).toBe(true);
+
+    // With selection, Ctrl+C lets browser copy cleanly
+    term.selection = "selected text";
+    expect(
+      term._invokeKeyEvent({
+        type: "keydown",
+        key: "c",
+        ctrlKey: true,
+        preventDefault: preventCtrlC,
+      }),
+    ).toBe(false);
+
+    document.body.removeChild(element);
+  });
+
+  it("syncs PTY resize on session open and window maximize toggle, keeps Ctrl+C and Clear in bottom toolbar, and clears/interrupts cleanly", async () => {
+    const orchestrator = createOrchestratorStub({
+      ready: true,
+      booting: false,
+      bootAttempted: true,
+      error: null,
+    });
+
+    const element = new ShadowClawTerminal();
+    element.orchestrator = orchestrator;
+    document.body.appendChild(element);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(
+      element.shadowRoot?.querySelector('[data-action="expand"]'),
+    ).toBeNull();
+
+    const keysBar = element.shadowRoot?.querySelector('[data-role="keys"]');
+    expect(keysBar?.querySelector('[data-action="interrupt"]')).not.toBeNull();
+    expect(keysBar?.querySelector('[data-action="clear"]')).not.toBeNull();
+
+    expect(mockResizeTerminalSession).toHaveBeenCalledWith(
+      orchestrator,
+      expect.any(Number),
+      expect.any(Number),
+    );
+
+    mockResizeTerminalSession.mockClear();
+    (element as any).terminal.resize(100, 32);
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    expect(mockResizeTerminalSession).toHaveBeenCalledWith(
+      orchestrator,
+      100,
+      32,
+    );
+
+    const maxBtn = element.shadowRoot?.querySelector(
+      '[data-action="maximize"]',
+    ) as HTMLButtonElement | null;
+    const dialog = element.shadowRoot?.querySelector(
+      "dialog.terminal-dialog",
+    ) as HTMLDialogElement | null;
+    expect(dialog).not.toBeNull();
+    expect(maxBtn?.getAttribute("aria-pressed")).toBe("false");
+    maxBtn!.click();
+    expect(maxBtn?.getAttribute("aria-pressed")).toBe("true");
+    expect(dialog?.classList.contains("terminal-dialog--maximized")).toBe(true);
+    maxBtn!.click();
+    expect(maxBtn?.getAttribute("aria-pressed")).toBe("false");
+    expect(dialog?.classList.contains("terminal-dialog--maximized")).toBe(
+      false,
+    );
+
+    orchestrator.events.emit("vm-terminal-output", { chunk: "one\n" });
+    const termClearSpy = jest.spyOn((element as any).terminal, "clear");
+    element.clearOutput();
+    expect(termClearSpy).toHaveBeenCalledTimes(1);
+
+    element.interrupt();
+    expect(mockSendTerminalInput).toHaveBeenCalledWith(orchestrator, "\u0003");
+
+    document.body.removeChild(element);
+  });
+
+  it("shows boot failure state and keeps action buttons disabled", async () => {
     const orchestrator = createOrchestratorStub({
       ready: false,
       booting: false,
@@ -153,13 +406,19 @@ describe("shadow-claw-terminal", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     const status = element.shadowRoot?.querySelector('[data-role="status"]');
-    const input = element.shadowRoot?.querySelector('[data-role="input"]');
+    const escBtn = element.shadowRoot?.querySelector(
+      '[data-key="esc"]',
+    ) as HTMLButtonElement | null;
+    const interruptBtn = element.shadowRoot?.querySelector(
+      '[data-action="interrupt"]',
+    ) as HTMLButtonElement | null;
 
     expect(status?.textContent).toContain("Assets not found");
-
-    expect(input).toHaveProperty("disabled", true);
-
+    expect(escBtn?.disabled).toBe(true);
+    expect(interruptBtn?.disabled).toBe(true);
     expect(mockOpenTerminalSession).not.toHaveBeenCalled();
+
+    document.body.removeChild(element);
   });
 
   it("opens terminal when VM leaves disabled state and starts booting", async () => {
@@ -172,9 +431,6 @@ describe("shadow-claw-terminal", () => {
         bootAttempted: true,
         error: "WebVM is disabled. Enable it in Settings to use WebVM.",
       },
-      openTerminalSession: jest.fn(),
-      sendTerminalInput: jest.fn(),
-      closeTerminalSession: jest.fn(),
     };
 
     const element = new ShadowClawTerminal();
@@ -183,6 +439,24 @@ describe("shadow-claw-terminal", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(mockOpenTerminalSession).not.toHaveBeenCalled();
+    expect(
+      element.shadowRoot?.querySelector('[data-role="status"]')?.textContent,
+    ).toContain("Enable it in Settings to use WebVM");
+
+    const link = element.shadowRoot?.querySelector<HTMLAnchorElement>(
+      '[data-role="status"] a',
+    );
+    expect(link?.textContent).toBe("Enable it in Settings to use WebVM");
+    expect(link?.getAttribute("href")).toBe("/settings#webvm");
+    const onNavigate = jest.fn();
+    document.addEventListener("shadow-claw-navigate", onNavigate);
+    link?.click();
+    expect(onNavigate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        detail: { page: "settings", anchor: "webvm" },
+      }),
+    );
+    document.removeEventListener("shadow-claw-navigate", onNavigate);
 
     orchestrator.events.emit("vm-status", {
       ready: false,
@@ -192,265 +466,11 @@ describe("shadow-claw-terminal", () => {
     });
 
     expect(mockOpenTerminalSession).toHaveBeenCalledTimes(1);
-  });
+    expect(
+      element.shadowRoot?.querySelector('[data-role="status"] a'),
+    ).toBeNull();
 
-  it("clears output and sends ctrl-c when requested", async () => {
-    const orchestrator = createOrchestratorStub({
-      ready: true,
-      booting: false,
-      bootAttempted: true,
-      error: null,
-    });
-
-    const element = new ShadowClawTerminal();
-    element.orchestrator = orchestrator;
-    document.body.appendChild(element);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    orchestrator.events.emit("vm-terminal-output", { chunk: "one\n" });
-    element.clearOutput();
-    element.interrupt();
-
-    const output = element.shadowRoot?.querySelector('[data-role="output"]');
-
-    expect(output?.textContent).toBe("");
-
-    expect(mockSendTerminalInput).toHaveBeenCalledWith(orchestrator, "\u0003");
-  });
-
-  it("preserves visible prompt when clear is pressed", async () => {
-    const orchestrator = createOrchestratorStub({
-      ready: true,
-      booting: false,
-      bootAttempted: true,
-      error: null,
-    });
-
-    const element = new ShadowClawTerminal();
-    element.orchestrator = orchestrator;
-    document.body.appendChild(element);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    orchestrator.events.emit("vm-terminal-output", {
-      chunk:
-        "localhost:~# cat /home/user/foo/Testing\nfile contents\nlocalhost:~# ",
-    });
-
-    element.clearOutput();
-
-    const output = element.shadowRoot?.querySelector('[data-role="output"]');
-
-    expect(output?.textContent).toBe("localhost:~# ");
-  });
-
-  it("strips ANSI codes and honors clear-screen sequences", async () => {
-    const orchestrator = createOrchestratorStub({
-      ready: true,
-      booting: false,
-      bootAttempted: true,
-      error: null,
-    });
-
-    const element = new ShadowClawTerminal();
-    element.orchestrator = orchestrator;
-    document.body.appendChild(element);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    orchestrator.events.emit("vm-terminal-output", {
-      chunk: "(none):~# \u001b[6nls -al\n",
-    });
-    orchestrator.events.emit("vm-terminal-output", {
-      chunk: "\u001b[1;34m.\u001b[m\n",
-    });
-    orchestrator.events.emit("vm-terminal-output", {
-      chunk: "\u001b[H\u001b[J(none):~# ",
-    });
-
-    const output = element.shadowRoot?.querySelector('[data-role="output"]');
-
-    expect(output?.textContent).toBe("(none):~# ");
-  });
-
-  it("preserves boot transcript when clear-screen escapes arrive before VM is ready", async () => {
-    const events = createEventBus();
-    const orchestrator: any = {
-      events,
-      vmStatus: {
-        ready: false,
-        booting: true,
-        bootAttempted: true,
-        error: null,
-      },
-      openTerminalSession: jest.fn(),
-      sendTerminalInput: jest.fn(),
-      closeTerminalSession: jest.fn(),
-    };
-
-    const element = new ShadowClawTerminal();
-    element.orchestrator = orchestrator;
-    document.body.appendChild(element);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    orchestrator.events.emit("vm-terminal-output", {
-      chunk: "Booting kernel\n",
-    });
-    orchestrator.events.emit("vm-terminal-output", {
-      chunk: "\u001b[H\u001b[J",
-    });
-    orchestrator.events.emit("vm-terminal-output", {
-      chunk: "Loading init drivers\n",
-    });
-
-    const output = element.shadowRoot?.querySelector('[data-role="output"]');
-
-    expect(output?.textContent).toContain("Booting kernel\n");
-    expect(output?.textContent).toContain("Loading init drivers\n");
-  });
-
-  it("handles ANSI escape sequences split across chunks", async () => {
-    const orchestrator = createOrchestratorStub({
-      ready: true,
-      booting: false,
-      bootAttempted: true,
-      error: null,
-    });
-
-    const element = new ShadowClawTerminal();
-    element.orchestrator = orchestrator;
-    document.body.appendChild(element);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    orchestrator.events.emit("vm-terminal-output", { chunk: "hello\u001b" });
-    orchestrator.events.emit("vm-terminal-output", {
-      chunk: "[1;34mworld\u001b[m\n",
-    });
-
-    const output = element.shadowRoot?.querySelector('[data-role="output"]');
-
-    expect(output?.textContent).toBe("helloworld\n");
-
-    element.clearOutput();
-    orchestrator.events.emit("vm-terminal-output", { chunk: "foo\u001b[" });
-    orchestrator.events.emit("vm-terminal-output", {
-      chunk: "32mbar\u001b[m\n",
-    });
-
-    expect(output?.textContent).toBe("foobar\n");
-
-    element.clearOutput();
-    orchestrator.events.emit("vm-terminal-output", {
-      chunk: "(none):~# \u001b[",
-    });
-    orchestrator.events.emit("vm-terminal-output", { chunk: "6nfind /\n" });
-
-    expect(output?.textContent).toBe("(none):~# find /\n");
-  });
-
-  it("collapses CR-based prompt redraw spam to a single visible prompt", async () => {
-    const orchestrator = createOrchestratorStub({
-      ready: true,
-      booting: false,
-      bootAttempted: true,
-      error: null,
-    });
-
-    const element = new ShadowClawTerminal();
-    element.orchestrator = orchestrator;
-    document.body.appendChild(element);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    // Initial prompt
-    orchestrator.events.emit("vm-terminal-output", { chunk: "localhost:~# " });
-
-    // Shell redraws: CR arrives alone (deferred) then the next char resolves it
-    // as a lone CR (not CRLF), clearing the current line.
-    orchestrator.events.emit("vm-terminal-output", { chunk: "\r" });
-    orchestrator.events.emit("vm-terminal-output", { chunk: "l" });
-    for (const c of "ocalhost:~# ") {
-      orchestrator.events.emit("vm-terminal-output", { chunk: c });
-    }
-
-    // Another redraw
-    orchestrator.events.emit("vm-terminal-output", { chunk: "\r" });
-    orchestrator.events.emit("vm-terminal-output", { chunk: "l" });
-    for (const c of "ocalhost:~# ") {
-      orchestrator.events.emit("vm-terminal-output", { chunk: c });
-    }
-
-    const output = element.shadowRoot?.querySelector('[data-role="output"]');
-
-    expect(output?.textContent).toBe("localhost:~# ");
-  });
-
-  it("preserves CRLF boot output when CR and LF arrive as separate single-byte chunks", async () => {
-    const orchestrator = createOrchestratorStub({
-      ready: true,
-      booting: false,
-      bootAttempted: true,
-      error: null,
-    });
-
-    const element = new ShadowClawTerminal();
-    element.orchestrator = orchestrator;
-    document.body.appendChild(element);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    // Simulate serial port delivering CRLF one byte at a time
-    for (const c of "Booting kernel\r\nAlpine Linux 3.21\r\n") {
-      orchestrator.events.emit("vm-terminal-output", { chunk: c });
-    }
-
-    const output = element.shadowRoot?.querySelector('[data-role="output"]');
-
-    expect(output?.textContent).toBe("Booting kernel\nAlpine Linux 3.21\n");
-  });
-
-  it("drops internal WebVM completion markers from visible output", async () => {
-    const orchestrator = createOrchestratorStub({
-      ready: true,
-      booting: false,
-      bootAttempted: true,
-      error: null,
-    });
-
-    const element = new ShadowClawTerminal();
-    element.orchestrator = orchestrator;
-    document.body.appendChild(element);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    orchestrator.events.emit("vm-terminal-output", {
-      chunk: "echo hi\n__BCDONE_1773436232041__0\n",
-    });
-
-    const output = element.shadowRoot?.querySelector('[data-role="output"]');
-
-    expect(output?.textContent).toBe("echo hi\n");
-  });
-
-  it("drops internal WebVM bootstrap command echo noise", async () => {
-    const orchestrator = createOrchestratorStub({
-      ready: true,
-      booting: false,
-      bootAttempted: true,
-      error: null,
-    });
-
-    const element = new ShadowClawTerminal();
-    element.orchestrator = orchestrator;
-    document.body.appendChild(element);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    orchestrator.events.emit("vm-terminal-output", {
-      chunk:
-        'localhost:~# mkdir -p /home/user 2>&1; echo "__BCDONE_1773440632906__$?"\n',
-    });
-    orchestrator.events.emit("vm-terminal-output", {
-      chunk: "__BCDONE_1773440632906__0\nlocalhost:~# ",
-    });
-
-    const output = element.shadowRoot?.querySelector('[data-role="output"]');
-
-    expect(output?.textContent).toBe("localhost:~# ");
+    document.body.removeChild(element);
   });
 
   it("reconnects terminal after mode switch closes previous session", async () => {
@@ -466,10 +486,7 @@ describe("shadow-claw-terminal", () => {
     document.body.appendChild(element);
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    // Simulate mode switch closing the current terminal bridge.
     orchestrator.events.emit("vm-terminal-closed", { ok: true });
-
-    // New VM boots and reports ready; component should auto-attach again.
     orchestrator.events.emit("vm-status", {
       ready: true,
       booting: false,
@@ -478,13 +495,7 @@ describe("shadow-claw-terminal", () => {
     });
 
     expect(mockOpenTerminalSession).toHaveBeenCalledTimes(2);
-
     const status = element.shadowRoot?.querySelector('[data-role="status"]');
-    const input = element.shadowRoot?.querySelector('[data-role="input"]');
-    if (!(input instanceof HTMLInputElement)) {
-      throw new Error("Expected terminal input");
-    }
-
     expect(status?.textContent).toContain("Connected to Alpine WebVM");
 
     orchestrator.events.emit("vm-status", {
@@ -497,273 +508,10 @@ describe("shadow-claw-terminal", () => {
     });
     expect(status?.textContent).toBe("Connected to Alpine WebVM (Unkernel)");
 
-    expect(input.disabled).toBe(false);
-
-    expect(input.placeholder).toBe("Type a shell command");
-  });
-
-  it("keeps auto-scrolling while output arrives when user stays at bottom", async () => {
-    const orchestrator = createOrchestratorStub({
-      ready: true,
-      booting: false,
-      bootAttempted: true,
-      error: null,
-    });
-
-    const element = new ShadowClawTerminal();
-    element.orchestrator = orchestrator;
-    document.body.appendChild(element);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    const screen = element.shadowRoot?.querySelector('[data-role="screen"]');
-    if (!(screen instanceof HTMLElement)) {
-      throw new Error("Expected terminal screen");
-    }
-
-    Object.defineProperty(screen, "clientHeight", {
-      configurable: true,
-      value: 120,
-    });
-    Object.defineProperty(screen, "scrollHeight", {
-      configurable: true,
-      get() {
-        return 600;
-      },
-    });
-
-    screen.scrollTop = 480;
-
-    orchestrator.events.emit("vm-terminal-output", { chunk: "line 1\n" });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    expect(screen.scrollTop).toBe(600);
-  });
-
-  it("pauses auto-scroll when user scrolls up and resumes when they return to bottom", async () => {
-    const orchestrator = createOrchestratorStub({
-      ready: true,
-      booting: false,
-      bootAttempted: true,
-      error: null,
-    });
-
-    const element = new ShadowClawTerminal();
-    element.orchestrator = orchestrator;
-    document.body.appendChild(element);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    const screen = element.shadowRoot?.querySelector('[data-role="screen"]');
-    if (!(screen instanceof HTMLElement)) {
-      throw new Error("Expected terminal screen");
-    }
-
-    Object.defineProperty(screen, "clientHeight", {
-      configurable: true,
-      value: 120,
-    });
-
-    let scrollHeightValue = 600;
-    Object.defineProperty(screen, "scrollHeight", {
-      configurable: true,
-      get() {
-        return scrollHeightValue;
-      },
-    });
-
-    // User manually scrolls away from the bottom.
-    screen.scrollTop = 120;
-    screen.dispatchEvent(new Event("scroll"));
-
-    // New output should not force scroll while user is browsing history.
-    scrollHeightValue = 700;
-    orchestrator.events.emit("vm-terminal-output", { chunk: "line 1\n" });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    expect(screen.scrollTop).toBe(120);
-
-    // User returns to bottom; auto-scroll should resume for subsequent output.
-    screen.scrollTop = 580;
-    screen.dispatchEvent(new Event("scroll"));
-
-    scrollHeightValue = 760;
-    orchestrator.events.emit("vm-terminal-output", { chunk: "line 2\n" });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    expect(screen.scrollTop).toBe(760);
-  });
-
-  it("handles output buffer truncation when exceeding MAX_OUTPUT_LENGTH", async () => {
-    const orchestrator = createOrchestratorStub({ ready: true });
-    const element = new ShadowClawTerminal();
-    element.orchestrator = orchestrator;
-    document.body.appendChild(element);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    // Append 150K characters
-    element.appendOutput("x".repeat(150_000));
-    expect(element.outputBuffer.length).toBe(80_000);
-
     document.body.removeChild(element);
   });
 
-  it("covers startTerminal and attachSession branches without orchestrator and with errors", async () => {
-    const element = new ShadowClawTerminal();
-    document.body.appendChild(element);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    // attachSession without orchestrator
-    element.orchestrator = null;
-    element.attachSession();
-
-    // startTerminal without orchestrator
-    await element.startTerminal();
-    const statusEl = element.shadowRoot?.querySelector(
-      '[data-role="status"]',
-    ) as HTMLElement;
-    expect(statusEl.textContent).toContain("Terminal bridge is unavailable.");
-
-    // startTerminal with status error
-    element.orchestrator = createOrchestratorStub(null) as any;
-    element.vmStatus = {
-      ready: false,
-      booting: false,
-      bootAttempted: true,
-      error: "Kernel panic",
-    };
-    await element.startTerminal();
-
-    // startTerminal when connectedToWorkerTerminal is true
-    element.vmStatus = {
-      ready: false,
-      booting: false,
-      bootAttempted: false,
-      error: null,
-    };
-    element.connectedToWorkerTerminal = true;
-    await element.startTerminal();
-
-    document.body.removeChild(element);
-  });
-
-  it("covers updateStatus variants and non-string error event listener", async () => {
-    const orchestrator = createOrchestratorStub({ ready: false });
-    const element = new ShadowClawTerminal();
-    element.orchestrator = orchestrator;
-    document.body.appendChild(element);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    const statusEl = element.shadowRoot?.querySelector(
-      '[data-role="status"]',
-    ) as HTMLElement;
-    const input = element.shadowRoot?.querySelector(
-      '[data-role="input"]',
-    ) as HTMLInputElement;
-
-    // 1. ready true but connectedToWorkerTerminal false
-    element.connectedToWorkerTerminal = false;
-    element.updateStatus({
-      ready: true,
-      booting: false,
-      bootAttempted: true,
-      error: null,
-    });
-    expect(statusEl.textContent).toBe("WebVM ready. Connecting terminal...");
-    expect(input.placeholder).toBe("Connecting to WebVM terminal...");
-
-    // 2. error state
-    element.updateStatus({
-      ready: false,
-      booting: false,
-      bootAttempted: true,
-      error: "Boot failed",
-    });
-    expect(statusEl.textContent).toBe("WebVM unavailable: Boot failed");
-    expect(input.placeholder).toBe("WebVM unavailable");
-
-    // 3. booting true
-    element.updateStatus({
-      ready: false,
-      booting: true,
-      bootAttempted: true,
-      error: null,
-    });
-    expect(statusEl.textContent).toBe("Booting WebVM...");
-    expect(input.placeholder).toBe("Booting WebVM...");
-
-    // 4. waiting for webvm (booting false, error null, ready false)
-    element.updateStatus({
-      ready: false,
-      booting: false,
-      bootAttempted: false,
-      error: null,
-    });
-    expect(statusEl.textContent).toBe("Waiting for WebVM...");
-
-    // 5. non-string error event
-    orchestrator.events.emit("vm-terminal-error", { error: null as any });
-    expect(element.vmStatus.error).toBe("WebVM terminal error");
-
-    // 6. updateStatus with missing status elements
-    const fakeRoot = document.createElement("div");
-    Object.defineProperty(element, "shadowRoot", {
-      value: fakeRoot,
-      configurable: true,
-    });
-    element.updateStatus({
-      ready: true,
-      booting: false,
-      bootAttempted: true,
-      error: null,
-    });
-
-    // 7. updateStatus with null shadowRoot
-    Object.defineProperty(element, "shadowRoot", {
-      value: null,
-      configurable: true,
-    });
-    element.updateStatus({
-      ready: true,
-      booting: false,
-      bootAttempted: true,
-      error: null,
-    });
-    element.bindEventListeners();
-    element.renderOutput();
-
-    // 8. connectOrchestrator with null orchestrator
-    element.orchestrator = null;
-    element.connectOrchestrator();
-
-    document.body.removeChild(element);
-  });
-
-  it("skips attaching when disconnected before initial render settles and does not duplicate orchestrator listeners", async () => {
-    const orchestrator = createOrchestratorStub({
-      ready: false,
-      booting: true,
-    });
-    const element = new ShadowClawTerminal();
-    element.orchestrator = orchestrator;
-    document.body.appendChild(element);
-    document.body.removeChild(element);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    expect(mockOpenTerminalSession).not.toHaveBeenCalled();
-
-    // Reconnecting orchestrator cleans up prior listeners before binding new ones
-    document.body.appendChild(element);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(mockOpenTerminalSession).toHaveBeenCalledTimes(1);
-
-    element.connectOrchestrator();
-    orchestrator.events.emit("vm-terminal-output", { chunk: "single\n" });
-    const output = element.shadowRoot?.querySelector('[data-role="output"]');
-    expect(output?.textContent).toBe("single\n");
-
-    document.body.removeChild(element);
-  });
-
-  it("re-sends openTerminalSession when vm-status transitions ready asynchronously and ensureConnected unhides", async () => {
+  it("handles hidden buffer flush, ensureConnected unhide, and cleans up on disconnect", async () => {
     const orchestrator = createOrchestratorStub({
       ready: false,
       booting: true,
@@ -772,30 +520,704 @@ describe("shadow-claw-terminal", () => {
 
     const element = new ShadowClawTerminal();
     element.orchestrator = orchestrator;
+    element.hidden = true;
     document.body.appendChild(element);
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(mockOpenTerminalSession).toHaveBeenCalledTimes(1);
-    expect(element.attachRequestedBeforeReady).toBe(true);
+    expect(mockOpenTerminalSession).not.toHaveBeenCalled();
+    orchestrator.events.emit("vm-terminal-output", { chunk: "early boot\r\n" });
 
-    // Async ready transition from worker should re-send openTerminalSession
-    orchestrator.events.emit("vm-status", {
+    element.hidden = false;
+    element.ensureConnected();
+    expect(mockOpenTerminalSession).toHaveBeenCalledTimes(1);
+    expect((element as any).terminal.writtenChunks).toContain("early boot\r\n");
+
+    const term = (element as any).terminal;
+    document.body.removeChild(element);
+    expect(term.disposed).toBe(true);
+    expect(mockCloseTerminalSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses floating dialog CSS with transparent click-through backdrop and prevents flex-column growth", () => {
+    const cssPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "shadow-claw-terminal.css",
+    );
+    const css = fs.readFileSync(cssPath, "utf8");
+    const screenRuleMatch = css.match(/\.terminal__screen\s*\{([^}]*)\}/);
+    const xtermRuleMatch = css.match(
+      /\.terminal__screen\s+\.xterm\s*\{([^}]*)\}/,
+    );
+    const backdropRuleMatch = css.match(
+      /\.terminal-dialog::backdrop\s*\{([^}]*)\}/,
+    );
+    const fsBackdropRuleMatch = css.match(
+      /\.terminal-dialog:fullscreen::backdrop\s*\{([^}]*)\}/,
+    );
+
+    expect(screenRuleMatch).not.toBeNull();
+    const screenRule = screenRuleMatch![1];
+    expect(screenRule).toContain("flex: 1 1 0%;");
+    expect(screenRule).toContain("min-height: 0;");
+    expect(screenRule).toContain("overflow: hidden;");
+
+    expect(xtermRuleMatch).not.toBeNull();
+    expect(xtermRuleMatch![1]).toContain("overflow: hidden;");
+
+    expect(backdropRuleMatch).not.toBeNull();
+    expect(backdropRuleMatch![1]).toContain("background: transparent;");
+    expect(backdropRuleMatch![1]).toContain("pointer-events: none;");
+    expect(fsBackdropRuleMatch).not.toBeNull();
+    expect(fsBackdropRuleMatch![1]).toContain("background: #000;");
+
+    const fsDialogMatch = css.match(
+      /\.terminal-dialog--fullscreen[\s\S]*?\{([^}]*)\}/,
+    );
+    expect(fsDialogMatch).not.toBeNull();
+    expect(fsDialogMatch![1]).toContain("height: 100dvh !important;");
+
+    // Outer .terminal rule must not collide with xterm's own <div class="terminal xterm">
+    expect(css).not.toMatch(/^\s*\.terminal\s*\{/m);
+
+    // Reset padding/border/min-height/box-sizing on xterm's container so rows fit flush
+    expect(xtermRuleMatch![1]).toContain("box-sizing: border-box;");
+    expect(xtermRuleMatch![1]).toContain("padding: 0;");
+    expect(xtermRuleMatch![1]).toContain("border: none;");
+    expect(xtermRuleMatch![1]).toContain("min-height: 0;");
+
+    // Light/dark theme tokens and mobile-first container queries (no desktop-first max-width @media)
+    const dialogRuleMatch = css.match(/\.terminal-dialog\s*\{([^}]*)\}/);
+    const keysRuleMatch = css.match(/\.terminal__keys\s*\{([^}]*)\}/);
+    const keyRuleMatch = css.match(/\.terminal__key\s*\{([^}]*)\}/);
+    const minimizedRuleMatch = css.match(
+      /\.terminal-dialog--minimized\s*\{([^}]*)\}/,
+    );
+
+    expect(css).not.toMatch(/@media\s*\(\s*max-width:/);
+    expect(css).toContain("@container terminal-window");
+    expect(dialogRuleMatch).not.toBeNull();
+    expect(dialogRuleMatch![1]).toContain("var(--shadow-claw-bg-secondary");
+    expect(dialogRuleMatch![1]).toContain("container-type: inline-size;");
+
+    expect(keysRuleMatch).not.toBeNull();
+    expect(keysRuleMatch![1]).toContain("flex-wrap: wrap;");
+    expect(keysRuleMatch![1]).not.toContain("overflow-x: auto;");
+
+    expect(keyRuleMatch).not.toBeNull();
+    expect(keyRuleMatch![1]).toContain("var(--shadow-claw-bg-primary");
+    expect(keyRuleMatch![1]).toContain("var(--shadow-claw-text-primary");
+    expect(keyRuleMatch![1]).not.toContain("rgba(255, 255, 255, 0.9)");
+
+    expect(minimizedRuleMatch).not.toBeNull();
+    expect(minimizedRuleMatch![1]).toContain("13.75rem");
+    expect(css).toContain(".terminal-dialog--minimized .terminal__status");
+  });
+
+  it("coalesces ResizeObserver fits per animation frame, skips unchanged sizes, and cancels pending frame on disconnect", async () => {
+    const originalResizeObserver = globalThis.ResizeObserver;
+    let observerCallback: ResizeObserverCallback | null = null;
+
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        observerCallback = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+
+    globalThis.ResizeObserver = MockResizeObserver as any;
+
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    let nextRafId = 10;
+    const cancelSpy = jest.fn((id: number) => {
+      rafCallbacks.delete(id);
+    });
+
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    }) as any;
+    globalThis.cancelAnimationFrame = cancelSpy as any;
+
+    try {
+      const orchestrator = createOrchestratorStub({
+        ready: true,
+        booting: false,
+        bootAttempted: true,
+        error: null,
+      });
+
+      const element = new ShadowClawTerminal();
+      element.orchestrator = orchestrator;
+      document.body.appendChild(element);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const screen = element.shadowRoot?.querySelector(
+        '[data-role="screen"]',
+      ) as HTMLElement;
+      Object.defineProperty(screen, "clientWidth", {
+        configurable: true,
+        value: 670,
+      });
+      Object.defineProperty(screen, "clientHeight", {
+        configurable: true,
+        value: 352,
+      });
+
+      const resizeSpy = jest.spyOn((element as any).terminal, "resize");
+      resizeSpy.mockClear();
+
+      expect(observerCallback).not.toBeNull();
+      // Trigger multiple ResizeObserver notifications before the animation frame fires
+      observerCallback!([], {} as ResizeObserver);
+      observerCallback!([], {} as ResizeObserver);
+      expect(rafCallbacks.size).toBe(1);
+
+      const pendingEntry = Array.from(rafCallbacks.entries())[0];
+      rafCallbacks.delete(pendingEntry[0]);
+      pendingEntry[1](16);
+      expect(resizeSpy).toHaveBeenCalledTimes(1);
+
+      // Re-firing ResizeObserver with identical dimensions does not call resize again
+      observerCallback!([], {} as ResizeObserver);
+      expect(rafCallbacks.size).toBe(1);
+      const secondEntry = Array.from(rafCallbacks.entries())[0];
+      rafCallbacks.delete(secondEntry[0]);
+      secondEntry[1](32);
+      expect(resizeSpy).toHaveBeenCalledTimes(1);
+
+      // Schedule one more frame and disconnect before it runs -> cancelAnimationFrame is called
+      observerCallback!([], {} as ResizeObserver);
+      expect(rafCallbacks.size).toBe(1);
+      const pendingId = Array.from(rafCallbacks.keys())[0];
+
+      document.body.removeChild(element);
+      expect(cancelSpy).toHaveBeenCalledWith(pendingId);
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
+  });
+
+  it("supports floating popover dialog window controls, tray minimize, dblclick/drag restore, 8-direction resize, real Fullscreen API, and close request", async () => {
+    const orchestrator = createOrchestratorStub({
+      ready: true,
+      booting: false,
+      bootAttempted: true,
+      error: null,
+    });
+
+    const element = new ShadowClawTerminal() as any;
+    element.orchestrator = orchestrator;
+
+    const pointerEvent = (
+      type: string,
+      opts: { clientX?: number; clientY?: number; pointerId?: number } = {},
+    ) => {
+      const Ctor =
+        typeof PointerEvent === "function" ? PointerEvent : MouseEvent;
+      const ev = new Ctor(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: opts.clientX ?? 0,
+        clientY: opts.clientY ?? 0,
+      }) as any;
+      if (ev.pointerId === undefined) {
+        ev.pointerId = opts.pointerId ?? 1;
+      }
+      return ev;
+    };
+
+    document.body.appendChild(element);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const dialog = element.shadowRoot?.querySelector(
+      "dialog.terminal-dialog",
+    ) as HTMLDialogElement;
+    expect(dialog).not.toBeNull();
+    expect(dialog.getAttribute("popover")).toBe("manual");
+
+    const minBtn = dialog.querySelector(
+      '[data-action="minimize"]',
+    ) as HTMLButtonElement;
+    const maxBtn = dialog.querySelector(
+      '[data-action="maximize"]',
+    ) as HTMLButtonElement;
+    const fsBtn = dialog.querySelector(
+      '[data-action="fullscreen"]',
+    ) as HTMLButtonElement;
+    const closeBtn = dialog.querySelector(
+      '[data-action="close"]',
+    ) as HTMLButtonElement;
+
+    for (const [btn, expectedIcon] of [
+      [minBtn, "minimize"],
+      [maxBtn, "maximize"],
+      [fsBtn, "fullscreen"],
+      [closeBtn, "close"],
+    ] as const) {
+      expect(btn).not.toBeNull();
+      expect(btn.dataset.icon).toBe(expectedIcon);
+      expect(btn.querySelector("svg")?.getAttribute("aria-hidden")).toBe(
+        "true",
+      );
+    }
+
+    const handles = Array.from(dialog.querySelectorAll("[data-resize]")).map(
+      (h) => h.getAttribute("data-resize"),
+    );
+    expect(handles.sort()).toEqual(
+      ["n", "s", "e", "w", "ne", "nw", "se", "sw"].sort(),
+    );
+
+    // Minimize -> bottom tray, restore on header click or showWindow()
+    const origLeft = dialog.style.left;
+    const origTop = dialog.style.top;
+    minBtn.click();
+    expect(dialog.classList.contains("terminal-dialog--minimized")).toBe(true);
+    expect(minBtn.dataset.icon).toBe("restore");
+    expect(element.isMinimized()).toBe(true);
+    expect(dialog.style.bottom).toBeTruthy();
+
+    const header = dialog.querySelector(".terminal__header") as HTMLElement;
+    header.click();
+    expect(dialog.classList.contains("terminal-dialog--minimized")).toBe(false);
+    expect(minBtn.dataset.icon).toBe("minimize");
+    expect(element.isMinimized()).toBe(false);
+    expect(dialog.style.left).toBe(origLeft);
+    expect(dialog.style.top).toBe(origTop);
+
+    // Titlebar dblclick toggles maximize <-> restore, ignoring control buttons
+    minBtn.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(dialog.classList.contains("terminal-dialog--maximized")).toBe(false);
+    header.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(dialog.classList.contains("terminal-dialog--maximized")).toBe(true);
+    expect(maxBtn.dataset.icon).toBe("restore");
+
+    // Dragging maximized titlebar > 4px auto-restores under pointer
+    header.dispatchEvent(
+      pointerEvent("pointerdown", { clientX: 400, clientY: 10 }),
+    );
+    header.dispatchEvent(
+      pointerEvent("pointermove", { clientX: 425, clientY: 22 }),
+    );
+    header.dispatchEvent(
+      pointerEvent("pointerup", { clientX: 425, clientY: 22 }),
+    );
+    expect(dialog.classList.contains("terminal-dialog--maximized")).toBe(false);
+    expect(maxBtn.dataset.icon).toBe("maximize");
+
+    // 8-direction resize handles (SE and NW anchor-preserving)
+    dialog.style.left = "100px";
+    dialog.style.top = "100px";
+    dialog.style.width = "600px";
+    dialog.style.height = "400px";
+    const seHandle = dialog.querySelector('[data-resize="se"]') as HTMLElement;
+    seHandle.dispatchEvent(
+      pointerEvent("pointerdown", { clientX: 700, clientY: 500 }),
+    );
+    seHandle.dispatchEvent(
+      pointerEvent("pointermove", { clientX: 780, clientY: 560 }),
+    );
+    seHandle.dispatchEvent(
+      pointerEvent("pointerup", { clientX: 780, clientY: 560 }),
+    );
+    expect(dialog.style.width).toBe("680px");
+    expect(dialog.style.height).toBe("460px");
+
+    const nwHandle = dialog.querySelector('[data-resize="nw"]') as HTMLElement;
+    nwHandle.dispatchEvent(
+      pointerEvent("pointerdown", { clientX: 100, clientY: 100 }),
+    );
+    nwHandle.dispatchEvent(
+      pointerEvent("pointermove", { clientX: 60, clientY: 70 }),
+    );
+    nwHandle.dispatchEvent(
+      pointerEvent("pointerup", { clientX: 60, clientY: 70 }),
+    );
+    expect(dialog.style.left).toBe("60px");
+    expect(dialog.style.top).toBe("70px");
+    expect(dialog.style.width).toBe("720px");
+    expect(dialog.style.height).toBe("490px");
+
+    // Fullscreen API + exit (targets inner non-dialog/non-popover surface so browsers allow requestFullscreen)
+    const surface = dialog.querySelector(
+      ".terminal-dialog__surface",
+    ) as HTMLElement;
+    expect(surface).not.toBeNull();
+    expect(surface.tagName).toBe("DIV");
+
+    const origFsDesc = Object.getOwnPropertyDescriptor(
+      document,
+      "fullscreenElement",
+    );
+    const origShadowFsDesc = Object.getOwnPropertyDescriptor(
+      element.shadowRoot!,
+      "fullscreenElement",
+    );
+    const origExitFs = (document as any).exitFullscreen;
+    let docFsEl: Element | null = null;
+    let shadowFsEl: Element | null = null;
+    Object.defineProperty(document, "fullscreenElement", {
+      configurable: true,
+      get: () => docFsEl,
+    });
+    Object.defineProperty(element.shadowRoot!, "fullscreenElement", {
+      configurable: true,
+      get: () => shadowFsEl,
+    });
+    const exitFsSpy = jest.fn(() => {
+      docFsEl = null;
+      shadowFsEl = null;
+      return Promise.resolve();
+    });
+    (document as any).exitFullscreen = exitFsSpy;
+    const dialogReqFsSpy = jest.fn();
+    (dialog as any).requestFullscreen = dialogReqFsSpy;
+    const reqFsSpy = jest.fn(() => {
+      docFsEl = element;
+      shadowFsEl = surface;
+      return Promise.resolve();
+    });
+    (surface as any).requestFullscreen = reqFsSpy;
+
+    try {
+      fsBtn.click();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(dialogReqFsSpy).not.toHaveBeenCalled();
+      expect(reqFsSpy).toHaveBeenCalledTimes(1);
+      expect(dialog.classList.contains("terminal-dialog--fullscreen")).toBe(
+        true,
+      );
+      expect(fsBtn.dataset.icon).toBe("exit-fullscreen");
+      expect(fsBtn.innerHTML).not.toBe(closeBtn.innerHTML);
+
+      // Simulate external Escape/browser exit via fullscreenchange
+      docFsEl = null;
+      shadowFsEl = null;
+      element.shadowRoot!.dispatchEvent(new Event("fullscreenchange"));
+      expect(dialog.classList.contains("terminal-dialog--fullscreen")).toBe(
+        false,
+      );
+      expect(fsBtn.dataset.icon).toBe("fullscreen");
+
+      // Re-enter fullscreen and exit via toolbar button
+      fsBtn.click();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(reqFsSpy).toHaveBeenCalledTimes(2);
+      fsBtn.click();
+      expect(exitFsSpy).toHaveBeenCalledTimes(1);
+      expect(dialog.classList.contains("terminal-dialog--fullscreen")).toBe(
+        false,
+      );
+      expect(fsBtn.dataset.icon).toBe("fullscreen");
+    } finally {
+      if (origFsDesc) {
+        Object.defineProperty(document, "fullscreenElement", origFsDesc);
+      } else {
+        delete (document as any).fullscreenElement;
+      }
+      if (origShadowFsDesc) {
+        Object.defineProperty(
+          element.shadowRoot!,
+          "fullscreenElement",
+          origShadowFsDesc,
+        );
+      } else {
+        delete (element.shadowRoot as any).fullscreenElement;
+      }
+      (document as any).exitFullscreen = origExitFs;
+    }
+
+    // Close button hides window and dispatches shadow-claw-terminal-close-request without disconnecting element
+    const closeReqSpy = jest.fn();
+    element.addEventListener("shadow-claw-terminal-close-request", closeReqSpy);
+    closeBtn.click();
+    expect(closeReqSpy).toHaveBeenCalledTimes(1);
+    expect(element.hidden).toBe(true);
+
+    document.body.removeChild(element);
+  });
+
+  it("stays mounted in host shadowRoot across route switches via syncTerminalPlacement without disconnecting", async () => {
+    const { syncTerminalPlacement } =
+      await import("../shadow-claw/utils/sync-terminal-placement.js");
+
+    const appHost = document.createElement("div");
+    const appShadow = appHost.attachShadow({ mode: "open" });
+    document.body.appendChild(appHost);
+
+    try {
+      const orchestrator = createOrchestratorStub({
+        ready: false,
+        booting: false,
+        bootAttempted: false,
+        error: null,
+      });
+
+      const element = new ShadowClawTerminal();
+      element.orchestrator = orchestrator;
+
+      syncTerminalPlacement(appShadow, "files", element, true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(element.parentNode).toBe(appShadow);
+      expect(mockOpenTerminalSession).toHaveBeenCalledTimes(1);
+
+      orchestrator.vmStatus = {
+        ready: true,
+        booting: false,
+        bootAttempted: true,
+        engine: "unkernel",
+        error: null,
+      };
+      orchestrator.events.emit("vm-status", orchestrator.vmStatus);
+
+      orchestrator.events.emit("vm-terminal-output", {
+        chunk: "hello from files\r\n",
+      });
+      const initialTerminal = (element as any).terminal;
+      expect(initialTerminal.disposed).toBe(false);
+      expect(initialTerminal.writtenChunks).toContain("hello from files\r\n");
+
+      const status = element.shadowRoot?.querySelector(
+        '[data-role="status"]',
+      ) as HTMLElement;
+      expect(status.textContent).toBe("Connected to Alpine WebVM (Unkernel)");
+
+      for (const page of ["chat", "pages", "tasks", "settings"]) {
+        syncTerminalPlacement(appShadow, page, element, true);
+
+        expect(element.parentNode).toBe(appShadow);
+        expect(mockCloseTerminalSession).not.toHaveBeenCalled();
+        expect(initialTerminal.disposed).toBe(false);
+        expect((element as any).terminal).toBe(initialTerminal);
+        expect(initialTerminal.writtenChunks).toContain("hello from files\r\n");
+        expect(status.textContent).toBe("Connected to Alpine WebVM (Unkernel)");
+      }
+
+      // Output and input still work across route switches
+      orchestrator.events.emit("vm-terminal-output", {
+        chunk: "still alive\r\n",
+      });
+      expect(initialTerminal.writtenChunks).toContain("still alive\r\n");
+      initialTerminal._emitData("pwd\r");
+      expect(mockSendTerminalInput).toHaveBeenCalledWith(orchestrator, "pwd\r");
+    } finally {
+      if (appHost.isConnected) {
+        document.body.removeChild(appHost);
+      }
+    }
+  });
+
+  it("recreates a disposed terminal and reconnects cleanly when re-attached after a true disconnect", async () => {
+    const orchestrator = createOrchestratorStub({
       ready: true,
       booting: false,
       bootAttempted: true,
       engine: "unkernel",
       error: null,
     });
-    expect(mockOpenTerminalSession).toHaveBeenCalledTimes(2);
-    expect(element.attachRequestedBeforeReady).toBe(false);
 
-    // ensureConnected triggers attach when terminal is unhidden before connect completes
-    element.connectedToWorkerTerminal = false;
-    element.terminalAttachRequested = false;
-    element.hidden = false;
+    const element = new ShadowClawTerminal();
+    element.orchestrator = orchestrator;
+    document.body.appendChild(element);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const firstTerminal = (element as any).terminal;
+    const status = element.shadowRoot?.querySelector(
+      '[data-role="status"]',
+    ) as HTMLElement;
+    expect(status.textContent).toContain("Connected to Alpine WebVM");
+    expect(mockOpenTerminalSession).toHaveBeenCalledTimes(1);
+
+    // True disconnect (not reparenting)
+    document.body.removeChild(element);
+    expect(firstTerminal.disposed).toBe(true);
+    expect(mockCloseTerminalSession).toHaveBeenCalledTimes(1);
+
+    // Re-attach and immediately call ensureConnected() synchronously (no wait for microtasks)
+    mockOpenTerminalSession.mockClear();
+    document.body.appendChild(element);
     element.ensureConnected();
-    expect(mockOpenTerminalSession).toHaveBeenCalledTimes(3);
+
+    const secondTerminal = (element as any).terminal;
+    expect(secondTerminal).not.toBe(firstTerminal);
+    expect(secondTerminal.disposed).toBe(false);
+    expect(mockOpenTerminalSession).toHaveBeenCalledTimes(1);
+    expect(status.textContent).toContain("Connected to Alpine WebVM");
+
+    // Screen contains only one .xterm container (old DOM cleared before re-open)
+    const screen = element.shadowRoot?.querySelector('[data-role="screen"]');
+    expect(screen?.querySelectorAll(".xterm").length).toBe(1);
+
+    // DOM listeners should not be duplicated across reconnects; close request hides cleanly
+    expect(element.hidden).toBe(false);
+    const maxBtn = element.shadowRoot?.querySelector(
+      '[data-action="maximize"]',
+    ) as HTMLButtonElement;
+    maxBtn.click();
+    expect(maxBtn.getAttribute("aria-pressed")).toBe("true");
+    maxBtn.click();
+    expect(maxBtn.getAttribute("aria-pressed")).toBe("false");
 
     document.body.removeChild(element);
+  });
+
+  it("uses a concrete Canvas 2D-valid fontFamily without CSS var() so xterm 6 cell metrics match rendering", () => {
+    const element = new ShadowClawTerminal();
+    element.orchestrator = createOrchestratorStub({
+      ready: true,
+      booting: false,
+      bootAttempted: true,
+      error: null,
+    });
+
+    // Before mount: falls back to concrete monospace stack without var()
+    expect(element.terminal.options.fontFamily).toBeTruthy();
+    expect(element.terminal.options.fontFamily).not.toContain("var(");
+
+    // When connected with a concrete computed --shadow-claw-font-mono token, resolves it cleanly
+    const origGetComputedStyle = window.getComputedStyle;
+    const computedSpy = jest
+      .spyOn(window, "getComputedStyle")
+      .mockImplementation((el, pseudo) => {
+        if (el === element) {
+          return {
+            getPropertyValue: (prop: string) =>
+              prop === "--shadow-claw-font-mono"
+                ? '"JetBrains Mono", monospace'
+                : "",
+          } as unknown as CSSStyleDeclaration;
+        }
+        return origGetComputedStyle.call(window, el, pseudo);
+      });
+
+    try {
+      document.body.appendChild(element);
+      expect(element.terminal.options.fontFamily).toBe(
+        '"JetBrains Mono", monospace',
+      );
+      document.body.removeChild(element);
+    } finally {
+      computedSpy.mockRestore();
+    }
+  });
+
+  it("applies light and dark themes to the dialog and xterm terminal on mount and theme-change events", async () => {
+    document.documentElement.classList.remove("dark-mode");
+    document.documentElement.classList.add("light-mode");
+
+    try {
+      const element = new ShadowClawTerminal();
+      element.orchestrator = createOrchestratorStub({
+        ready: true,
+        booting: false,
+        bootAttempted: true,
+        error: null,
+      });
+
+      document.body.appendChild(element);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const dialog = element.shadowRoot?.querySelector(
+        "dialog.terminal-dialog",
+      ) as HTMLDialogElement;
+      expect(dialog.dataset.theme).toBe("light");
+      expect(element.terminal.options.theme?.background).toBe("#ffffff");
+      expect(element.terminal.options.theme?.foreground).toBe("#0f172a");
+
+      document.documentElement.classList.remove("light-mode");
+      document.documentElement.classList.add("dark-mode");
+      window.dispatchEvent(
+        new CustomEvent("shadow-claw-theme-change", {
+          detail: { theme: "dark" },
+        }),
+      );
+
+      expect(dialog.dataset.theme).toBe("dark");
+      expect(element.terminal.options.theme?.background).toBe("#0a0a0a");
+      expect(element.terminal.options.theme?.foreground).toBe("#e5e7eb");
+
+      document.documentElement.classList.remove("dark-mode");
+      document.documentElement.classList.add("light-mode");
+      window.dispatchEvent(
+        new CustomEvent("shadow-claw-theme-change", {
+          detail: { theme: "light" },
+        }),
+      );
+
+      expect(dialog.dataset.theme).toBe("light");
+      expect(element.terminal.options.theme?.background).toBe("#ffffff");
+
+      document.body.removeChild(element);
+    } finally {
+      document.documentElement.classList.remove("light-mode", "dark-mode");
+    }
+  });
+
+  it("uses mobile-first default bounds on narrow viewports and clamps open window on viewport resize", async () => {
+    const origW = window.innerWidth;
+    const origH = window.innerHeight;
+    const setViewport = (w: number, h: number) => {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: w,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        value: h,
+      });
+    };
+
+    try {
+      setViewport(375, 667);
+      const element = new ShadowClawTerminal();
+      element.orchestrator = createOrchestratorStub({
+        ready: true,
+        booting: false,
+        bootAttempted: true,
+        error: null,
+      });
+
+      const mobileBounds = element.computeDefaultBounds();
+      expect(mobileBounds.left).toBeGreaterThanOrEqual(0);
+      expect(mobileBounds.width).toBeGreaterThanOrEqual(280);
+      expect(mobileBounds.left + mobileBounds.width).toBeLessThanOrEqual(375);
+
+      // Desktop default bounds should fit all toolbar keys cleanly without wrapping
+      setViewport(1280, 800);
+      const desktopBounds = element.computeDefaultBounds();
+      expect(desktopBounds.width).toBeGreaterThanOrEqual(1040);
+      expect(desktopBounds.left + desktopBounds.width).toBeLessThanOrEqual(
+        1280,
+      );
+
+      // Start on desktop, then shrink viewport while open in normal mode
+      document.body.appendChild(element);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const dialog = element.shadowRoot?.querySelector(
+        "dialog.terminal-dialog",
+      ) as HTMLDialogElement;
+      dialog.style.left = "400px";
+      dialog.style.top = "100px";
+      dialog.style.width = "700px";
+      dialog.style.height = "500px";
+
+      setViewport(375, 667);
+      window.dispatchEvent(new Event("resize"));
+
+      const clampedLeft = parseFloat(dialog.style.left);
+      const clampedWidth = parseFloat(dialog.style.width);
+      expect(clampedLeft).toBeGreaterThanOrEqual(0);
+      expect(clampedWidth).toBeLessThanOrEqual(375);
+      expect(clampedLeft + clampedWidth).toBeLessThanOrEqual(375);
+
+      document.body.removeChild(element);
+    } finally {
+      setViewport(origW, origH);
+    }
   });
 });

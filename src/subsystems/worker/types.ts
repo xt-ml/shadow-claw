@@ -1,6 +1,7 @@
 import type { ConversationMessage } from "../../content/types.js";
 import type { TaskToolCall } from "../../db/types.js";
 import type { VMBootMode, VMEngine } from "../../shell/vm.js";
+import type { X11Transport } from "../../shell/x11-guest-helper.js";
 import type { ToastType } from "../../stores/toast.js";
 import type { A2UIEnvelope } from "../../ui/a2ui/types.js";
 
@@ -36,6 +37,8 @@ export type WorkerInbound =
         bootHost?: string;
         networkRelayUrl?: string;
         unkernelAssetBaseUrl?: string;
+        x11Enabled?: boolean;
+        x11Transport?: X11Transport;
       };
     }
   | { type: "vm-terminal-close"; payload?: { groupId?: string } }
@@ -98,7 +101,8 @@ export type WorkerOutbound =
   | { type: "vm-terminal-error"; payload: VMTerminalErrorPayload }
   | { type: "vm-terminal-opened"; payload: { ok: true } }
   | { type: "vm-terminal-output"; payload: VMTerminalOutputPayload }
-  | { type: "vm-workspace-synced"; payload: { groupId: string } };
+  | { type: "vm-workspace-synced"; payload: { groupId: string } }
+  | { type: "vm-x11-connection"; payload: VMX11ConnectionPayload };
 
 export interface CompactDonePayload {
   groupId: string;
@@ -279,4 +283,11 @@ export interface VMTerminalErrorPayload {
 
 export interface VMTerminalOutputPayload {
   chunk: string;
+}
+
+export interface VMX11ConnectionPayload {
+  connectionId: string;
+  display: number;
+  vsockPort: number;
+  port: MessagePort;
 }

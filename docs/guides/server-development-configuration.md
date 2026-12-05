@@ -162,25 +162,25 @@ npx shadow-claw dev -y
 
 ## Environment Variables
 
-| Variable                          | Purpose                                               | Example                       |
-| --------------------------------- | ----------------------------------------------------- | ----------------------------- |
-| `SHADOWCLAW_HOST`                 | Server host (fallback)                                | `0.0.0.0`                     |
-| `SHADOWCLAW_IP`                   | Server host alias                                     | `192.168.1.100`               |
-| `SHADOWCLAW_BIND_IP`              | Server host alias                                     | `127.0.0.1`                   |
-| `SHADOWCLAW_CACHE_DIR`            | Custom cache and database storage directory           | `/path/to/cache`              |
-| `SHADOWCLAW_TMP`                  | Use system temporary directory (`tmpdir()`) for cache | `1`, `true`, `yes`            |
-| `SHADOWCLAW_HTTPS`                | Enable HTTPS dev server                               | `1`, `true`, `yes`            |
-| `SHADOWCLAW_TLS_CERT`             | Path to custom TLS certificate                        | `/path/to/cert.pem`           |
-| `SHADOWCLAW_TLS_KEY`              | Path to custom TLS private key                        | `/path/to/key.pem`            |
-| `SHADOWCLAW_SSL_DIR`              | Directory for self-signed TLS certs                   | `/path/to/.cache/tls`         |
-| `SHADOWCLAW_CORS_MODE`            | CORS policy                                           | `private`, `all`, `localhost` |
-| `SHADOWCLAW_CORS_ALLOWED_ORIGINS` | Explicit allowlist (CSV)                              | `https://a.com,https://b.com` |
-| `SHADOWCLAW_ALLOW_PRIVATE_PROXY`  | Allow `/proxy` to reach private IPs                   | `1`, `true`, `yes`            |
-| `SHADOWCLAW_ROOT_PATH`            | Static files directory root                           | `/path/to/dist/public`        |
-| `SHADOWCLAW_DATABASE_DIR`         | Server SQLite database directory                      | `/path/to/.cache/database`    |
-| `SHADOWCLAW_CONTROL_TOKEN`        | Secret token for control-plane auth                   | `mysecrettoken`               |
-| `SHADOWCLAW_SERVE_STATIC`         | Enable/disable serving static UI                      | `0`, `false`, `1`, `true`     |
-| `SHADOWCLAW_SERVICES_ONLY`        | Enable headless services-only mode                    | `1`, `true`, `yes`            |
+| Variable                          | Purpose                                                            | Example                       |
+| --------------------------------- | ------------------------------------------------------------------ | ----------------------------- |
+| `SHADOWCLAW_HOST`                 | Server host (fallback)                                             | `0.0.0.0`                     |
+| `SHADOWCLAW_IP`                   | Server host alias                                                  | `192.168.1.100`               |
+| `SHADOWCLAW_BIND_IP`              | Server host alias                                                  | `127.0.0.1`                   |
+| `SHADOWCLAW_CACHE_DIR`            | Custom cache and database storage directory                        | `/path/to/cache`              |
+| `SHADOWCLAW_TMP`                  | Use system temporary directory (`tmpdir()`) for cache              | `1`, `true`, `yes`            |
+| `SHADOWCLAW_HTTPS`                | Enable HTTPS dev server                                            | `1`, `true`, `yes`            |
+| `SHADOWCLAW_TLS_CERT`             | Path to custom TLS certificate                                     | `/path/to/cert.pem`           |
+| `SHADOWCLAW_TLS_KEY`              | Path to custom TLS private key                                     | `/path/to/key.pem`            |
+| `SHADOWCLAW_SSL_DIR`              | Directory for self-signed TLS certs                                | `/path/to/.cache/tls`         |
+| `SHADOWCLAW_CORS_MODE`            | CORS policy                                                        | `private`, `all`, `localhost` |
+| `SHADOWCLAW_CORS_ALLOWED_ORIGINS` | Explicit allowlist (CSV)                                           | `https://a.com,https://b.com` |
+| `SHADOWCLAW_ALLOW_PRIVATE_PROXY`  | Allow `/proxy`, `/ws/wisp`, and `/ws/gateway` to reach private IPs | `1`, `true`, `yes`            |
+| `SHADOWCLAW_ROOT_PATH`            | Static files directory root                                        | `/path/to/dist/public`        |
+| `SHADOWCLAW_DATABASE_DIR`         | Server SQLite database directory                                   | `/path/to/.cache/database`    |
+| `SHADOWCLAW_CONTROL_TOKEN`        | Secret token for control-plane auth                                | `mysecrettoken`               |
+| `SHADOWCLAW_SERVE_STATIC`         | Enable/disable serving static UI                                   | `0`, `false`, `1`, `true`     |
+| `SHADOWCLAW_SERVICES_ONLY`        | Enable headless services-only mode                                 | `1`, `true`, `yes`            |
 
 ## Control Plane
 
@@ -204,6 +204,22 @@ Control token: <auto-generated-or-configured-token>
 Use this token with the CLI runtime commands (`clients`, `send`, `backup`, `tasks`) or with direct REST/SSE/WebSocket calls to `/api/control/*`.
 
 **Full reference:** [docs/subsystems/control-plane.md](../subsystems/control-plane.md)
+
+## WebVM Network Bridges
+
+The server also exposes outbound networking endpoints for the browser WebVM (`src/server/vm-net-bridge.ts`):
+
+- `GET /api/vm/net-capabilities` — Reports whether `/ws/wisp` and `/ws/gateway` bridges are enabled and whether authentication is required.
+- `WS /ws/wisp` (`src/server/vm-wisp.ts`) — Wisp v1 TCP/UDP stream multiplexer for Unkernel and v86 WebVM networking.
+- `WS /ws/gateway` (`src/server/vm-gateway.ts` over `src/utils/stream-mux.ts`) — Multiplexed TCP, DNS (`ENOTFOUND`), and ICMP `ping` gateway.
+
+On startup the server prints:
+
+```text
+WebVM network bridges active at ws://127.0.0.1:8888/ws/wisp (Wisp v1) and ws://127.0.0.1:8888/ws/gateway (Gateway)
+```
+
+WebSocket upgrades authenticate via the control token (or allowed origin policy) and enforce post-DNS-resolution IPv4 SSRF blocking (`src/server/utils/vm-net-security.ts`) unless `--allow-private-proxy` (`SHADOWCLAW_ALLOW_PRIVATE_PROXY=1`) is enabled.
 
 ## Common Scenarios
 
@@ -298,10 +314,10 @@ The generic `/proxy` endpoint enforces two layers of protection by default:
 
 Two mechanisms bypass the private-IP block:
 
-- **`--allow-private-proxy` flag** (or `SHADOWCLAW_ALLOW_PRIVATE_PROXY=1`) — Disables the block globally. Use only in trusted, air-gapped environments.
+- **`--allow-private-proxy` flag** (or `SHADOWCLAW_ALLOW_PRIVATE_PROXY=1`) — Disables the private-IP block globally on `/proxy`, `/ws/wisp`, and `/ws/gateway`. Use only in trusted, air-gapped environments.
 - **Service-worker JSON format (`headersFromBody` heuristic)** — When the agent's `fetch_url` tool makes a proxy call using the body-based JSON format (identified by `Content-Type: application/json`), the request is treated as originating from the authenticated service worker and is allowed to reach local services (e.g. `localhost:8080` for a locally-running tool server) without requiring the global flag.
 
-> **Warning:** The private-IP guard uses hostname-string matching, which is inherently bypassable via DNS rebinding. For hardened production deployments, add IP-level resolution on top of this guard.
+> **Warning:** On `/proxy`, the private-IP guard uses hostname-string matching, which is inherently bypassable via DNS rebinding; for hardened production deployments, add IP-level resolution on top of this guard. By contrast, `/ws/wisp` and `/ws/gateway` enforce post-DNS-resolution IPv4 SSRF blocking (`src/server/utils/vm-net-security.ts`).
 
 ## Modular Route Architecture
 

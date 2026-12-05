@@ -47,8 +47,9 @@ export async function computeSha256(input: HashInput): Promise<string> {
   const subtle =
     globalThis.crypto?.subtle ??
     (globalThis as any).window?.crypto?.subtle ??
-    (typeof process !== "undefined"
-      ? (await import("node:crypto")).webcrypto?.subtle
+    (typeof process !== "undefined" &&
+    typeof (process as any).getBuiltinModule === "function"
+      ? (process as any).getBuiltinModule("node:crypto")?.webcrypto?.subtle
       : undefined);
 
   if (!subtle) {

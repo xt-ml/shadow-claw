@@ -3,6 +3,7 @@ import { effect } from "../../../core/effect.js";
 import {
   setProxyUrl,
   setUseProxy,
+  setVMBashFullInternetAccess,
 } from "../../../core/orchestrator/utils/settings.js";
 
 import { getDb } from "../../../db/db.js";
@@ -56,6 +57,14 @@ export class ShadowClawNetworking extends ShadowClawElement {
     }
 
     root
+      .querySelector('[data-setting="internet-access-toggle"]')
+      ?.addEventListener("change", (e) => {
+        if (e.target instanceof HTMLInputElement) {
+          void this.onInternetAccessToggle(e.target.checked);
+        }
+      });
+
+    root
       .querySelector('[data-setting="proxy-toggle"]')
       ?.addEventListener("change", (e) => {
         if (e.target instanceof HTMLInputElement) {
@@ -72,11 +81,38 @@ export class ShadowClawNetworking extends ShadowClawElement {
 
   setupEffects() {
     effect(() => {
+      void orchestratorStore.vmBashFullInternetAccess;
       if (orchestratorStore.ready) {
         this.orchestrator = orchestratorStore.orchestrator;
         this.render();
       }
     });
+  }
+
+  async onInternetAccessToggle(enabled: boolean) {
+    if (!this.orchestrator || !this.db) {
+      return;
+    }
+
+    try {
+      await setVMBashFullInternetAccess(this.orchestrator, this.db, enabled);
+      orchestratorStore._vmBashFullInternetAccess?.set(enabled);
+      showSuccess(
+        enabled
+          ? "Full internet access enabled for WebVM, just-bash, and tools"
+          : "Full internet access disabled for WebVM, just-bash, and tools",
+        2500,
+      );
+    } catch (err) {
+      const toggle = this.shadowRoot?.querySelector(
+        '[data-setting="internet-access-toggle"]',
+      ) as HTMLInputElement | null;
+      if (toggle) {
+        toggle.checked = !enabled;
+      }
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error saving internet access setting: " + errorMsg, 6000);
+    }
   }
 
   async onProxyToggle(enabled: boolean) {
@@ -101,6 +137,15 @@ export class ShadowClawNetworking extends ShadowClawElement {
     const root = this.shadowRoot;
     if (!root) {
       return;
+    }
+
+    const internetAccessToggle = root.querySelector(
+      '[data-setting="internet-access-toggle"]',
+    ) as HTMLInputElement | null;
+    if (internetAccessToggle) {
+      internetAccessToggle.checked = Boolean(
+        this.orchestrator.vmBashFullInternetAccess,
+      );
     }
 
     const proxyToggle = root.querySelector(

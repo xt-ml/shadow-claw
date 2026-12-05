@@ -20,6 +20,16 @@ const {
   setVMEngine,
   setVMNetworkRelayURL,
   setVMUnkernelAssetBaseUrl,
+  setVMUnkernelDataDiskMode,
+  setVMUnkernelDataDiskSizeGiB,
+  setVMUnkernelGatewayUrl,
+  setVMUnkernelMemoryMiB,
+  setVMUnkernelNetMode,
+  setVMUnkernelWispUrl,
+  setVMX11Backdrop,
+  setVMX11Enabled,
+  setVMX11Transport,
+  resetVMUnkernelDataDisk,
 } = await import("./vm.js");
 
 import type { OrchestratorState } from "../../orchestrator-state.js";
@@ -254,6 +264,133 @@ describe("vm operations", () => {
     });
   });
 
+  it("setVMUnkernelNetMode, setVMUnkernelWispUrl, and setVMUnkernelGatewayUrl persist and notify worker", async () => {
+    const state = makeState();
+    const mockSetConfig = jest.fn().mockResolvedValue(undefined as never);
+
+    await setVMUnkernelNetMode(state, {} as any, "wisp", mockSetConfig as any);
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      {},
+      "vm_unkernel_net_mode",
+      "wisp",
+    );
+    expect(state.agentWorker?.postMessage).toHaveBeenCalledWith({
+      payload: { unkernelNetMode: "wisp" },
+      type: "set-vm-mode",
+    });
+
+    await setVMUnkernelWispUrl(
+      state,
+      {} as any,
+      " wss://wisp.example/ ",
+      mockSetConfig as any,
+    );
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      {},
+      "vm_unkernel_wisp_url",
+      "wss://wisp.example/",
+    );
+    expect(state.agentWorker?.postMessage).toHaveBeenCalledWith({
+      payload: { unkernelWispUrl: "wss://wisp.example/" },
+      type: "set-vm-mode",
+    });
+
+    await setVMUnkernelGatewayUrl(
+      state,
+      {} as any,
+      " ws://localhost:8888/ws/gateway ",
+      mockSetConfig as any,
+    );
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      {},
+      "vm_unkernel_gateway_url",
+      "ws://localhost:8888/ws/gateway",
+    );
+    expect(state.agentWorker?.postMessage).toHaveBeenCalledWith({
+      payload: { unkernelGatewayUrl: "ws://localhost:8888/ws/gateway" },
+      type: "set-vm-mode",
+    });
+  });
+
+  it("setVMUnkernelMemoryMiB, setVMUnkernelDataDiskMode, setVMUnkernelDataDiskSizeGiB, and resetVMUnkernelDataDisk persist and notify worker", async () => {
+    const state = makeState();
+    const mockSetConfig = jest.fn().mockResolvedValue(undefined as never);
+
+    await setVMUnkernelMemoryMiB(
+      state,
+      {} as any,
+      "1024",
+      mockSetConfig as any,
+    );
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      {},
+      "vm_unkernel_memory_mib",
+      "1024",
+    );
+    expect(state.agentWorker?.postMessage).toHaveBeenCalledWith({
+      payload: { unkernelMemoryMiB: 1024 },
+      type: "set-vm-mode",
+    });
+
+    await setVMUnkernelDataDiskMode(
+      state,
+      {} as any,
+      "ephemeral",
+      mockSetConfig as any,
+    );
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      {},
+      "vm_unkernel_data_disk_mode",
+      "ephemeral",
+    );
+    expect(state.agentWorker?.postMessage).toHaveBeenCalledWith({
+      payload: { unkernelDataDiskMode: "ephemeral" },
+      type: "set-vm-mode",
+    });
+
+    await setVMUnkernelDataDiskSizeGiB(
+      state,
+      {} as any,
+      16,
+      mockSetConfig as any,
+    );
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      {},
+      "vm_unkernel_data_disk_size_gib",
+      "16",
+    );
+    expect(state.agentWorker?.postMessage).toHaveBeenCalledWith({
+      payload: { unkernelDataDiskSizeGiB: 16 },
+      type: "set-vm-mode",
+    });
+
+    await resetVMUnkernelDataDisk(state);
+    expect(state.agentWorker?.postMessage).toHaveBeenCalledWith({
+      type: "vm-unkernel-reset-data-disk",
+    });
+
+    await setVMX11Enabled(state, {} as any, false, mockSetConfig as any);
+    expect(mockSetConfig).toHaveBeenCalledWith({}, "vm_x11_enabled", "false");
+    expect(state.agentWorker?.postMessage).toHaveBeenCalledWith({
+      payload: { x11Enabled: false },
+      type: "set-vm-mode",
+    });
+
+    await setVMX11Transport(state, {} as any, "unix", mockSetConfig as any);
+    expect(mockSetConfig).toHaveBeenCalledWith({}, "vm_x11_transport", "unix");
+    expect(state.agentWorker?.postMessage).toHaveBeenCalledWith({
+      payload: { x11Transport: "unix" },
+      type: "set-vm-mode",
+    });
+
+    await setVMX11Transport(state, {} as any, "invalid", mockSetConfig as any);
+    expect(mockSetConfig).toHaveBeenCalledWith({}, "vm_x11_transport", "tcp");
+    expect(state.agentWorker?.postMessage).toHaveBeenCalledWith({
+      payload: { x11Transport: "tcp" },
+      type: "set-vm-mode",
+    });
+  });
+
   it("resizeTerminalSession sends resize message", () => {
     const state = makeState();
     resizeTerminalSession(state, 120, 40);
@@ -302,6 +439,28 @@ describe("vm operations", () => {
     expect(worker.postMessage).toHaveBeenCalledWith({
       payload: { mode: "auto" },
       type: "set-vm-mode",
+    });
+  });
+
+  it("setVMX11Backdrop persists boolean without rebooting and emits vm-x11-backdrop-change", async () => {
+    const mockSetConfig = jest.fn(async () => {});
+    const emit = jest.fn();
+    const state = {
+      agentWorker: { postMessage: jest.fn() },
+      events: { emit },
+    } as any;
+
+    await setVMX11Backdrop(state, {} as any, true, mockSetConfig as any);
+    expect(mockSetConfig).toHaveBeenCalledWith({}, "vm_x11_backdrop", "true");
+    expect(emit).toHaveBeenCalledWith("vm-x11-backdrop-change", {
+      enabled: true,
+    });
+    expect(state.agentWorker.postMessage).not.toHaveBeenCalled();
+
+    await setVMX11Backdrop(state, {} as any, false, mockSetConfig as any);
+    expect(mockSetConfig).toHaveBeenCalledWith({}, "vm_x11_backdrop", "false");
+    expect(emit).toHaveBeenCalledWith("vm-x11-backdrop-change", {
+      enabled: false,
     });
   });
 });

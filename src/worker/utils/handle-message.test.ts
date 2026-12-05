@@ -20,6 +20,16 @@ describe("handleMessage.js", () => {
   let mockSetVMEnginePreference;
   let mockSetVMNetworkRelayURLPreference;
   let mockSetVMUnkernelAssetBaseUrlPreference;
+  let mockSetVMAllowFullInternetAccessPreference;
+  let mockSetVMUnkernelNetModePreference;
+  let mockSetVMUnkernelWispUrlPreference;
+  let mockSetVMUnkernelGatewayUrlPreference;
+  let mockSetVMUnkernelMemoryMiBPreference;
+  let mockSetVMUnkernelDataDiskModePreference;
+  let mockSetVMUnkernelDataDiskSizeGiBPreference;
+  let mockSetVMX11EnabledPreference;
+  let mockSetVMX11TransportPreference;
+  let mockResetUnkernelVMDataDisk;
   let mockShutdownVM;
   let mockSubscribeVMBootOutput;
   let mockSyncVMWorkspaceFromHost;
@@ -48,6 +58,18 @@ describe("handleMessage.js", () => {
     mockSetVMEnginePreference = jest.fn();
     mockSetVMNetworkRelayURLPreference = jest.fn();
     mockSetVMUnkernelAssetBaseUrlPreference = jest.fn();
+    mockSetVMAllowFullInternetAccessPreference = jest.fn();
+    mockSetVMUnkernelNetModePreference = jest.fn();
+    mockSetVMUnkernelWispUrlPreference = jest.fn();
+    mockSetVMUnkernelGatewayUrlPreference = jest.fn();
+    mockSetVMUnkernelMemoryMiBPreference = jest.fn();
+    mockSetVMUnkernelDataDiskModePreference = jest.fn();
+    mockSetVMUnkernelDataDiskSizeGiBPreference = jest.fn();
+    mockSetVMX11EnabledPreference = jest.fn();
+    mockSetVMX11TransportPreference = jest.fn();
+    mockResetUnkernelVMDataDisk = (jest.fn() as any).mockResolvedValue(
+      undefined,
+    );
     mockShutdownVM = jest.fn();
     mockSubscribeVMBootOutput = jest.fn(() => jest.fn());
     mockSyncVMWorkspaceFromHost = (jest.fn() as any).mockResolvedValue(
@@ -90,6 +112,19 @@ describe("handleMessage.js", () => {
       setVMNetworkRelayURLPreference: mockSetVMNetworkRelayURLPreference,
       setVMUnkernelAssetBaseUrlPreference:
         mockSetVMUnkernelAssetBaseUrlPreference,
+      setVMAllowFullInternetAccessPreference:
+        mockSetVMAllowFullInternetAccessPreference,
+      setVMUnkernelNetModePreference: mockSetVMUnkernelNetModePreference,
+      setVMUnkernelWispUrlPreference: mockSetVMUnkernelWispUrlPreference,
+      setVMUnkernelGatewayUrlPreference: mockSetVMUnkernelGatewayUrlPreference,
+      setVMUnkernelMemoryMiBPreference: mockSetVMUnkernelMemoryMiBPreference,
+      setVMUnkernelDataDiskModePreference:
+        mockSetVMUnkernelDataDiskModePreference,
+      setVMUnkernelDataDiskSizeGiBPreference:
+        mockSetVMUnkernelDataDiskSizeGiBPreference,
+      setVMX11EnabledPreference: mockSetVMX11EnabledPreference,
+      setVMX11TransportPreference: mockSetVMX11TransportPreference,
+      resetUnkernelVMDataDisk: mockResetUnkernelVMDataDisk,
       subscribeVMBootOutput: mockSubscribeVMBootOutput,
       syncVMWorkspaceFromHost: mockSyncVMWorkspaceFromHost,
       shutdownVM: mockShutdownVM,
@@ -724,6 +759,71 @@ describe("handleMessage.js", () => {
       );
       expect(mockShutdownVM).toHaveBeenCalledTimes(1);
       expect(mockBootVM).toHaveBeenCalledTimes(1);
+
+      await handleMessage({
+        data: {
+          type: "set-vm-mode",
+          payload: {
+            allowFullInternetAccess: true,
+            unkernelNetMode: "wisp",
+            unkernelWispUrl: "wss://wisp.example/",
+            unkernelGatewayUrl: "ws://localhost:8888/ws/gateway",
+            unkernelMemoryMiB: 1024,
+            unkernelDataDiskMode: "ephemeral",
+            unkernelDataDiskSizeGiB: 16,
+          },
+        },
+      });
+      expect(mockSetVMAllowFullInternetAccessPreference).toHaveBeenCalledWith(
+        true,
+      );
+      expect(mockSetVMUnkernelNetModePreference).toHaveBeenCalledWith("wisp");
+      expect(mockSetVMUnkernelWispUrlPreference).toHaveBeenCalledWith(
+        "wss://wisp.example/",
+      );
+      expect(mockSetVMUnkernelGatewayUrlPreference).toHaveBeenCalledWith(
+        "ws://localhost:8888/ws/gateway",
+      );
+      expect(mockSetVMUnkernelMemoryMiBPreference).toHaveBeenCalledWith(1024);
+      expect(mockSetVMUnkernelDataDiskModePreference).toHaveBeenCalledWith(
+        "ephemeral",
+      );
+      expect(mockSetVMUnkernelDataDiskSizeGiBPreference).toHaveBeenCalledWith(
+        16,
+      );
+
+      (mockBootVM as any).mockClear();
+      (mockPost as any).mockClear();
+      mockGetVMBootModePreference.mockReturnValue("auto");
+      await handleMessage({
+        data: { type: "vm-unkernel-reset-data-disk" },
+      });
+      expect(mockResetUnkernelVMDataDisk).toHaveBeenCalledTimes(1);
+      expect(mockPost).toHaveBeenCalledWith({
+        type: "vm-unkernel-data-disk-reset",
+        payload: { ok: true },
+      });
+      expect(mockBootVM).toHaveBeenCalledTimes(1);
+    });
+
+    it("applies setVMBootModePreference before setVMEnginePreference when set-vm-mode includes both", async () => {
+      (mockOpenDatabase as any).mockResolvedValue({} as any);
+      mockIsVMBusy.mockReturnValue(false);
+      mockSetVMBootModePreference.mockClear();
+      mockSetVMEnginePreference.mockClear();
+
+      await handleMessage({
+        data: {
+          type: "set-vm-mode",
+          payload: { mode: "auto", engine: "unkernel" },
+        },
+      });
+
+      expect(mockSetVMBootModePreference).toHaveBeenCalledWith("auto");
+      expect(mockSetVMEnginePreference).toHaveBeenCalledWith("unkernel");
+      expect(
+        mockSetVMBootModePreference.mock.invocationCallOrder[0],
+      ).toBeLessThan(mockSetVMEnginePreference.mock.invocationCallOrder[0]);
     });
 
     it("forwards vm-terminal-resize to active session", async () => {
@@ -903,6 +1003,153 @@ describe("handleMessage.js", () => {
 
       resolveBoot();
       await pendingOpen;
+    });
+
+    it("handles x11Enabled in set-vm-mode", async () => {
+      await handleMessage({
+        data: { type: "set-vm-mode", payload: { x11Enabled: false } },
+      });
+      expect(mockSetVMX11EnabledPreference).toHaveBeenCalledWith(false);
+    });
+
+    it("handles x11Transport in set-vm-mode", async () => {
+      await handleMessage({
+        data: { type: "set-vm-mode", payload: { x11Transport: "unix" } },
+      });
+      expect(mockSetVMX11TransportPreference).toHaveBeenCalledWith("unix");
+    });
+
+    it("does not send a newline nudge on vm-terminal-open when engine is unkernel", async () => {
+      const send = jest.fn();
+      const close = jest.fn();
+      (mockOpenDatabase as any).mockResolvedValue({} as any);
+      (mockGetVMStatus as any).mockReturnValue({
+        ready: true,
+        booting: false,
+        bootAttempted: true,
+        engine: "unkernel",
+        error: null,
+      });
+      (mockCreateTerminalSession as any).mockReturnValue({ close, send });
+
+      await handleMessage({
+        data: { type: "vm-terminal-open" },
+      });
+
+      expect(send).not.toHaveBeenCalled();
+
+      await handleMessage({
+        data: { type: "vm-terminal-close" },
+      });
+    });
+
+    it("sends a newline nudge on vm-terminal-open when engine is v86", async () => {
+      const send = jest.fn();
+      const close = jest.fn();
+      (mockOpenDatabase as any).mockResolvedValue({} as any);
+      (mockGetVMStatus as any).mockReturnValue({
+        ready: true,
+        booting: false,
+        bootAttempted: true,
+        engine: "v86",
+        error: null,
+      });
+      (mockCreateTerminalSession as any).mockReturnValue({ close, send });
+
+      await handleMessage({
+        data: { type: "vm-terminal-open" },
+      });
+
+      expect(send).toHaveBeenCalledWith("\n");
+
+      await handleMessage({
+        data: { type: "vm-terminal-close" },
+      });
+    });
+
+    it("reboots immediately when set-vm-mode updates networking while interactive terminal is open", async () => {
+      const close = jest.fn();
+      (mockOpenDatabase as any).mockResolvedValue({} as any);
+      (mockGetVMStatus as any).mockReturnValue({
+        ready: true,
+        booting: false,
+        bootAttempted: true,
+        engine: "unkernel",
+        error: null,
+      });
+      (mockCreateTerminalSession as any).mockReturnValue({
+        close,
+        send: jest.fn(),
+        resize: jest.fn(),
+      });
+      mockGetVMBootModePreference.mockReturnValue("auto");
+
+      await handleMessage({
+        data: { type: "vm-terminal-open", payload: { groupId: "g1" } },
+      });
+
+      mockPost.mockClear();
+      mockShutdownVM.mockClear();
+      mockBootVM.mockClear();
+      mockIsVMBusy.mockReturnValue(true);
+
+      await handleMessage({
+        data: {
+          type: "set-vm-mode",
+          payload: { allowFullInternetAccess: true },
+        },
+      });
+
+      expect(mockSetVMAllowFullInternetAccessPreference).toHaveBeenCalledWith(
+        true,
+      );
+      expect(close).toHaveBeenCalled();
+      expect(mockPost).toHaveBeenCalledWith({
+        type: "vm-terminal-closed",
+        payload: { ok: true },
+      });
+      expect(mockShutdownVM).toHaveBeenCalledTimes(1);
+      expect(mockBootVM).toHaveBeenCalledTimes(1);
+      mockIsVMBusy.mockReturnValue(false);
+    });
+
+    it("applies deferred reboot on next vm-terminal-open when a non-terminal command was busy during set-vm-mode", async () => {
+      (mockOpenDatabase as any).mockResolvedValue({} as any);
+      (mockGetVMStatus as any).mockReturnValue({
+        ready: true,
+        booting: false,
+        bootAttempted: true,
+        engine: "unkernel",
+        error: null,
+      });
+      (mockCreateTerminalSession as any).mockReturnValue({
+        close: jest.fn(),
+        send: jest.fn(),
+        resize: jest.fn(),
+      });
+      mockShutdownVM.mockClear();
+      mockBootVM.mockClear();
+
+      // Simulate active bash command (no interactive terminal open)
+      mockIsVMBusy.mockReturnValue(true);
+      await handleMessage({
+        data: {
+          type: "set-vm-mode",
+          payload: { unkernelNetMode: "packages" },
+        },
+      });
+      expect(mockShutdownVM).not.toHaveBeenCalled();
+
+      // Command finishes; next terminal open must shut down the stale VM first
+      mockIsVMBusy.mockReturnValue(false);
+      await handleMessage({
+        data: { type: "vm-terminal-open", payload: { groupId: "g1" } },
+      });
+
+      expect(mockShutdownVM).toHaveBeenCalledTimes(1);
+      await handleMessage({
+        data: { type: "vm-terminal-close", payload: { groupId: "g1" } },
+      });
     });
   });
 });

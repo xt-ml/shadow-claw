@@ -103,14 +103,29 @@ jest.unstable_mockModule("../storage/get-group-dir.js", () => ({
 }));
 
 const {
+  ALPINE_PACKAGES_HTTP_REWRITE_CMD,
+  DEFAULT_UNKERNEL_DATA_DISK_MODE,
+  DEFAULT_UNKERNEL_DATA_DISK_SIZE_GIB,
+  DEFAULT_UNKERNEL_MEMORY_MIB,
   UnkernelWorkspaceBridge,
   checkUnkernelRuntimeSupport,
+  collectNetBridgeProbeOrigins,
+  createAlpinePackagesBackend,
   createMemoryBlockDevice,
   createUnkernelVM,
   fetchDistroBlockDevice,
   isPrivateOrLoopbackHost,
+  normalizeUnkernelDataDiskMode,
+  normalizeUnkernelDataDiskSizeGiB,
+  normalizeUnkernelMemoryMiB,
+  normalizeUnkernelNetMode,
   normalizeWorkspaceRelPath,
+  probeLocalWispBridgeUrl,
+  resetUnkernelDataDisk,
+  resolveUnkernelDataDiskSpec,
+  resolveUnkernelMemoryMiB,
   resolveUnkernelNetOption,
+  resolveUnkernelNetwork,
 } = await import("./unkernel-vm.js");
 
 class FakeMemoryFs {
@@ -297,6 +312,544 @@ describe("unkernel-vm", () => {
         }),
       ).toEqual({ kind: "wisp" });
     });
+
+    it("permits loopback Wisp URLs only when allowLoopbackProxy is true", () => {
+      const wispBackend = jest.fn((url: string) => ({ kind: "wisp", url }));
+      expect(
+        resolveUnkernelNetOption({
+          allowFullInternetAccess: true,
+          wispUrl: "ws://127.0.0.1:8888/ws/wisp",
+          allowLoopbackProxy: true,
+          sdk: { wispBackend },
+        }),
+      ).toEqual({ kind: "wisp", url: "ws://127.0.0.1:8888/ws/wisp" });
+
+      expect(() =>
+        resolveUnkernelNetOption({
+          allowFullInternetAccess: true,
+          wispUrl: "ws://10.0.0.5:8888/ws/wisp",
+          allowLoopbackProxy: true,
+          sdk: { wispBackend },
+        }),
+      ).toThrow(/private\/loopback/);
+    });
+
+    it("resolves auto, wisp, gateway, packages, and off modes cleanly", async () => {
+      expect(normalizeUnkernelNetMode("gateway")).toBe("gateway");
+      expect(normalizeUnkernelNetMode("unknown")).toBe("auto");
+
+      const wispBackend = jest.fn((url: string) => ({ kind: "wisp", url }));
+      const fetchRoutes = jest.fn(
+        (inner: unknown, routes: Record<string, unknown>) => ({
+          kind: "fetchRoutes",
+          inner,
+          routes,
+        }),
+      );
+      const sdk = { wispBackend, fetchRoutes };
+
+      // off -> offline even when allowFullInternetAccess is true
+      await expect(
+        resolveUnkernelNetwork({
+          allowFullInternetAccess: true,
+          netMode: "off",
+          wispUrl: "wss://wisp.example/",
+          sdk,
+        }),
+      ).resolves.toEqual({
+        net: undefined,
+        mode: "offline",
+        needsAlpineHttpRepos: false,
+      });
+
+      // auto prefers explicit wispUrl, then explicit gatewayUrl
+      await expect(
+        resolveUnkernelNetwork({
+          allowFullInternetAccess: true,
+          netMode: "auto",
+          wispUrl: "wss://wisp.example/",
+          gatewayUrl: "wss://gw.example/",
+          sdk,
+        }),
+      ).resolves.toMatchObject({
+        mode: "wisp",
+        needsAlpineHttpRepos: false,
+        net: { kind: "wisp", url: "wss://wisp.example/" },
+      });
+
+      await expect(
+        resolveUnkernelNetwork({
+          allowFullInternetAccess: true,
+          netMode: "auto",
+          gatewayUrl: "ws://127.0.0.1:8888/ws/gateway",
+          allowLoopbackProxy: true,
+          sdk,
+        }),
+      ).resolves.toMatchObject({
+        mode: "gateway",
+        needsAlpineHttpRepos: false,
+      });
+
+      // auto probes local server: gateway preferred over wisp
+      const probedGateway = await resolveUnkernelNetwork({
+        allowFullInternetAccess: true,
+        netMode: "auto",
+        assetBaseUrl: "http://localhost:8888",
+        allowLoopbackProxy: true,
+        probeNetCapabilities: async () => ({
+          gateway: true,
+          wisp: true,
+          gatewayPath: "/ws/gateway",
+          wispPath: "/ws/wisp",
+        }),
+        sdk,
+      });
+      expect(probedGateway.mode).toBe("gateway");
+
+      // auto falls back to wisp when only wisp capability exists
+      const probedWisp = await resolveUnkernelNetwork({
+        allowFullInternetAccess: true,
+        netMode: "auto",
+        assetBaseUrl: "https://host.example",
+        probeNetCapabilities: async () => ({
+          gateway: false,
+          wisp: true,
+          wispPath: "/ws/wisp",
+        }),
+        sdk,
+      });
+      expect(probedWisp).toMatchObject({
+        mode: "wisp",
+        net: { kind: "wisp", url: "wss://host.example/ws/wisp" },
+      });
+
+      // auto falls back to zero-server Alpine packages when no server capabilities exist
+      const pkgFallback = await resolveUnkernelNetwork({
+        allowFullInternetAccess: true,
+        netMode: "auto",
+        assetBaseUrl: "https://static.example",
+        probeNetCapabilities: async () => null,
+        sdk,
+      });
+      expect(pkgFallback.mode).toBe("packages");
+      expect(pkgFallback.needsAlpineHttpRepos).toBe(true);
+      expect(fetchRoutes).toHaveBeenCalled();
+
+      // explicit wisp / gateway modes respect probed endpoints or stay offline
+      await expect(
+        resolveUnkernelNetwork({
+          allowFullInternetAccess: true,
+          netMode: "wisp",
+          assetBaseUrl: "http://localhost:8888",
+          probeNetCapabilities: async () => null,
+          sdk,
+        }),
+      ).resolves.toEqual({
+        net: undefined,
+        mode: "offline",
+        needsAlpineHttpRepos: false,
+      });
+
+      await expect(
+        resolveUnkernelNetwork({
+          allowFullInternetAccess: true,
+          netMode: "gateway",
+          assetBaseUrl: "http://localhost:8888",
+          probeNetCapabilities: async () => ({ gateway: true }),
+          sdk,
+        }),
+      ).resolves.toMatchObject({
+        mode: "gateway",
+        needsAlpineHttpRepos: false,
+      });
+    });
+
+    it("probes serverBaseUrl and localhost fallback even when assetBaseUrl is a static GitHub Pages host", async () => {
+      const wispBackend = jest.fn((url: string) => ({ kind: "wisp", url }));
+      const sdk = { wispBackend };
+
+      expect(
+        collectNetBridgeProbeOrigins({
+          serverBaseUrl: "http://localhost:8888/files",
+          assetBaseUrl: "https://xt-ml.github.io/unkernel/",
+        }),
+      ).toEqual(["http://localhost:8888", "https://xt-ml.github.io"]);
+
+      expect(
+        collectNetBridgeProbeOrigins({
+          serverBaseUrl: "https://xt-ml.github.io/shadow-claw/",
+          assetBaseUrl: "https://xt-ml.github.io/unkernel/",
+        }),
+      ).toEqual(["https://xt-ml.github.io", "http://localhost:8888"]);
+
+      // 1. serverBaseUrl answers gateway/wisp while assetBaseUrl is static
+      const probedOrder: string[] = [];
+      const gwFromServer = await resolveUnkernelNetwork({
+        allowFullInternetAccess: true,
+        netMode: "gateway",
+        serverBaseUrl: "http://localhost:8888",
+        assetBaseUrl: "https://xt-ml.github.io/unkernel/",
+        probeNetCapabilities: async (origin) => {
+          probedOrder.push(origin);
+          if (origin === "http://localhost:8888") {
+            return {
+              gateway: true,
+              wisp: true,
+              gatewayPath: "/ws/gateway",
+              wispPath: "/ws/wisp",
+            };
+          }
+          return null;
+        },
+        sdk,
+      });
+      expect(probedOrder).toEqual(["http://localhost:8888"]);
+      expect(gwFromServer.mode).toBe("gateway");
+
+      const wispOrder: string[] = [];
+      const wispFromServer = await resolveUnkernelNetwork({
+        allowFullInternetAccess: true,
+        netMode: "wisp",
+        serverBaseUrl: "http://localhost:8888",
+        assetBaseUrl: "https://xt-ml.github.io/unkernel/",
+        probeNetCapabilities: async (origin) => {
+          wispOrder.push(origin);
+          if (origin === "http://localhost:8888") {
+            return { gateway: true, wisp: true, wispPath: "/ws/wisp" };
+          }
+          return null;
+        },
+        sdk,
+      });
+      expect(wispOrder).toEqual(["http://localhost:8888"]);
+      expect(wispFromServer).toMatchObject({
+        mode: "wisp",
+        net: { kind: "wisp", url: "ws://localhost:8888/ws/wisp" },
+      });
+
+      // 2. Static serverBaseUrl returns null -> falls back to http://localhost:8888
+      const fallbackOrder: string[] = [];
+      const gwFromLocalFallback = await resolveUnkernelNetwork({
+        allowFullInternetAccess: true,
+        netMode: "gateway",
+        serverBaseUrl: "https://xt-ml.github.io",
+        assetBaseUrl: "https://xt-ml.github.io/unkernel/",
+        probeNetCapabilities: async (origin) => {
+          fallbackOrder.push(origin);
+          if (origin === "http://localhost:8888") {
+            return { gateway: true, gatewayPath: "/ws/gateway" };
+          }
+          return null;
+        },
+        sdk,
+      });
+      expect(fallbackOrder).toEqual([
+        "https://xt-ml.github.io",
+        "http://localhost:8888",
+      ]);
+      expect(gwFromLocalFallback.mode).toBe("gateway");
+    });
+
+    it("defaultProbeNetCapabilities sets targetAddressSpace loopback and ignores non-capability JSON", async () => {
+      const originalFetch = globalThis.fetch;
+      const calls: Array<{ url: string; init: any }> = [];
+
+      try {
+        globalThis.fetch = jest.fn<any>(async (url: string, init: any) => {
+          calls.push({ url, init });
+          if (url === "https://static.example/api/vm/net-capabilities") {
+            // Simulate SPA/mock returning empty JSON without wisp/gateway booleans
+            return { ok: true, status: 200, json: async () => ({}) };
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              wisp: true,
+              gateway: false,
+              wispPath: "/ws/wisp",
+            }),
+          };
+        }) as any;
+
+        const wispBackend = jest.fn((url: string) => ({ kind: "wisp", url }));
+        const resolved = await resolveUnkernelNetwork({
+          allowFullInternetAccess: true,
+          netMode: "wisp",
+          serverBaseUrl: "https://static.example",
+          assetBaseUrl: "https://static.example/unkernel/",
+          sdk: { wispBackend },
+        });
+
+        expect(calls).toHaveLength(2);
+        expect(calls[0]!.url).toBe(
+          "https://static.example/api/vm/net-capabilities",
+        );
+        expect(calls[1]!.url).toBe(
+          "http://localhost:8888/api/vm/net-capabilities",
+        );
+        expect(calls[1]!.init.targetAddressSpace).toBe("loopback");
+        expect(resolved).toMatchObject({
+          mode: "wisp",
+          net: { kind: "wisp", url: "ws://localhost:8888/ws/wisp" },
+        });
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    });
+
+    it("probeLocalWispBridgeUrl returns wisp:// or wisps:// when available and null otherwise", async () => {
+      expect(
+        await probeLocalWispBridgeUrl({
+          serverBaseUrl: "http://localhost:8888",
+          probeNetCapabilities: async () => ({
+            wisp: true,
+            wispPath: "/ws/wisp",
+          }),
+        }),
+      ).toBe("wisp://localhost:8888/ws/wisp");
+
+      expect(
+        await probeLocalWispBridgeUrl({
+          serverBaseUrl: "https://hub.example",
+          probeNetCapabilities: async (origin) =>
+            origin === "https://hub.example"
+              ? { wisp: true, wispPath: "/ws/wisp" }
+              : null,
+        }),
+      ).toBe("wisps://hub.example/ws/wisp");
+
+      expect(
+        await probeLocalWispBridgeUrl({
+          serverBaseUrl: "https://static.example",
+          probeNetCapabilities: async () => ({ wisp: false, gateway: true }),
+        }),
+      ).toBeNull();
+    });
+
+    it("createAlpinePackagesBackend validates /alpine/ paths and rewrites Alpine repos on boot", async () => {
+      const fetchMock = jest.fn<any>(async (url: string) => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        url,
+      }));
+      let capturedHandler: ((req: Request) => Promise<Response>) | undefined;
+      const sdk = {
+        MemoryFs: FakeMemoryFs as any,
+        fetchRoutes: jest.fn((_inner: unknown, routes: Record<string, any>) => {
+          capturedHandler = routes["dl-cdn.alpinelinux.org"];
+          return { kind: "fetchRoutes" };
+        }),
+        createKernel: jest.fn(async () => ({
+          exited: new Promise(() => {}),
+          exec: execMock,
+          spawn: jest.fn(),
+          stop: jest.fn(),
+        })),
+      };
+      const execMock = jest.fn<any>(async () => ({
+        stdout: "",
+        stderr: "",
+        exitCode: 0,
+        signal: null,
+      }));
+
+      createAlpinePackagesBackend(sdk, fetchMock);
+      expect(capturedHandler).toBeDefined();
+
+      const badRes = await capturedHandler!(
+        new Request("http://dl-cdn.alpinelinux.org/etc/passwd"),
+      );
+      expect(badRes.status).toBe(404);
+
+      const encodedRes = await capturedHandler!(
+        new Request("http://dl-cdn.alpinelinux.org/alpine/%2fetc/passwd"),
+      );
+      expect(encodedRes.status).toBe(404);
+
+      await capturedHandler!(
+        new Request(
+          "http://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/APKINDEX.tar.gz",
+        ),
+      );
+      expect(fetchMock).toHaveBeenCalledWith(
+        "https://repo.c48.uk/alpine/v3.24/main/aarch64/APKINDEX.tar.gz",
+        expect.objectContaining({
+          method: "GET",
+          credentials: "omit",
+          redirect: "error",
+        }),
+      );
+
+      const vm = await createUnkernelVM({
+        allowFullInternetAccess: true,
+        netMode: "packages",
+        loadDistro: async () => new Uint8Array(64),
+        loadSdk: async () => sdk as any,
+      });
+
+      expect(vm.getNetworkMode?.()).toBe("packages");
+      expect(execMock).toHaveBeenCalledWith(
+        "/bin/sh",
+        ["-c", ALPINE_PACKAGES_HTTP_REWRITE_CMD],
+        expect.objectContaining({ cwd: "/home/user" }),
+      );
+    });
+
+    it("rewrites /etc/apk/repositories and /etc/kw-apk-lazy to http:// via sudo -n when non-root and enables community idempotently", async () => {
+      expect(ALPINE_PACKAGES_HTTP_REWRITE_CMD).toContain("sudo -n");
+      expect(ALPINE_PACKAGES_HTTP_REWRITE_CMD).toContain(
+        "/etc/apk/repositories",
+      );
+      expect(ALPINE_PACKAGES_HTTP_REWRITE_CMD).toContain("/etc/kw-apk-lazy");
+
+      const { execFileSync } = await import("node:child_process");
+      const fs = await import("node:fs");
+      const os = await import("node:os");
+      const path = await import("node:path");
+
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sc-apk-rewrite-"));
+      try {
+        const binDir = path.join(tmpDir, "bin");
+        fs.mkdirSync(binDir);
+        const sudoLog = path.join(tmpDir, "sudo.log");
+        const fakeSudo = path.join(binDir, "sudo");
+        fs.writeFileSync(
+          fakeSudo,
+          `#!/bin/sh\nprintf '%s\\n' "$*" >> "${sudoLog}"\n[ "$1" = "-n" ] && shift\nexec "$@"\n`,
+          { mode: 0o755 },
+        );
+
+        const reposFile = path.join(tmpDir, "repositories");
+        const lazyFile = path.join(tmpDir, "kw-apk-lazy");
+        fs.writeFileSync(
+          reposFile,
+          "https://dl-cdn.alpinelinux.org/alpine/v3.24/main\n",
+        );
+        fs.writeFileSync(
+          lazyFile,
+          "https://dl-cdn.alpinelinux.org/alpine/v3.24/community\n",
+        );
+
+        const runScript = () =>
+          execFileSync("/bin/sh", ["-c", ALPINE_PACKAGES_HTTP_REWRITE_CMD], {
+            env: {
+              ...process.env,
+              PATH: `${binDir}:${process.env.PATH || "/usr/bin:/bin"}`,
+              ALPINE_REPOS_FILE: reposFile,
+              ALPINE_LAZY_REPOS_FILE: lazyFile,
+            },
+          });
+
+        // First run rewrites https -> http in both files and appends community once
+        runScript();
+        const expectedRepos = [
+          "http://dl-cdn.alpinelinux.org/alpine/v3.24/main",
+          "http://dl-cdn.alpinelinux.org/alpine/v3.24/community",
+          "",
+        ].join("\n");
+        expect(fs.readFileSync(reposFile, "utf8")).toBe(expectedRepos);
+        expect(fs.readFileSync(lazyFile, "utf8")).toBe(
+          "http://dl-cdn.alpinelinux.org/alpine/v3.24/community\n",
+        );
+        if (typeof process.getuid === "function" && process.getuid() !== 0) {
+          expect(fs.readFileSync(sudoLog, "utf8")).toContain("-n ");
+        }
+
+        // Second run is idempotent (no duplicate community lines, no changed output)
+        const secondOut = runScript().toString("utf8");
+        expect(fs.readFileSync(reposFile, "utf8")).toBe(expectedRepos);
+        expect(secondOut).toBe("");
+
+        // Self-heals 0-byte (empty) repositories & kw-apk-lazy using ALPINE_RELEASE_FILE
+        const releaseFile = path.join(tmpDir, "alpine-release");
+        fs.writeFileSync(releaseFile, "3.24.4\n");
+        fs.writeFileSync(reposFile, "");
+        fs.writeFileSync(lazyFile, "");
+
+        const runWithRelease = () =>
+          execFileSync("/bin/sh", ["-c", ALPINE_PACKAGES_HTTP_REWRITE_CMD], {
+            env: {
+              ...process.env,
+              PATH: `${binDir}:${process.env.PATH || "/usr/bin:/bin"}`,
+              ALPINE_REPOS_FILE: reposFile,
+              ALPINE_LAZY_REPOS_FILE: lazyFile,
+              ALPINE_RELEASE_FILE: releaseFile,
+            },
+            encoding: "utf8",
+          });
+
+        const healedEmptyOut = runWithRelease();
+        expect(healedEmptyOut).toContain("changed");
+        expect(fs.readFileSync(reposFile, "utf8")).toBe(expectedRepos);
+        expect(fs.readFileSync(lazyFile, "utf8")).toBe(
+          "http://dl-cdn.alpinelinux.org/alpine/v3.24/community\n",
+        );
+
+        // Idempotent after healing
+        expect(runWithRelease()).toBe("");
+
+        // Self-heals comment/whitespace-only repositories
+        fs.writeFileSync(reposFile, "# disabled\n\n");
+        const healedCommentOut = runWithRelease();
+        expect(healedCommentOut).toContain("changed");
+        expect(fs.readFileSync(reposFile, "utf8")).toBe(expectedRepos);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it("syncs persistent data disk during boot only when repo rewrite reports changed", async () => {
+      let rewriteStdout = "changed\n";
+      const syncMock = jest.fn(async () => true);
+      const execMock = jest.fn<any>(async (_f: string, args: string[]) => {
+        if (args[1] === ALPINE_PACKAGES_HTTP_REWRITE_CMD) {
+          return {
+            stdout: rewriteStdout,
+            stderr: "",
+            exitCode: 0,
+            signal: null,
+          };
+        }
+        return { stdout: "", stderr: "", exitCode: 0, signal: null };
+      });
+      const sdk = {
+        MemoryFs: FakeMemoryFs as any,
+        fetchRoutes: jest.fn(() => ({ kind: "fetchRoutes" })),
+        createKernel: jest.fn(async () => ({
+          exited: new Promise(() => {}),
+          exec: execMock,
+          sync: syncMock,
+          spawn: jest.fn(),
+          stop: jest.fn(),
+        })),
+      };
+
+      const vmChanged = await createUnkernelVM({
+        allowFullInternetAccess: true,
+        netMode: "packages",
+        dataDiskMode: "persistent",
+        acquireDiskLock: async () => ({ held: true, release: jest.fn() }),
+        loadDistro: async () => new Uint8Array(64),
+        loadSdk: async () => sdk as any,
+      });
+      expect(syncMock).toHaveBeenCalledTimes(1);
+      await vmChanged.destroy();
+
+      syncMock.mockClear();
+      rewriteStdout = "";
+      const vmUnchanged = await createUnkernelVM({
+        allowFullInternetAccess: true,
+        netMode: "packages",
+        dataDiskMode: "persistent",
+        acquireDiskLock: async () => ({ held: true, release: jest.fn() }),
+        loadDistro: async () => new Uint8Array(64),
+        loadSdk: async () => sdk as any,
+      });
+      expect(syncMock).not.toHaveBeenCalled();
+      await vmUnchanged.destroy();
+    });
   });
 
   describe("boot, execution, and teardown", () => {
@@ -353,12 +906,12 @@ describe("unkernel-vm", () => {
       });
 
       expect(loadDistro).toHaveBeenCalledWith(
-        "http://localhost:8888/assets/v0.3.0-261130-3ef745b/alpine.erofs",
+        "https://xt-ml.github.io/unkernel/assets/v0.3.0-261130-3ef745b/alpine.erofs",
       );
       expect(createKernel).toHaveBeenCalledWith(
         expect.objectContaining({
           kernel:
-            "http://localhost:8888/assets/v0.3.0-261130-3ef745b/unkernel.wasm",
+            "https://xt-ml.github.io/unkernel/assets/v0.3.0-261130-3ef745b/unkernel.wasm",
           distro: expect.objectContaining({
             size: 64,
             readOnly: true,
@@ -399,6 +952,220 @@ describe("unkernel-vm", () => {
       await vm.destroy(); // idempotent
       expect(stop).toHaveBeenCalledTimes(1);
       expect(vm.isReady()).toBe(false);
+    });
+
+    it("normalizes data disk modes, disk sizes, and memory settings with autoMemoryMiB fallback", async () => {
+      expect(DEFAULT_UNKERNEL_DATA_DISK_MODE).toBe("persistent");
+      expect(DEFAULT_UNKERNEL_DATA_DISK_SIZE_GIB).toBe(4);
+      expect(DEFAULT_UNKERNEL_MEMORY_MIB).toBe(512);
+
+      expect(normalizeUnkernelDataDiskMode("persistent")).toBe("persistent");
+      expect(normalizeUnkernelDataDiskMode("ephemeral")).toBe("ephemeral");
+      expect(normalizeUnkernelDataDiskMode("off")).toBe("off");
+      expect(normalizeUnkernelDataDiskMode("invalid")).toBe("persistent");
+
+      expect(normalizeUnkernelDataDiskSizeGiB(4)).toBe(4);
+      expect(normalizeUnkernelDataDiskSizeGiB("16")).toBe(16);
+      expect(normalizeUnkernelDataDiskSizeGiB(32)).toBe(32);
+      expect(normalizeUnkernelDataDiskSizeGiB(999)).toBe(32);
+      expect(normalizeUnkernelDataDiskSizeGiB(1)).toBe(4);
+      expect(normalizeUnkernelDataDiskSizeGiB("bad")).toBe(4);
+
+      expect(normalizeUnkernelMemoryMiB("auto")).toBe("auto");
+      expect(normalizeUnkernelMemoryMiB(undefined)).toBe("auto");
+      expect(normalizeUnkernelMemoryMiB(1024)).toBe(1024);
+      expect(normalizeUnkernelMemoryMiB("2048")).toBe(2048);
+      expect(normalizeUnkernelMemoryMiB(64)).toBe(128);
+      expect(normalizeUnkernelMemoryMiB(9999)).toBe(2048);
+
+      expect(
+        resolveUnkernelMemoryMiB("auto", {
+          autoMemoryMiB: () => ({ mib: 2048, why: "auto" }),
+        }),
+      ).toBe(2048);
+      expect(resolveUnkernelMemoryMiB("auto", {})).toBe(512);
+      expect(
+        resolveUnkernelMemoryMiB(1024, {
+          autoMemoryMiB: () => ({ mib: 2048, why: "auto" }),
+        }),
+      ).toBe(1024);
+    });
+
+    it("resolves persistent, ephemeral fallback on busy lock, and tmpfs-off disk specs with quota clamping", async () => {
+      const gib = 1024 ** 3;
+
+      // 1. off -> tmpfs, no disk, no lock acquired
+      const acquireOff = jest.fn<any>();
+      await expect(
+        resolveUnkernelDataDiskSpec({
+          mode: "off",
+          sizeGiB: 8,
+          acquireDiskLock: acquireOff,
+        }),
+      ).resolves.toEqual({
+        disks: undefined,
+        activeMode: "tmpfs",
+        releaseLock: null,
+      });
+      expect(acquireOff).not.toHaveBeenCalled();
+
+      // 2. ephemeral -> snapshot disk, no lock acquired
+      const acquireEph = jest.fn<any>();
+      await expect(
+        resolveUnkernelDataDiskSpec({
+          mode: "ephemeral",
+          sizeGiB: 8,
+          acquireDiskLock: acquireEph,
+        }),
+      ).resolves.toEqual({
+        disks: [
+          {
+            kind: "data",
+            template: "bundled",
+            mode: "snapshot",
+            snapshotLimit: 0,
+            size: 8 * gib,
+          },
+        ],
+        activeMode: "ephemeral",
+        releaseLock: null,
+      });
+      expect(acquireEph).not.toHaveBeenCalled();
+
+      // 3. persistent with lock held and quota clamping (e.g. 6 GiB quota clamps 16 GiB down to 6 GiB, >= 4 GiB)
+      const release = jest.fn();
+      const persistent = await resolveUnkernelDataDiskSpec({
+        mode: "persistent",
+        sizeGiB: 16,
+        acquireDiskLock: async () => ({ held: true, release }),
+        estimateStorageQuota: async () => 6 * gib,
+      });
+      expect(persistent.activeMode).toBe("persistent");
+      expect(persistent.releaseLock).toBe(release);
+      expect(persistent.disks).toEqual([
+        {
+          kind: "data",
+          template: "bundled",
+          mode: "persistent",
+          size: 6 * gib,
+        },
+      ]);
+
+      // 4. persistent when another tab holds the lock -> falls back to ephemeral snapshot
+      const contended = await resolveUnkernelDataDiskSpec({
+        mode: "persistent",
+        sizeGiB: 4,
+        acquireDiskLock: async () => ({ held: false, release: jest.fn() }),
+      });
+      expect(contended).toEqual({
+        disks: [
+          {
+            kind: "data",
+            template: "bundled",
+            mode: "snapshot",
+            snapshotLimit: 0,
+            size: 4 * gib,
+          },
+        ],
+        activeMode: "ephemeral",
+        releaseLock: null,
+      });
+    });
+
+    it("attaches bundled kwdata disk, uses autoMemoryMiB, syncs before stop on destroy, and releases disk lock", async () => {
+      let lockHeld = false;
+      const acquireDiskLock = jest.fn(async () => {
+        if (lockHeld) {
+          return { held: false, release: () => {} };
+        }
+        lockHeld = true;
+        return {
+          held: true,
+          release: () => {
+            lockHeld = false;
+          },
+        };
+      });
+
+      const callOrder: string[] = [];
+      let exitResolve!: (v: unknown) => void;
+      const exited = new Promise((res) => {
+        exitResolve = res;
+      });
+      const sync = jest.fn(async () => {
+        callOrder.push("sync");
+        return true;
+      });
+      const stop = jest.fn(() => {
+        callOrder.push("stop");
+        exitResolve({ code: 0 });
+      });
+      const createKernel = jest.fn<any>(async () => ({
+        exited,
+        exec: jest.fn(async () => ({
+          stdout: "",
+          stderr: "",
+          exitCode: 0,
+          signal: null,
+        })),
+        spawn: jest.fn(),
+        sync,
+        stop,
+      }));
+      const resetDataDisk = jest.fn(async () => {});
+
+      const sdk = {
+        MemoryFs: FakeMemoryFs as any,
+        autoMemoryMiB: () => ({ mib: 1024, why: "auto" }),
+        resetDataDisk,
+        createKernel,
+      };
+
+      const vm = await createUnkernelVM({
+        memoryMiB: "auto",
+        dataDiskMode: "persistent",
+        dataDiskSizeGiB: 8,
+        acquireDiskLock,
+        estimateStorageQuota: async () => 16 * 1024 ** 3,
+        loadDistro: async () => new Uint8Array(64),
+        loadSdk: async () => sdk as any,
+      });
+
+      expect(createKernel).toHaveBeenCalledWith(
+        expect.objectContaining({
+          memoryMiB: 1024,
+          disks: [
+            {
+              kind: "data",
+              template: "bundled",
+              mode: "persistent",
+              size: 8 * 1024 ** 3,
+            },
+          ],
+        }),
+      );
+      expect(vm.getDiskMode?.()).toBe("persistent");
+      expect(lockHeld).toBe(true);
+
+      await vm.destroy();
+      expect(callOrder).toEqual(["sync", "stop"]);
+      expect(lockHeld).toBe(false);
+
+      // Subsequent boot in the same tab re-acquires the lock cleanly
+      const vm2 = await createUnkernelVM({
+        dataDiskMode: "persistent",
+        acquireDiskLock,
+        loadDistro: async () => new Uint8Array(64),
+        loadSdk: async () => sdk as any,
+      });
+      expect(vm2.getDiskMode?.()).toBe("persistent");
+      await vm2.destroy();
+
+      await resetUnkernelDataDisk({
+        assetBaseUrl: "http://localhost:8888",
+        loadSdk: async () => sdk as any,
+      });
+      expect(resetDataDisk).toHaveBeenCalledTimes(1);
     });
 
     it("surfaces boot errors and teardown errors cleanly", async () => {
@@ -662,6 +1429,260 @@ describe("unkernel-vm", () => {
       expect(getOrCreateGroupTree("group-b").has("b.txt")).toBe(false);
 
       bridge.dispose();
+    });
+  });
+
+  describe("X11 vsock bridge integration", () => {
+    it("attaches X11 vsock bridge on port 6000, sets up /tmp/x11-up, and disposes on destroy", async () => {
+      let resolveAccept: ((c: null) => void) | null = null;
+      const listenerClose = jest.fn(() => {
+        resolveAccept?.(null);
+      });
+      const listen = jest.fn((_port: number) => ({
+        accept: () =>
+          new Promise<null>((resolve) => {
+            resolveAccept = resolve;
+          }),
+        close: listenerClose,
+      }));
+      const execCalls: Array<{ file: string; args?: readonly string[] }> = [];
+
+      const vm = await createUnkernelVM({
+        assetBaseUrl: "http://localhost:8888",
+        x11Enabled: true,
+        onX11Connection: jest.fn(),
+        loadDistro: async () => new Uint8Array([1, 2, 3]),
+        loadSdk: async () => ({
+          MemoryFs: FakeMemoryFs as any,
+          createKernel: async () => ({
+            exited: new Promise(() => {}),
+            vsock: { listen },
+            exec: async (file, args) => {
+              execCalls.push({ file, args });
+              return { stdout: "", stderr: "", exitCode: 0, signal: null };
+            },
+            spawn: async () => ({
+              output: new ReadableStream(),
+              write: async () => {},
+              resize: () => {},
+              kill: () => {},
+              close: async () => {},
+              ended: Promise.resolve(0),
+            }),
+            stop: () => {},
+          }),
+        }),
+      });
+
+      expect(listen).toHaveBeenCalledWith(6000);
+      expect(
+        execCalls.some(
+          (c) =>
+            c.file === "/bin/sh" &&
+            Array.isArray(c.args) &&
+            c.args.join(" ").includes("/tmp/x11-up"),
+        ),
+      ).toBe(true);
+
+      await vm.destroy();
+      expect(listenerClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not attach X11 bridge when x11Enabled is false", async () => {
+      const listen = jest.fn((_port: number) => ({
+        accept: () => new Promise<null>(() => {}),
+        close: jest.fn(),
+      }));
+
+      const vm = await createUnkernelVM({
+        assetBaseUrl: "http://localhost:8888",
+        x11Enabled: false,
+        onX11Connection: jest.fn(),
+        loadDistro: async () => new Uint8Array([1, 2, 3]),
+        loadSdk: async () => ({
+          MemoryFs: FakeMemoryFs as any,
+          createKernel: async () => ({
+            exited: new Promise(() => {}),
+            vsock: { listen },
+            exec: async () => ({
+              stdout: "",
+              stderr: "",
+              exitCode: 0,
+              signal: null,
+            }),
+            spawn: async () => ({
+              output: new ReadableStream(),
+              write: async () => {},
+              resize: () => {},
+              kill: () => {},
+              close: async () => {},
+              ended: Promise.resolve(0),
+            }),
+            stop: () => {},
+          }),
+        }),
+      });
+
+      expect(listen).not.toHaveBeenCalled();
+      await vm.destroy();
+    });
+
+    it("auto-exports DISPLAY=127.0.0.1:0 in tcp mode (default) and DISPLAY=:0 in unix mode", async () => {
+      const execEnvsTcp: Array<{
+        args?: readonly string[];
+        env?: Record<string, string>;
+      }> = [];
+      const spawnEnvsTcp: Array<Record<string, string> | undefined> = [];
+
+      const vmTcp = await createUnkernelVM({
+        assetBaseUrl: "http://localhost:8888",
+        x11Enabled: true,
+        onX11Connection: jest.fn(),
+        loadDistro: async () => new Uint8Array([1, 2, 3]),
+        loadSdk: async () => ({
+          MemoryFs: FakeMemoryFs as any,
+          createKernel: async () => ({
+            exited: new Promise(() => {}),
+            vsock: {
+              listen: () => ({
+                accept: () => new Promise<null>(() => {}),
+                close: jest.fn(),
+              }),
+            },
+            exec: async (_file, args, opts) => {
+              execEnvsTcp.push({ args, env: opts?.env });
+              return { stdout: "", stderr: "", exitCode: 0, signal: null };
+            },
+            spawn: async (_file, _args, opts) => {
+              spawnEnvsTcp.push(opts?.env);
+              return {
+                output: new ReadableStream(),
+                write: async () => {},
+                resize: () => {},
+                kill: () => {},
+                close: async () => {},
+                ended: Promise.resolve(0),
+              };
+            },
+            stop: () => {},
+          }),
+        }),
+      });
+
+      const bootSetupTcp = execEnvsTcp.find((c) =>
+        c.args?.join(" ").includes("/tmp/x11-up"),
+      );
+      expect(bootSetupTcp).toBeDefined();
+      expect(bootSetupTcp?.args?.join(" ")).not.toContain("command -v socat");
+
+      await vmTcp.execute("echo hi", 5);
+      const tcpSession = vmTcp.createTerminalSession?.(() => {});
+      expect(execEnvsTcp[execEnvsTcp.length - 1]?.env?.DISPLAY).toBe(
+        "127.0.0.1:0",
+      );
+      expect(spawnEnvsTcp[0]?.DISPLAY).toBe("127.0.0.1:0");
+      tcpSession?.close();
+      await vmTcp.destroy();
+
+      const execEnvsUnix: Array<{
+        args?: readonly string[];
+        env?: Record<string, string>;
+      }> = [];
+      const spawnEnvsUnix: Array<Record<string, string> | undefined> = [];
+
+      const vmUnix = await createUnkernelVM({
+        assetBaseUrl: "http://localhost:8888",
+        x11Enabled: true,
+        x11Transport: "unix",
+        onX11Connection: jest.fn(),
+        loadDistro: async () => new Uint8Array([1, 2, 3]),
+        loadSdk: async () => ({
+          MemoryFs: FakeMemoryFs as any,
+          createKernel: async () => ({
+            exited: new Promise(() => {}),
+            vsock: {
+              listen: () => ({
+                accept: () => new Promise<null>(() => {}),
+                close: jest.fn(),
+              }),
+            },
+            exec: async (_file, args, opts) => {
+              execEnvsUnix.push({ args, env: opts?.env });
+              return { stdout: "", stderr: "", exitCode: 0, signal: null };
+            },
+            spawn: async (_file, _args, opts) => {
+              spawnEnvsUnix.push(opts?.env);
+              return {
+                output: new ReadableStream(),
+                write: async () => {},
+                resize: () => {},
+                kill: () => {},
+                close: async () => {},
+                ended: Promise.resolve(0),
+              };
+            },
+            stop: () => {},
+          }),
+        }),
+      });
+
+      const bootSetupUnix = execEnvsUnix.find((c) =>
+        c.args?.join(" ").includes("/tmp/x11-up"),
+      );
+      expect(bootSetupUnix?.args?.join(" ")).toContain("command -v socat");
+      await vmUnix.execute("echo hi", 5);
+      const unixSession = vmUnix.createTerminalSession?.(() => {});
+      expect(execEnvsUnix[execEnvsUnix.length - 1]?.env?.DISPLAY).toBe(":0");
+      expect(spawnEnvsUnix[0]?.DISPLAY).toBe(":0");
+      unixSession?.close();
+      await vmUnix.destroy();
+    });
+
+    it("does not export DISPLAY when x11Enabled is false", async () => {
+      const execEnvs: Array<Record<string, string> | undefined> = [];
+      const spawnEnvs: Array<Record<string, string> | undefined> = [];
+
+      const vm = await createUnkernelVM({
+        assetBaseUrl: "http://localhost:8888",
+        x11Enabled: false,
+        onX11Connection: jest.fn(),
+        loadDistro: async () => new Uint8Array([1, 2, 3]),
+        loadSdk: async () => ({
+          MemoryFs: FakeMemoryFs as any,
+          createKernel: async () => ({
+            exited: new Promise(() => {}),
+            vsock: {
+              listen: () => ({
+                accept: () => new Promise<null>(() => {}),
+                close: jest.fn(),
+              }),
+            },
+            exec: async (_file, _args, opts) => {
+              execEnvs.push(opts?.env);
+              return { stdout: "", stderr: "", exitCode: 0, signal: null };
+            },
+            spawn: async (_file, _args, opts) => {
+              spawnEnvs.push(opts?.env);
+              return {
+                output: new ReadableStream(),
+                write: async () => {},
+                resize: () => {},
+                kill: () => {},
+                close: async () => {},
+                ended: Promise.resolve(0),
+              };
+            },
+            stop: () => {},
+          }),
+        }),
+      });
+
+      await vm.execute("echo hi", 5);
+      const session = vm.createTerminalSession?.(() => {});
+      expect(execEnvs[execEnvs.length - 1]?.DISPLAY).toBeUndefined();
+      expect(spawnEnvs[0]?.DISPLAY).toBeUndefined();
+      session?.close();
+      await vm.destroy();
     });
   });
 });

@@ -73,7 +73,7 @@ The sandbox in `src/worker/utils/sandboxed-eval.ts` restricts:
 - No `eval`
 - No `new Function`
 - No DOM access
-- No unrestricted network access (network `fetch` is gated by the shared Tool Configuration -> Internet Access toggle; use `fetch_url` when you need explicit request controls)
+- No unrestricted network access (network `fetch` is gated by the shared **Settings → Networking → Allow full internet access** toggle; use `fetch_url` when you need explicit request controls)
 
 ## When Should the Agent Use bash vs javascript?
 

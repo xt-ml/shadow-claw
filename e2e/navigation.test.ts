@@ -51,20 +51,25 @@ test.describe("Navigation & Routing", () => {
     expect(["files", "chat", "tasks"]).toContain(currentPage);
   });
 
-  test("should mount the shared terminal into the active page slot", async ({
+  test("should keep the shared terminal mounted in host shadowRoot across route switches", async ({
     app,
   }) => {
+    const terminal = app.root.locator("shadow-claw-terminal");
+
     await app.navigateTo("chat");
-    const chatSlot = app
-      .chatComponent()
-      .locator("[data-terminal-slot] shadow-claw-terminal");
-    await expect(chatSlot).toBeAttached();
+    await expect(terminal).toBeAttached();
 
     await app.navigateTo("files");
-    const filesSlot = app
-      .filesComponent()
-      .locator("[data-terminal-slot] shadow-claw-terminal");
-    await expect(filesSlot).toBeAttached();
+    await expect(terminal).toBeAttached();
+
+    await app.navigateTo("pages");
+    await expect(terminal).toBeAttached();
+
+    await app.navigateTo("tasks");
+    await expect(terminal).toBeAttached();
+
+    await app.navigateToWithOpenDialog("settings");
+    await expect(terminal).toBeAttached();
   });
 
   test("should toggle activity-log-toggle visibility based on active page", async ({
@@ -78,21 +83,105 @@ test.describe("Navigation & Routing", () => {
     await expect(activityLogToggle).toBeHidden();
   });
 
-  test("should toggle webvm-toggle visibility based on active page", async ({
-    app,
-  }) => {
+  test("should show webvm-toggle across routes", async ({ app }) => {
     // Navigate to settings via event dispatcher
     await app.navigateToWithOpenDialog("settings");
     await expect(app.activePage()).toHaveAttribute("data-page-id", "settings");
 
     const webvmToggle = app.root.locator(".webvm-toggle");
-    await expect(webvmToggle).toBeHidden();
+    await expect(webvmToggle).toBeVisible();
 
     await app.navigateTo("files");
     await expect(webvmToggle).toBeVisible();
 
     await app.navigateTo("chat");
     await expect(webvmToggle).toBeVisible();
+
+    await app.navigateTo("pages");
+    await expect(webvmToggle).toBeVisible();
+
+    await app.navigateTo("tasks");
+    await expect(webvmToggle).toBeVisible();
+  });
+
+  test("shows the disabled WebVM message on the tool configuration route", async ({
+    app,
+    page,
+  }) => {
+    await page.goto("/settings/tool-configuration");
+    await app.waitForReady();
+    await expect(app.activePage()).toHaveAttribute("data-page-id", "tools");
+    const webvmToggle = app.root.locator(".webvm-toggle");
+    await expect(webvmToggle).toBeVisible();
+    await webvmToggle.click();
+    await expect(
+      app.root.locator('shadow-claw-terminal [data-role="status"]'),
+    ).toContainText("Enable it in Settings to use WebVM");
+  });
+
+  test("opens and targets WebVM settings from the disabled terminal message", async ({
+    app,
+    page,
+  }) => {
+    await page.goto("/settings/tool-configuration");
+    await app.waitForReady();
+    await app.root.locator(".webvm-toggle").click();
+
+    const status = app.root.locator(
+      'shadow-claw-terminal [data-role="status"]',
+    );
+    const link = status.getByRole("link", {
+      name: "Enable it in Settings to use WebVM",
+    });
+    await expect(link).toBeVisible();
+    await expect(link).toHaveCSS("font-weight", "700");
+    const colors = await link.evaluate((el) => ({
+      link: getComputedStyle(el).color,
+      status: getComputedStyle(el.parentElement!).color,
+    }));
+    expect(colors.link).toBe(colors.status);
+    await link.click();
+
+    const section = app.root.locator(
+      'shadow-claw-settings [data-settings-section="webvm"]',
+    );
+    await expect(page).toHaveURL(/\/settings#webvm$/);
+    await expect(app.activePage()).toHaveAttribute("data-page-id", "settings");
+    await expect(section).toHaveAttribute("open", "");
+    await expect(section.locator("summary")).toBeInViewport();
+    await expect(
+      app.root.locator('shadow-claw-settings [data-tab-target="environment"]'),
+    ).toHaveAttribute("aria-selected", "true");
+
+    await section.evaluate((el: HTMLDetailsElement) => (el.open = false));
+    await link.click();
+    await expect(section).toHaveAttribute("open", "");
+
+    await page.reload();
+    await app.waitForReady();
+    await expect(section).toHaveAttribute("open", "");
+    await expect(section.locator("summary")).toBeInViewport();
+  });
+
+  test("opens WebVM settings from the settings page on a narrow screen", async ({
+    app,
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 720 });
+    await page.goto("/settings");
+    await app.waitForReady();
+    await app.root.locator(".webvm-toggle").click();
+    const link = app.root
+      .locator('shadow-claw-terminal [data-role="status"]')
+      .getByRole("link", { name: "Enable it in Settings to use WebVM" });
+    await expect(link).toBeVisible();
+    await link.click();
+    const section = app.root.locator(
+      'shadow-claw-settings [data-settings-section="webvm"]',
+    );
+    await expect(page).toHaveURL(/\/settings#webvm$/);
+    await expect(section).toHaveAttribute("open", "");
+    await expect(section.locator("summary")).toBeInViewport();
   });
 
   test("should navigate to channels page and back to settings", async ({

@@ -15,21 +15,21 @@ Inference routes across in-browser models (Transformers.js defaulting out-of-the
 
 **Stack at a glance:**
 
-| Layer         | Technology                                                                                                                        |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| Language      | TypeScript (`.ts`) — all source files                                                                                             |
-| Build         | Rolldown (frontend, worker, service workers, server, headless agent, Electron)                                                    |
-| UI            | Native Web Components + Shadow DOM                                                                                                |
-| Reactivity    | TC39 Signals via `signal-polyfill`                                                                                                |
-| State         | IndexedDB (browser) / SQLite via `node:sqlite` (headless CLI)                                                                     |
-| Files         | OPFS (browser) / `NodeFsDirectoryHandle` via `node:fs` (headless CLI)                                                             |
-| Agent Runtime | Web Worker (`dist/public/agent.worker.js`) / Node.js headless agent participant (`dist/headless-agent.js`)                        |
-| Shell         | `just-bash` POSIX emulator + WebVM (Unkernel default / v86 compatibility) in browser; native `node:child_process` in headless CLI |
-| Git           | isomorphic-git + native filesystem handles                                                                                        |
-| PWA           | Service Worker (Workbox) + Web Push                                                                                               |
-| Server        | Express (`src/server/` package)                                                                                                   |
-| Desktop       | Electron (`electron/main.ts` → `dist/electron/main.cjs`)                                                                          |
-| Testing       | Jest (unit, `*.test.ts`, headless tests) + Playwright (E2E, `e2e/*.test.ts`)                                                      |
+| Layer         | Technology                                                                                                                                                                                                                             |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Language      | TypeScript (`.ts`) — all source files                                                                                                                                                                                                  |
+| Build         | Rolldown (frontend, worker, service workers, server, headless agent, Electron)                                                                                                                                                         |
+| UI            | Native Web Components + Shadow DOM                                                                                                                                                                                                     |
+| Reactivity    | TC39 Signals via `signal-polyfill`                                                                                                                                                                                                     |
+| State         | IndexedDB (browser) / SQLite via `node:sqlite` (headless CLI)                                                                                                                                                                          |
+| Files         | OPFS (browser) / `NodeFsDirectoryHandle` via `node:fs` (headless CLI)                                                                                                                                                                  |
+| Agent Runtime | Web Worker (`dist/public/agent.worker.js`) / Node.js headless agent participant (`dist/headless-agent.js`)                                                                                                                             |
+| Shell         | `just-bash` POSIX emulator by default in browser; optional WebVM (Unkernel default backend / v86 compatibility, floating `@xterm/xterm` terminal, rootless X11 GUI `<dialog>` forwarding); native `node:child_process` in headless CLI |
+| Git           | isomorphic-git + native filesystem handles                                                                                                                                                                                             |
+| PWA           | Service Worker (Workbox) + Web Push                                                                                                                                                                                                    |
+| Server        | Express (`src/server/` package)                                                                                                                                                                                                        |
+| Desktop       | Electron (`electron/main.ts` → `dist/electron/main.cjs`)                                                                                                                                                                               |
+| Testing       | Jest (unit, `*.test.ts`, headless tests) + Playwright (E2E, `e2e/*.test.ts`)                                                                                                                                                           |
 
 ## Architecture Diagram
 
@@ -65,6 +65,7 @@ The frontend UI and client-side agent runtime are built on browser-native techno
 - Server-side task scheduling (SQLite-backed, fires when no tab is open)
 - Static file serving and SPA routing
 - Transformers.js and Llamafile local model runtimes with on-demand Hugging Face model downloading
+- WebVM outbound network bridges (`/api/vm/net-capabilities`, `/ws/wisp`, `/ws/gateway`) with post-DNS IPv4 SSRF protection
 
 ### 2. TypeScript everywhere, Rolldown for bundling
 
@@ -177,32 +178,32 @@ sequenceDiagram
 
 ## Key Directories
 
-| Directory                       | Contents                                                                                                                                                                                                  |
-| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bin/`                          | CLI wrapper entry points (`bin/cli.mjs`, `bin/build.mjs`, etc.)                                                                                                                                           |
-| `dist/cli/`                     | Bundled CLI commands and utilities compiled from `src/cli/` via Rolldown                                                                                                                                  |
-| `pages/`                        | Static site pages and routes (for in-repo deployment)                                                                                                                                                     |
-| `src/`                          | All application source code                                                                                                                                                                               |
-| `src/cli/`                      | TypeScript CLI implementation, commands, build pipeline, and prerenderers                                                                                                                                 |
-| `src/components/`               | Web Components (`<shadow-claw-*>`), each in its own subdirectory                                                                                                                                          |
-| `src/components/common/`        | Reusable shared components (`empty-state`, `card`, `actions`)                                                                                                                                             |
-| `src/components/settings/`      | Recommended home for settings feature components (incremental migration)                                                                                                                                  |
-| `src/context/`                  | Token estimation, dynamic windowing, output truncation                                                                                                                                                    |
-| `src/db/`                       | IndexedDB layer (granular modules for each DB operation)                                                                                                                                                  |
-| `src/server/`                   | Express server, control plane, proxy routes, WebRTC, and backup APIs                                                                                                                                      |
-| `src/service-worker/`           | Service worker modules                                                                                                                                                                                    |
-| `src/shell/`                    | JS shell emulator + OPFS bridge                                                                                                                                                                           |
-| `src/storage/`                  | OPFS + File System Access API abstractions                                                                                                                                                                |
-| `src/stores/`                   | Reactive signal-based state stores                                                                                                                                                                        |
-| `src/subsystems/channels/`      | Channel registry + browser chat channel                                                                                                                                                                   |
-| `src/subsystems/git/`           | isomorphic-git operations + OPFS sync                                                                                                                                                                     |
-| `src/subsystems/notifications/` | Web Push + server-side SQLite task scheduling                                                                                                                                                             |
-| `src/subsystems/tools/`         | Agent tool definitions (modular `.ts` files)                                                                                                                                                              |
-| `src/worker/tools/`             | Agent tool execution handlers                                                                                                                                                                             |
-| `src/worker/`                   | Worker internals (invoke handler, tool executor, stream parser, retry logic)                                                                                                                              |
-| `src/utils/`                    | Reusable application-wide utilities (`base64`, `coerce`, `delay`, `filename`, `isBinary`, `mime`, `normalizeStringList`, `normalizeWorkspacePath`, `parseBooleanConfig`, `parseStoredStringList`, `ulid`) |
-| `electron/`                     | Electron desktop app entry point                                                                                                                                                                          |
-| `e2e/`                          | Playwright E2E tests (Page Object Model pattern)                                                                                                                                                          |
+| Directory                       | Contents                                                                                                                                                                                                                          |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bin/`                          | CLI wrapper entry points (`bin/cli.mjs`, `bin/build.mjs`, etc.)                                                                                                                                                                   |
+| `dist/cli/`                     | Bundled CLI commands and utilities compiled from `src/cli/` via Rolldown                                                                                                                                                          |
+| `pages/`                        | Static site pages and routes (for in-repo deployment)                                                                                                                                                                             |
+| `src/`                          | All application source code                                                                                                                                                                                                       |
+| `src/cli/`                      | TypeScript CLI implementation, commands, build pipeline, and prerenderers                                                                                                                                                         |
+| `src/components/`               | Web Components (`<shadow-claw-*>`), each in its own subdirectory                                                                                                                                                                  |
+| `src/components/common/`        | Reusable shared components & helpers (`empty-state`, `card`, `actions`, `floating-window-controls.ts`)                                                                                                                            |
+| `src/components/settings/`      | Recommended home for settings feature components (incremental migration)                                                                                                                                                          |
+| `src/context/`                  | Token estimation, dynamic windowing, output truncation                                                                                                                                                                            |
+| `src/db/`                       | IndexedDB layer (granular modules for each DB operation)                                                                                                                                                                          |
+| `src/server/`                   | Express server, control plane, proxy routes, WebRTC, and backup APIs                                                                                                                                                              |
+| `src/service-worker/`           | Service worker modules                                                                                                                                                                                                            |
+| `src/shell/`                    | JS shell emulator + OPFS bridge + WebVM backends (`vm.ts`, `unkernel-vm.ts`, `unkernel-assets.ts`, `unkernel-gateway-backend.ts`, `unkernel-x11-bridge.ts`, `x11-guest-helper.ts`)                                                |
+| `src/storage/`                  | OPFS + File System Access API abstractions                                                                                                                                                                                        |
+| `src/stores/`                   | Reactive signal-based state stores                                                                                                                                                                                                |
+| `src/subsystems/channels/`      | Channel registry + browser chat channel                                                                                                                                                                                           |
+| `src/subsystems/git/`           | isomorphic-git operations + OPFS sync                                                                                                                                                                                             |
+| `src/subsystems/notifications/` | Web Push + server-side SQLite task scheduling                                                                                                                                                                                     |
+| `src/subsystems/tools/`         | Agent tool definitions (modular `.ts` files)                                                                                                                                                                                      |
+| `src/worker/tools/`             | Agent tool execution handlers                                                                                                                                                                                                     |
+| `src/worker/`                   | Worker internals (invoke handler, tool executor, stream parser, retry logic)                                                                                                                                                      |
+| `src/utils/`                    | Reusable application-wide utilities (`base64`, `coerce`, `crypto`, `delay`, `filename`, `isBinary`, `mime`, `normalizeStringList`, `normalizeWorkspacePath`, `parseBooleanConfig`, `parseStoredStringList`, `stream-mux`, `ulid`) |
+| `electron/`                     | Electron desktop app entry point                                                                                                                                                                                                  |
+| `e2e/`                          | Playwright E2E tests (Page Object Model pattern)                                                                                                                                                                                  |
 
 ## Source directory categories
 
@@ -212,6 +213,6 @@ sequenceDiagram
 - `src/security/` contains cryptography, credential helpers, and trusted types wrappers.
 - `src/subsystems/` contains full integrations and cross-cutting feature bundles such as `git`, `mcp`, `providers`, `notifications`, and `channels`.
 - `src/ui/` contains page-level UI glue and view scaffolding that is not a standalone Web Component.
-- `src/utils/` contains generic, cross-cutting utilities and reusable helpers (`base64`, `coerce`, `delay`, `filename`, `isBinary`, `mime`, `normalizeStringList`, `normalizeWorkspacePath`, `parseBooleanConfig`, `parseStoredStringList`, `ulid`) exported via package library exports (`shadow-claw/utils`).
+- `src/utils/` contains generic, cross-cutting utilities and reusable helpers (`base64`, `coerce`, `crypto`, `delay`, `filename`, `isBinary`, `mime`, `normalizeStringList`, `normalizeWorkspacePath`, `parseBooleanConfig`, `parseStoredStringList`, `stream-mux`, `ulid`) exported via package library exports (`shadow-claw/utils`).
 
 Stable root directories also include `src/components/`, `src/stores/`, `src/worker/`, `src/shell/`, `src/storage/`, `src/server/`, `src/service-worker/`, and `electron/`.

@@ -22,6 +22,7 @@ import { toggleTerminalVisibility } from "./toggle-terminal-visibility.js";
 
 import { updateHeaderMainToggle } from "./update-header-main-toggle.js";
 import { updateHostTheme } from "./update-host-theme.js";
+import { updateTerminalToggle } from "./update-terminal-toggle.js";
 import { updateThemeIcons } from "./update-theme-icons.js";
 
 import type { ShadowClawDatabase } from "../../../db/types.js";
@@ -321,6 +322,20 @@ export function bindEventListeners(
     ?.addEventListener("click", () =>
       toggleTerminalVisibility(shadow, shadowClaw),
     );
+
+  shadow.addEventListener("shadow-claw-terminal-close-request", () => {
+    shadowClaw.terminalVisible = false;
+    if (shadowClaw.terminalElement) {
+      shadowClaw.terminalElement.hidden = true;
+      shadowClaw.terminalElement.setAttribute("hidden", "hidden");
+    }
+    updateTerminalToggle(
+      shadow,
+      shadowClaw.currentPage,
+      false,
+      shadowClaw.vmStatus,
+    );
+  });
 
   shadow.addEventListener("shadow-claw-terminal-slot-ready", () => {
     scheduleTerminalPlacement(

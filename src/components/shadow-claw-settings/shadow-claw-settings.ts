@@ -113,10 +113,21 @@ export class ShadowClawSettings extends ShadowClawElement {
       throw new Error("shadowRoot not found");
     }
 
+    this.dispatchTerminalSlotReady();
+
     this.db = await getDb();
     this.orchestrator = orchestratorStore.orchestrator;
 
     await this.render();
+  }
+
+  dispatchTerminalSlotReady() {
+    this.dispatchEvent(
+      new CustomEvent("shadow-claw-terminal-slot-ready", {
+        bubbles: true,
+        composed: true,
+      }),
+    );
   }
 
   activateTab(tabId: string | undefined) {
@@ -126,6 +137,27 @@ export class ShadowClawSettings extends ShadowClawElement {
 
     this.activeTab = tabId;
     this.applyTabState();
+  }
+
+  handleAnchorNavigation(anchor: string): boolean {
+    if (anchor !== "webvm") {
+      return false;
+    }
+
+    const section = this.shadowRoot?.querySelector<HTMLDetailsElement>(
+      '[data-settings-section="webvm"]',
+    );
+    if (!section) {
+      return false;
+    }
+
+    this.activateTab("environment");
+    section.open = true;
+    section.scrollIntoView({ block: "start" });
+    section
+      .querySelector<HTMLElement>("summary")
+      ?.focus({ preventScroll: true });
+    return true;
   }
 
   applyTabState() {

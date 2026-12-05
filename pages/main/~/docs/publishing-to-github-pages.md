@@ -322,7 +322,7 @@ This chain fetches an external data source, transforms it to markdown via the Ja
 
 ## Strategy C — NPM Package & CLI Workflow
 
-If you prefer building directly with `npx shadowclaw` without cloning the ShadowClaw repository in CI, use this minimal workflow:
+If you prefer building directly with `npx shadow-claw` without cloning the ShadowClaw repository in CI, use this minimal workflow:
 
 ```yaml
 name: Build and Deploy via ShadowClaw CLI
@@ -346,9 +346,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout content repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: "24"
 

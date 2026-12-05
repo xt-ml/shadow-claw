@@ -2,7 +2,9 @@ export class V86 {
   constructor(options) {
     this.options = options;
     this.listeners = new Map();
+    this.sentInputs = [];
     this.serial0_send = (text) => {
+      this.sentInputs.push(text);
       if (text === "root\n") {
         setTimeout(() => {
           this.emitSerial("# ");

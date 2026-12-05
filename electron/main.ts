@@ -35,6 +35,11 @@ import { registerOAuthRoutes } from "../src/server/routes/oauth.js";
 import { registerActivityLogRoutes } from "../src/server/routes/activity-log.js";
 import { registerProxyRoutes } from "../src/server/proxy.js";
 import { createCspReportOnlyMiddleware } from "../src/server/middleware/csp.js";
+import {
+  attachVmNetBridge,
+  registerVmNetRoutes,
+  type VmNetBridgeHandle,
+} from "../src/server/vm-net-bridge.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -50,6 +55,7 @@ const PORT = 8888;
 
 let mainWindow: BrowserWindow | null = null;
 let server: http.Server | null = null;
+let vmNetBridge: VmNetBridgeHandle | null = null;
 let powerBlockerId: number | null = null;
 
 /**
@@ -68,6 +74,9 @@ function startServer(databaseDir: string): Promise<number> {
 
     // Proxy routes shared with serve.js
     registerProxyRoutes(srv);
+
+    // WebVM network capability discovery (must precede SPA fallback)
+    registerVmNetRoutes(srv);
 
     // OAuth callback + token exchange routes
     registerOAuthRoutes(srv);
@@ -127,6 +136,12 @@ function startServer(databaseDir: string): Promise<number> {
     if (server) {
       attachPeerServer(server, srv);
       console.log("PeerJS signaling server enabled (routes at /peerjs/*)");
+      vmNetBridge = attachVmNetBridge({
+        httpServer: server,
+        corsMode: "localhost",
+        allowPrivateProxy: false,
+        ownPort: () => PORT,
+      });
     }
 
     server?.on("error", reject);
@@ -208,6 +223,11 @@ app.on("will-quit", () => {
   if (powerBlockerId != null && powerSaveBlocker.isStarted(powerBlockerId)) {
     powerSaveBlocker.stop(powerBlockerId);
     powerBlockerId = null;
+  }
+
+  if (vmNetBridge) {
+    vmNetBridge.close();
+    vmNetBridge = null;
   }
 
   if (server) {

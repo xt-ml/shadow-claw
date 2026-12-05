@@ -3,6 +3,7 @@ import {
   CONFIG_KEYS,
   DEFAULT_MAX_ITERATIONS,
   DEFAULT_PROMPT_API_FALLBACK_MODEL,
+  DEFAULT_VM_BOOT_MODE,
   buildTriggerPattern,
   getModelMaxTokens,
   getProvider,
@@ -154,7 +155,7 @@ export async function initFeatureFlagsAndLimits(
     storedVMBootMode === "9p" ||
     storedVMBootMode === "ext2"
       ? (storedVMBootMode as any)
-      : "disabled";
+      : DEFAULT_VM_BOOT_MODE;
 
   const storedVMEngine = await getConfig(db, CONFIG_KEYS.VM_ENGINE);
   orchestrator.vmEngine = storedVMEngine === "v86" ? "v86" : "unkernel";

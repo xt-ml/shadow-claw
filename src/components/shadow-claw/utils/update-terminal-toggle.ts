@@ -1,6 +1,6 @@
 export function updateTerminalToggle(
   shadow: ShadowRoot | null,
-  currentPage: string,
+  _currentPage: string,
   terminalVisible: boolean,
   vmStatus: { ready: boolean; booting: boolean; bootAttempted: boolean },
 ): void {
@@ -13,10 +13,8 @@ export function updateTerminalToggle(
     return;
   }
 
-  const available = currentPage === "chat" || currentPage === "files";
-
-  button.hidden = !available;
-  button.classList.toggle("hidden", !available);
+  button.hidden = false;
+  button.classList.remove("hidden");
   button.classList.remove(
     "webvm-toggle--hidden",
     "webvm-toggle--visible",
@@ -24,12 +22,6 @@ export function updateTerminalToggle(
     "webvm-toggle--ready",
     "webvm-toggle--error",
   );
-
-  if (!available) {
-    button.classList.add("webvm-toggle--error");
-
-    return;
-  }
 
   button.classList.add(
     terminalVisible ? "webvm-toggle--visible" : "webvm-toggle--hidden",

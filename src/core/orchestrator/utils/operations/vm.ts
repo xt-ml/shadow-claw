@@ -1,7 +1,24 @@
-import { CONFIG_KEYS, DEFAULT_GROUP_ID } from "../../../../config/config.js";
+import {
+  CONFIG_KEYS,
+  DEFAULT_GROUP_ID,
+  DEFAULT_VM_BOOT_MODE,
+} from "../../../../config/config.js";
 import { setConfig as _defaultSetConfig } from "../../../../db/set-config.js";
 
+import {
+  normalizeUnkernelDataDiskMode,
+  normalizeUnkernelDataDiskSizeGiB,
+  normalizeUnkernelMemoryMiB,
+  normalizeUnkernelNetMode,
+  type UnkernelDataDiskMode,
+  type UnkernelMemorySetting,
+  type UnkernelNetMode,
+} from "../../../../shell/unkernel-vm.js";
 import { normalizeVMEngine } from "../../../../shell/vm.js";
+import {
+  normalizeX11Transport,
+  type X11Transport,
+} from "../../../../shell/x11-guest-helper.js";
 import type { ShadowClawDatabase } from "../../../../db/db.js";
 import type { VMBootMode, VMEngine } from "../../../../shell/vm.js";
 import type { OrchestratorState } from "../../orchestrator-state.js";
@@ -114,7 +131,7 @@ export async function setVMBootMode(
   const normalized =
     mode === "disabled" || mode === "9p" || mode === "ext2" || mode === "auto"
       ? mode
-      : "disabled";
+      : DEFAULT_VM_BOOT_MODE;
   state.vmBootMode = normalized;
   await _setConfig(db, CONFIG_KEYS.VM_BOOT_MODE, normalized);
 
@@ -210,5 +227,193 @@ export async function setVMUnkernelAssetBaseUrl(
   state.agentWorker?.postMessage({
     payload: { unkernelAssetBaseUrl: normalized },
     type: "set-vm-mode",
+  });
+}
+
+export async function setVMUnkernelNetMode(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+  db: ShadowClawDatabase,
+  netMode: UnkernelNetMode | string,
+  _setConfig: SetConfigFn = _defaultSetConfig,
+): Promise<void> {
+  const normalized = normalizeUnkernelNetMode(netMode);
+  await _setConfig(db, CONFIG_KEYS.VM_UNKERNEL_NET_MODE, normalized);
+
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+
+  state.agentWorker?.postMessage({
+    payload: { unkernelNetMode: normalized },
+    type: "set-vm-mode",
+  });
+}
+
+export async function setVMUnkernelWispUrl(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+  db: ShadowClawDatabase,
+  wispUrl: string,
+  _setConfig: SetConfigFn = _defaultSetConfig,
+): Promise<void> {
+  const normalized = typeof wispUrl === "string" ? wispUrl.trim() : "";
+  await _setConfig(db, CONFIG_KEYS.VM_UNKERNEL_WISP_URL, normalized);
+
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+
+  state.agentWorker?.postMessage({
+    payload: { unkernelWispUrl: normalized },
+    type: "set-vm-mode",
+  });
+}
+
+export async function setVMUnkernelGatewayUrl(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+  db: ShadowClawDatabase,
+  gatewayUrl: string,
+  _setConfig: SetConfigFn = _defaultSetConfig,
+): Promise<void> {
+  const normalized = typeof gatewayUrl === "string" ? gatewayUrl.trim() : "";
+  await _setConfig(db, CONFIG_KEYS.VM_UNKERNEL_GATEWAY_URL, normalized);
+
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+
+  state.agentWorker?.postMessage({
+    payload: { unkernelGatewayUrl: normalized },
+    type: "set-vm-mode",
+  });
+}
+
+export async function setVMUnkernelMemoryMiB(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+  db: ShadowClawDatabase,
+  memoryMiB: UnkernelMemorySetting | string | number,
+  _setConfig: SetConfigFn = _defaultSetConfig,
+): Promise<void> {
+  const normalized = normalizeUnkernelMemoryMiB(memoryMiB);
+  await _setConfig(db, CONFIG_KEYS.VM_UNKERNEL_MEMORY_MIB, String(normalized));
+
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+
+  state.agentWorker?.postMessage({
+    payload: { unkernelMemoryMiB: normalized },
+    type: "set-vm-mode",
+  });
+}
+
+export async function setVMUnkernelDataDiskMode(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+  db: ShadowClawDatabase,
+  mode: UnkernelDataDiskMode | string,
+  _setConfig: SetConfigFn = _defaultSetConfig,
+): Promise<void> {
+  const normalized = normalizeUnkernelDataDiskMode(mode);
+  await _setConfig(db, CONFIG_KEYS.VM_UNKERNEL_DATA_DISK_MODE, normalized);
+
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+
+  state.agentWorker?.postMessage({
+    payload: { unkernelDataDiskMode: normalized },
+    type: "set-vm-mode",
+  });
+}
+
+export async function setVMUnkernelDataDiskSizeGiB(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+  db: ShadowClawDatabase,
+  sizeGiB: number | string,
+  _setConfig: SetConfigFn = _defaultSetConfig,
+): Promise<void> {
+  const normalized = normalizeUnkernelDataDiskSizeGiB(sizeGiB);
+  await _setConfig(
+    db,
+    CONFIG_KEYS.VM_UNKERNEL_DATA_DISK_SIZE_GIB,
+    String(normalized),
+  );
+
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+
+  state.agentWorker?.postMessage({
+    payload: { unkernelDataDiskSizeGiB: normalized },
+    type: "set-vm-mode",
+  });
+}
+
+export async function setVMX11Backdrop(
+  state: Pick<OrchestratorState, "events">,
+  db: ShadowClawDatabase,
+  enabled: boolean,
+  _setConfig: SetConfigFn = _defaultSetConfig,
+): Promise<void> {
+  const normalized = Boolean(enabled);
+  await _setConfig(
+    db,
+    CONFIG_KEYS.VM_X11_BACKDROP,
+    normalized ? "true" : "false",
+  );
+
+  state.events?.emit?.("vm-x11-backdrop-change", { enabled: normalized });
+}
+
+export async function setVMX11Enabled(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+  db: ShadowClawDatabase,
+  enabled: boolean,
+  _setConfig: SetConfigFn = _defaultSetConfig,
+): Promise<void> {
+  const normalized = Boolean(enabled);
+  await _setConfig(
+    db,
+    CONFIG_KEYS.VM_X11_ENABLED,
+    normalized ? "true" : "false",
+  );
+
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+
+  state.agentWorker?.postMessage({
+    payload: { x11Enabled: normalized },
+    type: "set-vm-mode",
+  });
+}
+
+export async function setVMX11Transport(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+  db: ShadowClawDatabase,
+  transport: X11Transport | string,
+  _setConfig: SetConfigFn = _defaultSetConfig,
+): Promise<void> {
+  const normalized = normalizeX11Transport(transport);
+  await _setConfig(db, CONFIG_KEYS.VM_X11_TRANSPORT, normalized);
+
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+
+  state.agentWorker?.postMessage({
+    payload: { x11Transport: normalized },
+    type: "set-vm-mode",
+  });
+}
+
+export async function resetVMUnkernelDataDisk(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+): Promise<void> {
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+
+  state.agentWorker?.postMessage({
+    type: "vm-unkernel-reset-data-disk",
   });
 }

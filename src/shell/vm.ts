@@ -12,8 +12,10 @@
 /// <reference lib="dom" />
 import {
   BASH_DEFAULT_TIMEOUT_SEC,
+  DEFAULT_VM_BOOT_MODE,
   DEFAULT_VM_ENGINE,
   DEFAULT_VM_NETWORK_RELAY_URL,
+  WEBVM_DISABLED_MESSAGE,
 } from "../config/config.js";
 import { ShadowClawDatabase } from "../db/db.js";
 import { getGroupDir } from "../storage/get-group-dir.js";
@@ -24,9 +26,27 @@ import {
   resolveUnkernelAssetUrls,
 } from "./unkernel-assets.js";
 import {
+  DEFAULT_UNKERNEL_DATA_DISK_MODE,
+  DEFAULT_UNKERNEL_DATA_DISK_SIZE_GIB,
   checkUnkernelRuntimeSupport,
   createUnkernelVM,
+  normalizeUnkernelDataDiskMode,
+  normalizeUnkernelDataDiskSizeGiB,
+  normalizeUnkernelMemoryMiB,
+  normalizeUnkernelNetMode,
+  probeLocalWispBridgeUrl,
+  resetUnkernelDataDisk,
+  type UnkernelDataDiskMode,
+  type UnkernelMemorySetting,
+  type UnkernelNetCapabilities,
+  type UnkernelNetMode,
 } from "./unkernel-vm.js";
+import type { VMX11ConnectionMeta } from "./unkernel-x11-bridge.js";
+import {
+  DEFAULT_X11_TRANSPORT,
+  normalizeX11Transport,
+  type X11Transport,
+} from "./x11-guest-helper.js";
 
 export interface V86BootConfig {
   mode: VMBootMode;
@@ -65,6 +85,8 @@ export interface VMInstance {
   getEmulator: () => any;
   getEngine?: () => VMEngine;
   getMode: () => "ext2" | "9p";
+  getNetworkMode?: () => string;
+  getDiskMode?: () => string;
   createTerminalSession?: (
     onOutput: (chunk: string) => void,
   ) => VMTerminalSession;
@@ -92,6 +114,8 @@ export interface VMStatus {
   error: string | null;
   engine?: VMEngine;
   mode?: "ext2" | "9p" | null;
+  netMode?: string | null;
+  diskMode?: string | null;
 }
 
 export interface VMTerminalSession {
@@ -113,9 +137,9 @@ export interface TerminalAutoSyncState {
 
 const bootOutputListeners: Set<(chunk: string) => void> = new Set();
 const statusListeners = new Set<(status: VMStatus) => void>();
-const WEBVM_DISABLED_MESSAGE =
-  "WebVM is disabled. Enable it in Settings to use WebVM.";
-
+const x11ConnectionListeners = new Set<
+  (port: MessagePort, meta: VMX11ConnectionMeta) => void
+>();
 const VM_DELETE_WINDOW_MS = 60_000;
 const VM_HOST_SEEDED_FILE_PRUNE_GRACE_MS = 15_000;
 const VM_MAX_BOOT_TRANSCRIPT_LENGTH = 160_000;
@@ -153,10 +177,24 @@ let lastBootError: string | null = null;
 let liveBootTranscript: string = "";
 let pendingBootTranscript: string = "";
 let preferredBootHost: string | null = null;
-let preferredBootMode: VMBootMode = "disabled";
+let preferredBootMode: VMBootMode = DEFAULT_VM_BOOT_MODE;
 let preferredEngine: VMEngine = DEFAULT_VM_ENGINE;
 let preferredNetworkRelayURL: string = DEFAULT_VM_NETWORK_RELAY_URL;
-let preferredUnkernelAssetBaseUrl: string | null = null;
+let preferredUnkernelAssetBaseUrl: string | null =
+  DEFAULT_UNKERNEL_ASSET_BASE_URL;
+let preferredAllowFullInternetAccess = false;
+let preferredUnkernelNetMode: UnkernelNetMode =
+  normalizeUnkernelNetMode("auto");
+let preferredUnkernelWispUrl: string | null = null;
+let preferredUnkernelGatewayUrl: string | null = null;
+let preferredUnkernelMemoryMiB: UnkernelMemorySetting = "auto";
+let preferredUnkernelDataDiskMode: UnkernelDataDiskMode =
+  DEFAULT_UNKERNEL_DATA_DISK_MODE;
+let preferredUnkernelDataDiskSizeGiB: number =
+  DEFAULT_UNKERNEL_DATA_DISK_SIZE_GIB;
+let preferredX11Enabled = true;
+let preferredX11Transport: X11Transport = DEFAULT_X11_TRANSPORT;
+let unkernelResetterOverride: typeof resetUnkernelDataDisk | null = null;
 let suppressBootTranscriptReplay: boolean = false;
 let terminalAutoSyncState: TerminalAutoSyncState | null = null;
 let terminalOutputAttached: boolean = false;
@@ -403,10 +441,20 @@ export function __setVMInstanceForTests(nextInstance: VMInstance | null) {
   vmObservedWorkspaceFilesByGroup.clear();
 }
 
+export function __getVMInstanceForTests(): VMInstance | null {
+  return instance;
+}
+
 export function __setUnkernelLoaderForTests(
   loader: typeof createUnkernelVM | null,
 ) {
   unkernelLoaderOverride = loader;
+}
+
+export function __setUnkernelResetterForTests(
+  resetter: typeof resetUnkernelDataDisk | null,
+) {
+  unkernelResetterOverride = resetter;
 }
 
 export async function shutdownVM(): Promise<void> {
@@ -477,6 +525,8 @@ export function getVMStatus(): VMStatus {
     bootAttempted,
     engine: activeEngine ?? preferredEngine,
     mode: activeMode,
+    netMode: instance?.getNetworkMode?.() ?? null,
+    diskMode: instance?.getDiskMode?.() ?? null,
     error:
       preferredBootMode === "disabled" ? WEBVM_DISABLED_MESSAGE : lastBootError,
   };
@@ -505,6 +555,112 @@ export function setVMUnkernelAssetBaseUrlPreference(
 
 export function getVMUnkernelAssetBaseUrlPreference(): string | null {
   return preferredUnkernelAssetBaseUrl;
+}
+
+export function setVMAllowFullInternetAccessPreference(enabled: boolean): void {
+  preferredAllowFullInternetAccess = Boolean(enabled);
+}
+
+export function getVMAllowFullInternetAccessPreference(): boolean {
+  return preferredAllowFullInternetAccess;
+}
+
+export function setVMUnkernelNetModePreference(
+  mode: UnkernelNetMode | string | null | undefined,
+): void {
+  preferredUnkernelNetMode = normalizeUnkernelNetMode(mode);
+}
+
+export function getVMUnkernelNetModePreference(): UnkernelNetMode {
+  return preferredUnkernelNetMode;
+}
+
+export function setVMUnkernelWispUrlPreference(
+  wispUrl: string | null | undefined,
+): void {
+  if (typeof wispUrl !== "string") {
+    preferredUnkernelWispUrl = null;
+    return;
+  }
+  const trimmed = wispUrl.trim();
+  preferredUnkernelWispUrl = trimmed || null;
+}
+
+export function getVMUnkernelWispUrlPreference(): string | null {
+  return preferredUnkernelWispUrl;
+}
+
+export function setVMUnkernelGatewayUrlPreference(
+  gatewayUrl: string | null | undefined,
+): void {
+  if (typeof gatewayUrl !== "string") {
+    preferredUnkernelGatewayUrl = null;
+    return;
+  }
+  const trimmed = gatewayUrl.trim();
+  preferredUnkernelGatewayUrl = trimmed || null;
+}
+
+export function getVMUnkernelGatewayUrlPreference(): string | null {
+  return preferredUnkernelGatewayUrl;
+}
+
+export function setVMUnkernelMemoryMiBPreference(
+  memoryMiB: UnkernelMemorySetting | string | null | undefined,
+): void {
+  preferredUnkernelMemoryMiB = normalizeUnkernelMemoryMiB(memoryMiB);
+}
+
+export function getVMUnkernelMemoryMiBPreference(): UnkernelMemorySetting {
+  return preferredUnkernelMemoryMiB;
+}
+
+export function setVMUnkernelDataDiskModePreference(
+  mode: UnkernelDataDiskMode | string | null | undefined,
+): void {
+  preferredUnkernelDataDiskMode = normalizeUnkernelDataDiskMode(mode);
+}
+
+export function getVMUnkernelDataDiskModePreference(): UnkernelDataDiskMode {
+  return preferredUnkernelDataDiskMode;
+}
+
+export function setVMX11EnabledPreference(enabled: boolean): void {
+  preferredX11Enabled = Boolean(enabled);
+}
+
+export function getVMX11EnabledPreference(): boolean {
+  return preferredX11Enabled;
+}
+
+export function setVMX11TransportPreference(transport: unknown): void {
+  preferredX11Transport = normalizeX11Transport(transport);
+}
+
+export function getVMX11TransportPreference(): X11Transport {
+  return preferredX11Transport;
+}
+
+export function setVMUnkernelDataDiskSizeGiBPreference(
+  sizeGiB: number | string | null | undefined,
+): void {
+  preferredUnkernelDataDiskSizeGiB = normalizeUnkernelDataDiskSizeGiB(sizeGiB);
+}
+
+export function getVMUnkernelDataDiskSizeGiBPreference(): number {
+  return preferredUnkernelDataDiskSizeGiB;
+}
+
+export async function resetUnkernelVMDataDisk(): Promise<void> {
+  await shutdownVM();
+  const fallbackHost = getDefaultBootHost();
+  const unkernelHost =
+    preferredUnkernelAssetBaseUrl ||
+    (fallbackHost.startsWith("http://") || fallbackHost.startsWith("https://")
+      ? fallbackHost
+      : DEFAULT_UNKERNEL_ASSET_BASE_URL);
+  const resetter = unkernelResetterOverride ?? resetUnkernelDataDisk;
+  await resetter({ assetBaseUrl: unkernelHost });
 }
 
 export function setVMBootModePreference(mode: VMBootMode) {
@@ -597,10 +753,19 @@ function normalizeRelayURL(relayUrl: string | null | undefined): string | null {
     return null;
   }
 
+  if (trimmed.toLowerCase() === "fetch") {
+    return "fetch";
+  }
+
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
-      throw new Error("Relay URL must use ws:// or wss://");
+    if (
+      parsed.protocol !== "ws:" &&
+      parsed.protocol !== "wss:" &&
+      parsed.protocol !== "wisp:" &&
+      parsed.protocol !== "wisps:"
+    ) {
+      throw new Error("Relay URL must use wisp://, wisps://, ws://, or wss://");
     }
 
     return parsed.href;
@@ -609,6 +774,63 @@ function normalizeRelayURL(relayUrl: string | null | undefined): string | null {
 
     return null;
   }
+}
+
+export interface ResolvedV86NetworkConfig {
+  relayUrl: string | null;
+  netMode: "offline" | "wisp" | "relay" | "fetch";
+}
+
+/**
+ * Resolve v86 outbound networking configuration with automatic local `/ws/wisp`
+ * probing and graceful degradation to `DEFAULT_VM_NETWORK_RELAY_URL`.
+ */
+export async function resolveV86NetworkConfig(options: {
+  allowFullInternetAccess: boolean;
+  relayUrl?: string | null;
+  serverBaseUrl?: string | null;
+  assetBaseUrl?: string | null;
+  probeNetCapabilities?: (
+    baseUrl: string,
+  ) => Promise<UnkernelNetCapabilities | null>;
+}): Promise<ResolvedV86NetworkConfig> {
+  if (!options.allowFullInternetAccess) {
+    return { relayUrl: null, netMode: "offline" };
+  }
+
+  const normalized = normalizeRelayURL(options.relayUrl);
+
+  if (normalized === "fetch") {
+    return { relayUrl: "fetch", netMode: "fetch" };
+  }
+
+  if (
+    normalized &&
+    (normalized.startsWith("wisp://") || normalized.startsWith("wisps://"))
+  ) {
+    return { relayUrl: normalized, netMode: "wisp" };
+  }
+
+  if (normalized && normalized !== DEFAULT_VM_NETWORK_RELAY_URL) {
+    return { relayUrl: normalized, netMode: "relay" };
+  }
+
+  // Auto-fallback: probe local /api/vm/net-capabilities for Wisp v1 first,
+  // then gracefully degrade to DEFAULT_VM_NETWORK_RELAY_URL.
+  try {
+    const probedWisp = await probeLocalWispBridgeUrl({
+      serverBaseUrl: options.serverBaseUrl,
+      assetBaseUrl: options.assetBaseUrl,
+      probeNetCapabilities: options.probeNetCapabilities,
+    });
+    if (probedWisp) {
+      return { relayUrl: probedWisp, netMode: "wisp" };
+    }
+  } catch {
+    /* gracefully degrade to default relay */
+  }
+
+  return { relayUrl: DEFAULT_VM_NETWORK_RELAY_URL, netMode: "relay" };
 }
 
 /**
@@ -621,6 +843,29 @@ export function subscribeVMStatus(listener: (status: VMStatus) => void) {
   return () => {
     statusListeners.delete(listener);
   };
+}
+
+export function subscribeVMX11Connection(
+  listener: (port: MessagePort, meta: VMX11ConnectionMeta) => void,
+) {
+  x11ConnectionListeners.add(listener);
+
+  return () => {
+    x11ConnectionListeners.delete(listener);
+  };
+}
+
+function emitVMX11Connection(
+  port: MessagePort,
+  meta: VMX11ConnectionMeta,
+): void {
+  for (const listener of x11ConnectionListeners) {
+    try {
+      listener(port, meta);
+    } catch (err) {
+      console.warn("[WebVM] X11 connection listener error:", err);
+    }
+  }
 }
 
 /**
@@ -642,8 +887,17 @@ export function createTerminalSession(
   }
 
   if (instance.createTerminalSession) {
+    const priorBootText = stripTerminalQuerySequences(
+      liveBootTranscript || pendingBootTranscript,
+    );
     if (pendingBootTranscript && !suppressBootTranscriptReplay) {
-      onOutput(pendingBootTranscript);
+      const sanitizedBoot = stripTerminalQuerySequences(pendingBootTranscript);
+      if (sanitizedBoot) {
+        onOutput(sanitizedBoot);
+      }
+    }
+    if (priorBootText.length > 0 && !priorBootText.endsWith("\n")) {
+      onOutput("\r\n");
     }
 
     pendingBootTranscript = "";
@@ -693,7 +947,10 @@ export function createTerminalSession(
   };
 
   if (pendingBootTranscript && !suppressBootTranscriptReplay) {
-    onOutput(pendingBootTranscript);
+    const sanitizedBoot = stripTerminalQuerySequences(pendingBootTranscript);
+    if (sanitizedBoot) {
+      onOutput(sanitizedBoot);
+    }
   }
 
   pendingBootTranscript = "";
@@ -733,7 +990,9 @@ export function createTerminalSession(
  * The listener receives chunks exactly as seen on ttyS0.
  */
 export function subscribeVMBootOutput(onOutput: (chunk: string) => void) {
-  const snapshot = liveBootTranscript || pendingBootTranscript;
+  const snapshot = stripTerminalQuerySequences(
+    liveBootTranscript || pendingBootTranscript,
+  );
 
   if (snapshot) {
     onOutput(snapshot);
@@ -888,7 +1147,42 @@ export async function flushVMWorkspaceToHost(
   }
 }
 
-function appendBootTranscriptChunk(ch: string, bootLogState: { line: string }) {
+const TERMINAL_QUERY_SEQUENCE_RE =
+  /\x1b\[\??[0-9;]*n|\x1b\[[>?=]?[0-9;]*c|\x1b\][0-9]+;\?(?:\x07|\x1b\\)/g;
+
+const TRAILING_QUERY_PREFIX_RE =
+  /\x1b(?:\[(?:[>?=]?[0-9;]*)?|\](?:[0-9]+(?:;\?(?:[^\x07\x1b]|\x1b(?!\\))*)?)?)?$/;
+
+/**
+ * Remove terminal-device query escape sequences (DSR/CPR, DA1/DA2, OSC color
+ * queries) from non-interactive boot console output so terminal emulators do
+ * not emit unsolicited replies into a newly attached shell.
+ */
+export function stripTerminalQuerySequences(text: string): string {
+  if (!text || !text.includes("\x1b")) {
+    return text;
+  }
+  return text.replace(TERMINAL_QUERY_SEQUENCE_RE, "");
+}
+
+function appendBootTranscriptChunk(
+  rawChunk: string,
+  bootLogState: { line: string; pendingEsc?: string },
+) {
+  const combined = (bootLogState.pendingEsc ?? "") + rawChunk;
+  const stripped = stripTerminalQuerySequences(combined);
+  const trailingMatch = TRAILING_QUERY_PREFIX_RE.exec(stripped);
+  const trailingLen =
+    trailingMatch && trailingMatch[0].length <= 32
+      ? trailingMatch[0].length
+      : 0;
+  bootLogState.pendingEsc = trailingLen > 0 ? stripped.slice(-trailingLen) : "";
+  const ch = trailingLen > 0 ? stripped.slice(0, -trailingLen) : stripped;
+
+  if (!ch) {
+    return;
+  }
+
   liveBootTranscript += ch;
   if (liveBootTranscript.length > VM_MAX_BOOT_TRANSCRIPT_LENGTH) {
     liveBootTranscript = liveBootTranscript.slice(
@@ -918,6 +1212,31 @@ function appendBootTranscriptChunk(ch: string, bootLogState: { line: string }) {
       }
     }
   }
+}
+
+function getRuntimeServerOrigin(): string | null {
+  const loc = (
+    globalThis as { location?: { origin?: unknown; href?: unknown } }
+  ).location;
+  if (
+    typeof loc?.origin === "string" &&
+    (loc.origin.startsWith("http://") || loc.origin.startsWith("https://"))
+  ) {
+    return loc.origin;
+  }
+
+  if (typeof loc?.href === "string" && loc.href.startsWith("blob:")) {
+    try {
+      const inner = new URL(loc.href.slice(5));
+      if (inner.protocol === "http:" || inner.protocol === "https:") {
+        return inner.origin;
+      }
+    } catch {
+      /* ignore malformed blob location */
+    }
+  }
+
+  return null;
 }
 
 async function bootUnkernelVM(bootToken: number): Promise<void> {
@@ -967,6 +1286,28 @@ async function bootUnkernelVM(bootToken: number): Promise<void> {
     const loader = unkernelLoaderOverride ?? createUnkernelVM;
     unkernelInstance = await loader({
       assetBaseUrl: unkernelHost,
+      serverBaseUrl: getRuntimeServerOrigin(),
+      allowFullInternetAccess: preferredAllowFullInternetAccess,
+      netMode: preferredUnkernelNetMode,
+      wispUrl: preferredUnkernelWispUrl,
+      gatewayUrl: preferredUnkernelGatewayUrl,
+      allowLoopbackProxy: true,
+      memoryMiB: preferredUnkernelMemoryMiB,
+      dataDiskMode: preferredUnkernelDataDiskMode,
+      dataDiskSizeGiB: preferredUnkernelDataDiskSizeGiB,
+      x11Enabled: preferredX11Enabled,
+      x11Transport: preferredX11Transport,
+      onX11Connection: (port, meta) => {
+        if (!isCurrentBoot(bootToken)) {
+          try {
+            port.close?.();
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
+        emitVMX11Connection(port, meta);
+      },
       onBootOutput: (chunk) => {
         if (!isCurrentBoot(bootToken)) {
           return;
@@ -1106,15 +1447,29 @@ async function doBootVM(bootToken: number): Promise<void> {
 
     console.log(`${getVMLogPrefix()} v86 module loaded. Creating emulator...`);
 
+    const v86Network = await resolveV86NetworkConfig({
+      allowFullInternetAccess: preferredAllowFullInternetAccess,
+      relayUrl: preferredNetworkRelayURL,
+      serverBaseUrl: getRuntimeServerOrigin(),
+      assetBaseUrl: preferredBootHost,
+    });
+    if (!isCurrentBoot(bootToken)) {
+      return;
+    }
+
     // Boot emulator in headless mode
     emulator = new V86({
       wasm_path: bootConfig.wasmUrl,
       memory_size: 512 * 1024 * 1024, // 512 MB
-      // Attach a NIC to a relay backend so guest DHCP works.
-      net_device: {
-        type: "virtio",
-        relay_url: preferredNetworkRelayURL,
-      },
+      // Only attach a NIC relay when global Internet Access is enabled.
+      ...(v86Network.relayUrl
+        ? {
+            net_device: {
+              type: "virtio",
+              relay_url: v86Network.relayUrl,
+            },
+          }
+        : {}),
       bios: { url: bootConfig.biosUrl },
       vga_bios: { url: bootConfig.vgaBiosUrl },
       ...(bootConfig.mode === "ext2"
@@ -1238,13 +1593,24 @@ async function doBootVM(bootToken: number): Promise<void> {
       pendingBootTranscript = liveBootTranscript;
     }
 
+    await executeCommand(emulator!, "export TERM=xterm-256color", 20);
+    if (!isCurrentBoot(bootToken)) {
+      await destroyEmulatorSafely(emulator);
+
+      if (activeEmulator === emulator) {
+        activeEmulator = null;
+      }
+
+      return;
+    }
+
     if (bootConfig.mode === "9p") {
       await executeCommand(emulator!, "mkdir -p /home/user", 20);
-      // Set HOME and default cwd persistently so both interactive terminal
-      // sessions and tool commands land in /home/user.
+      // Set HOME, TERM, and default cwd persistently so both interactive terminal
+      // sessions and tool commands land in /home/user with proper terminal caps.
       await executeCommand(
         emulator!,
-        'echo "export HOME=/home/user" >> /etc/profile && echo "cd /home/user" >> /etc/profile',
+        'echo "export HOME=/home/user" >> /etc/profile && echo "export TERM=xterm-256color" >> /etc/profile && echo "cd /home/user" >> /etc/profile',
         20,
       );
       if (!isCurrentBoot(bootToken)) {
@@ -1261,7 +1627,9 @@ async function doBootVM(bootToken: number): Promise<void> {
     instance = {
       isReady: () => true,
       getEmulator: () => emulator,
+      getEngine: () => "v86",
       getMode: () => bootConfig.mode as "ext2" | "9p",
+      getNetworkMode: () => v86Network.netMode,
       destroy: async () => {
         instance = null;
         if (activeEmulator === emulator) {

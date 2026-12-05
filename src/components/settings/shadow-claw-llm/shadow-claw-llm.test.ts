@@ -36,7 +36,7 @@ const PROVIDERS: any = {
 
 jest.unstable_mockModule("../../../config/config.js", () => ({
   ASSISTANT_NAME: "example",
-  DEFAULT_VM_BOOT_HOST: "http://localhost:8888",
+  DEFAULT_VM_BOOT_HOST: "https://xt-ml.github.io/v86/",
   CONFIG_KEYS: {
     PROVIDER: "provider",
     API_KEY: "api_key",
@@ -62,7 +62,10 @@ jest.unstable_mockModule("../../../config/config.js", () => ({
     VM_ENGINE: "vm_engine",
     VM_UNKERNEL_ASSET_BASE_URL: "vm_unkernel_asset_base_url",
   },
+  DEFAULT_VM_BOOT_MODE: "auto",
   DEFAULT_VM_ENGINE: "unkernel",
+  WEBVM_DISABLED_MESSAGE:
+    "WebVM is disabled. Enable it in Settings to use WebVM.",
   DEFAULT_MAX_ITERATIONS: 50,
   DEFAULT_CONTROL_PLANE_ENABLED: false,
   DEFAULT_CONTROL_PLANE_TRANSPORT: "http",

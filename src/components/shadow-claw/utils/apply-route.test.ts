@@ -36,6 +36,10 @@ describe("applyRoute", () => {
       showPage: jest.fn(),
     }));
 
+    jest.unstable_mockModule("./load-component.js", () => ({
+      ensureComponentLoaded: jest.fn<any>().mockResolvedValue(undefined),
+    }));
+
     const appRoutes = await import("../../../core/app-routes.js");
     mockApplyBasePath = appRoutes.applyBasePath as jest.Mock<any>;
     mockBuildRoutePath = appRoutes.buildRoutePath as jest.Mock<any>;
@@ -107,6 +111,24 @@ describe("applyRoute", () => {
       // Ensure no further processing
       expect(mockShowPage).not.toHaveBeenCalled();
     });
+  });
+
+  it("applies a settings anchor after loading the settings component", async () => {
+    route.page = "settings";
+    route.anchor = "webvm";
+    shadowClaw.currentPage = "settings";
+    const settings = {
+      handleAnchorNavigation: jest.fn().mockReturnValue(true),
+    };
+    (shadow?.querySelector as jest.Mock<any>).mockReturnValue(settings);
+    mockApplyAnchorWithRetry.mockImplementation(async (fn: () => boolean) => {
+      fn();
+    });
+
+    await applyRoute(shadow, shadowClaw, db, fStore, oStore, route);
+    const { ensureComponentLoaded } = await import("./load-component.js");
+    expect(ensureComponentLoaded).toHaveBeenCalledWith("settings");
+    expect(settings.handleAnchorNavigation).toHaveBeenCalledWith("webvm");
   });
 
   describe("file viewer logic", () => {

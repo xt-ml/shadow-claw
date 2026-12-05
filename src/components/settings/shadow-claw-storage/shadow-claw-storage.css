@@ -30,7 +30,7 @@
   display: block;
   font-size: 0.8125rem;
   font-weight: 500;
-  margin-bottom: 0.375rem;
+  margin: 0.375rem 0;
 }
 
 .form-helper {

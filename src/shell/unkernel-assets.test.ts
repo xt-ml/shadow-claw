@@ -1,12 +1,13 @@
 import { resolveUnkernelAssetUrls } from "./unkernel-assets.js";
 
 describe("resolveUnkernelAssetUrls", () => {
-  it("defaults to localhost:8888 with the pinned release subpath", () => {
+  it("defaults to https://xt-ml.github.io/unkernel/ with the pinned release subpath", () => {
     expect(resolveUnkernelAssetUrls()).toEqual({
-      sdk: "http://localhost:8888/assets/v0.3.0-261130-3ef745b/web.mjs",
+      sdk: "https://xt-ml.github.io/unkernel/assets/v0.3.0-261130-3ef745b/web.mjs",
       kernel:
-        "http://localhost:8888/assets/v0.3.0-261130-3ef745b/unkernel.wasm",
-      distro: "http://localhost:8888/assets/v0.3.0-261130-3ef745b/alpine.erofs",
+        "https://xt-ml.github.io/unkernel/assets/v0.3.0-261130-3ef745b/unkernel.wasm",
+      distro:
+        "https://xt-ml.github.io/unkernel/assets/v0.3.0-261130-3ef745b/alpine.erofs",
     });
   });
 

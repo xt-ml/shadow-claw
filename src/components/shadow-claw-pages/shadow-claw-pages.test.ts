@@ -3016,5 +3016,50 @@ describe("shadow-claw-pages", () => {
         window.location.hash = originalHash;
       }
     });
+    it("renders a hidden data-terminal-slot, upgrades legacy DSD shadowRoot, and dispatches shadow-claw-terminal-slot-ready on connect", async () => {
+      const component = new ShadowClawPages();
+      const eventSpy = jest.fn();
+      component.addEventListener("shadow-claw-terminal-slot-ready", eventSpy);
+
+      const slot = component.shadowRoot?.querySelector(
+        "[data-terminal-slot]",
+      ) as HTMLElement | null;
+      expect(slot).not.toBeNull();
+      expect(slot?.hasAttribute("hidden")).toBe(true);
+
+      document.body.appendChild(component);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(eventSpy).toHaveBeenCalledTimes(1);
+      const evt = eventSpy.mock.calls[0][0] as CustomEvent;
+      expect(evt.bubbles).toBe(true);
+      expect(evt.composed).toBe(true);
+      document.body.removeChild(component);
+
+      // Simulate legacy pre-rendered DSD shadowRoot without [data-terminal-slot]
+      const legacy = new ShadowClawPages();
+      legacy.shadowRoot?.querySelector("[data-terminal-slot]")?.remove();
+      expect(
+        legacy.shadowRoot?.querySelector("[data-terminal-slot]"),
+      ).toBeNull();
+
+      const legacyEventSpy = jest.fn();
+      legacy.addEventListener(
+        "shadow-claw-terminal-slot-ready",
+        legacyEventSpy,
+      );
+      document.body.appendChild(legacy);
+      await new Promise((r) => setTimeout(r, 0));
+
+      const injectedSlot = legacy.shadowRoot?.querySelector(
+        "[data-terminal-slot]",
+      ) as HTMLElement | null;
+      expect(injectedSlot).not.toBeNull();
+      expect(injectedSlot?.hasAttribute("hidden")).toBe(true);
+      expect(
+        injectedSlot?.nextElementSibling?.classList.contains("pages__content"),
+      ).toBe(true);
+      expect(legacyEventSpy).toHaveBeenCalledTimes(1);
+      document.body.removeChild(legacy);
+    });
   });
 });

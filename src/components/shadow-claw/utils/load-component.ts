@@ -15,6 +15,8 @@ const componentLoaders: Record<string, () => Promise<unknown>> = {
     import("../../shadow-claw-file-viewer/shadow-claw-file-viewer.js"),
   "pdf-viewer": () =>
     import("../../shadow-claw-pdf-viewer/shadow-claw-pdf-viewer.js"),
+  "x11-window": () =>
+    import("../../shadow-claw-x11-window/shadow-claw-x11-window.js"),
 };
 
 const loadingPromises = new Map<string, Promise<void>>();

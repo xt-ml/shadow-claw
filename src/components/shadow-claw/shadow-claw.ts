@@ -1,6 +1,9 @@
 import type { Orchestrator } from "../../core/orchestrator/orchestrator.js";
 
+import { CONFIG_KEYS } from "../../config/config.js";
 import { ShadowClawDatabase, setDB } from "../../db/db.js";
+import { getConfig } from "../../db/get-config.js";
+import { parseBooleanConfig } from "../../utils/parse-boolean-config.js";
 
 import { VMStatus } from "../../shell/vm.js";
 
@@ -24,6 +27,7 @@ import { handleOrchestratorAskUser } from "./utils/handle-orchestrator-ask-user.
 import { handleOrchestratorOpenFile } from "./utils/handle-orchestrator-open-file.js";
 import { handleOrchestratorProviderHelp } from "./utils/handle-orchestrator-provider-help.js";
 import { handleOrchestratorRoomInvite } from "./utils/handle-orchestrator-room-invite.js";
+import { handleOrchestratorX11Connection } from "./utils/handle-orchestrator-x11-connection.js";
 import { handleShadowClawNavigate } from "./utils/handle-shadow-claw-navigate.js";
 import { historyState } from "./utils/history-state.js";
 import { loadPagesSidebarVisibilityPreference } from "./utils/load-pages-sidebar-visibility-preference.js";
@@ -37,7 +41,10 @@ import { updateHeaderMainToggle } from "./utils/update-header-main-toggle.js";
 import { updateTerminalToggle } from "./utils/update-terminal-toggle.js";
 
 import type { RoomInvitePayload } from "../../subsystems/channels/peer-protocol.js";
-import type { OpenFilePayload } from "../../subsystems/worker/types.js";
+import type {
+  OpenFilePayload,
+  VMX11ConnectionPayload,
+} from "../../subsystems/worker/types.js";
 import type { AppDialogOptions } from "../../ui/types.js";
 import type { ShadowClawTerminal } from "../shadow-claw-terminal/shadow-claw-terminal.js";
 import type { ProviderHelpType } from "../types.js";
@@ -87,6 +94,7 @@ export class ShadowClaw extends ShadowClawElement {
   };
 
   vmStatusCleanup: (() => void) | null = null;
+  vmX11Cleanup: (() => void) | null = null;
 
   constructor() {
     super();
@@ -327,6 +335,11 @@ export class ShadowClaw extends ShadowClawElement {
       this.vmStatusCleanup = null;
     }
 
+    if (this.vmX11Cleanup) {
+      this.vmX11Cleanup();
+      this.vmX11Cleanup = null;
+    }
+
     if (this.appLifecycleCleanup) {
       this.appLifecycleCleanup();
       this.appLifecycleCleanup = null;
@@ -521,23 +534,6 @@ export class ShadowClaw extends ShadowClawElement {
     const vmStatusListener = (status: VMStatus) => {
       this.vmStatus = status;
 
-      // When WebVM is unavailable (for example mode = disabled), force-close
-      // the panel before hiding the toggle so the UI cannot get stuck open.
-      if (status.error && this.terminalVisible) {
-        this.terminalVisible = false;
-        if (this.terminalElement) {
-          this.terminalElement.hidden = true;
-        }
-
-        scheduleTerminalPlacement(
-          this.shadowRoot,
-          this.currentPage,
-          this.terminalElement,
-          this.terminalVisible,
-          this.terminalPlacementFrame,
-        );
-      }
-
       updateTerminalToggle(
         this.shadowRoot,
         this.currentPage,
@@ -559,6 +555,48 @@ export class ShadowClaw extends ShadowClawElement {
 
     this.vmStatusCleanup = () => {
       this.orchestrator.events.off?.("vm-status", vmStatusListener);
+    };
+
+    const vmX11Listener = (payload: VMX11ConnectionPayload) => {
+      void Promise.resolve(
+        this.db
+          ? getConfig(this.db, CONFIG_KEYS.VM_X11_BACKDROP).catch(
+              () => undefined,
+            )
+          : undefined,
+      )
+        .then((backdropRaw) =>
+          handleOrchestratorX11Connection(
+            this.shadowRoot,
+            payload,
+            undefined,
+            parseBooleanConfig(backdropRaw) === true,
+          ),
+        )
+        .catch((err) => {
+          console.warn("[WebVM] Failed to attach X11 connection:", err);
+        });
+    };
+
+    const vmX11BackdropListener = (payload?: { enabled?: boolean }) => {
+      const x11Host = this.shadowRoot?.querySelector(
+        "shadow-claw-x11-window",
+      ) as { setBackdropEnabled?: (enabled: boolean) => void } | null;
+      x11Host?.setBackdropEnabled?.(Boolean(payload?.enabled));
+    };
+
+    this.orchestrator.events.on?.("vm-x11-connection", vmX11Listener);
+    this.orchestrator.events.on?.(
+      "vm-x11-backdrop-change",
+      vmX11BackdropListener,
+    );
+
+    this.vmX11Cleanup = () => {
+      this.orchestrator.events.off?.("vm-x11-connection", vmX11Listener);
+      this.orchestrator.events.off?.(
+        "vm-x11-backdrop-change",
+        vmX11BackdropListener,
+      );
     };
 
     // Bridge worker tool events to UI actions.

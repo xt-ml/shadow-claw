@@ -1,20 +1,39 @@
 import { handleMessage } from "./agent.js";
-import { CONFIG_KEYS, DEFAULT_VM_BOOT_HOST } from "../config/config.js";
+import {
+  CONFIG_KEYS,
+  DEFAULT_VM_BOOT_HOST,
+  DEFAULT_VM_BOOT_MODE,
+} from "../config/config.js";
 import { getConfig } from "../db/get-config.js";
 import { openDatabase } from "../db/open-database.js";
+import { parseBooleanConfig } from "../utils/parse-boolean-config.js";
+import { DEFAULT_UNKERNEL_ASSET_BASE_URL } from "../shell/unkernel-assets.js";
 
 import {
   bootVM,
+  getVMBootModePreference,
   getVMBootModeRevision,
+  getVMStatus,
   normalizeVMEngine,
+  setVMAllowFullInternetAccessPreference,
   setVMBootHostPreference,
   setVMBootModePreference,
   setVMEnginePreference,
   setVMNetworkRelayURLPreference,
   setVMUnkernelAssetBaseUrlPreference,
+  setVMUnkernelDataDiskModePreference,
+  setVMUnkernelDataDiskSizeGiBPreference,
+  setVMUnkernelGatewayUrlPreference,
+  setVMUnkernelMemoryMiBPreference,
+  setVMUnkernelNetModePreference,
+  setVMUnkernelWispUrlPreference,
+  setVMX11EnabledPreference,
+  setVMX11TransportPreference,
+  shutdownVM,
   subscribeVMStatus,
+  subscribeVMX11Connection,
 } from "../shell/vm.js";
-import type { VMBootMode } from "../shell/vm.js";
+import type { VMBootMode, VMStatus } from "../shell/vm.js";
 
 /**
  * ShadowClaw Agent Worker
@@ -24,11 +43,33 @@ import type { VMBootMode } from "../shell/vm.js";
  * Communicates with the main thread via postMessage.
  */
 
+let vmStatusHydrated = false;
+let latestVMStatus: VMStatus | null = null;
+const explicitSetVmModeKeys = new Set<string>();
+
 subscribeVMStatus((status) => {
+  latestVMStatus = status;
+  if (!vmStatusHydrated) {
+    return;
+  }
+
   self.postMessage({
     type: "vm-status",
     payload: status,
   });
+});
+
+subscribeVMX11Connection?.((port, meta) => {
+  (self.postMessage as (message: unknown, transfer?: Transferable[]) => void)(
+    {
+      type: "vm-x11-connection",
+      payload: {
+        ...meta,
+        port,
+      },
+    },
+    [port],
+  );
 });
 
 // Hydrate persisted VM config before dispatching worker messages (except
@@ -39,50 +80,166 @@ const vmConfigReady: Promise<VMBootMode | null> = (async () => {
   try {
     const initialBootModeRevision = getVMBootModeRevision?.();
     const db = await openDatabase();
-    const stored = await getConfig(db, CONFIG_KEYS.VM_BOOT_MODE);
+    const [
+      stored,
+      storedEngine,
+      unkernelAssetBaseUrlRaw,
+      bootHostRaw,
+      networkRelayUrl,
+      allowInternetRaw,
+      unkernelNetMode,
+      unkernelWispUrl,
+      unkernelGatewayUrl,
+      unkernelMemoryMiB,
+      unkernelDataDiskMode,
+      unkernelDataDiskSizeGiB,
+      x11EnabledRaw,
+      x11TransportRaw,
+    ] = await Promise.all([
+      getConfig(db, CONFIG_KEYS.VM_BOOT_MODE),
+      getConfig(db, CONFIG_KEYS.VM_ENGINE),
+      getConfig(db, CONFIG_KEYS.VM_UNKERNEL_ASSET_BASE_URL),
+      getConfig(db, CONFIG_KEYS.VM_BOOT_HOST),
+      getConfig(db, CONFIG_KEYS.VM_NETWORK_RELAY_URL),
+      getConfig(db, CONFIG_KEYS.VM_BASH_FULL_INTERNET_ACCESS),
+      CONFIG_KEYS.VM_UNKERNEL_NET_MODE
+        ? getConfig(db, CONFIG_KEYS.VM_UNKERNEL_NET_MODE)
+        : Promise.resolve(undefined),
+      CONFIG_KEYS.VM_UNKERNEL_WISP_URL
+        ? getConfig(db, CONFIG_KEYS.VM_UNKERNEL_WISP_URL)
+        : Promise.resolve(undefined),
+      CONFIG_KEYS.VM_UNKERNEL_GATEWAY_URL
+        ? getConfig(db, CONFIG_KEYS.VM_UNKERNEL_GATEWAY_URL)
+        : Promise.resolve(undefined),
+      CONFIG_KEYS.VM_UNKERNEL_MEMORY_MIB
+        ? getConfig(db, CONFIG_KEYS.VM_UNKERNEL_MEMORY_MIB)
+        : Promise.resolve(undefined),
+      CONFIG_KEYS.VM_UNKERNEL_DATA_DISK_MODE
+        ? getConfig(db, CONFIG_KEYS.VM_UNKERNEL_DATA_DISK_MODE)
+        : Promise.resolve(undefined),
+      CONFIG_KEYS.VM_UNKERNEL_DATA_DISK_SIZE_GIB
+        ? getConfig(db, CONFIG_KEYS.VM_UNKERNEL_DATA_DISK_SIZE_GIB)
+        : Promise.resolve(undefined),
+      CONFIG_KEYS.VM_X11_ENABLED
+        ? getConfig(db, CONFIG_KEYS.VM_X11_ENABLED)
+        : Promise.resolve(undefined),
+      CONFIG_KEYS.VM_X11_TRANSPORT
+        ? getConfig(db, CONFIG_KEYS.VM_X11_TRANSPORT)
+        : Promise.resolve(undefined),
+    ]);
+
     const mode: VMBootMode =
       stored === "disabled" ||
       stored === "9p" ||
       stored === "ext2" ||
       stored === "auto"
         ? stored
-        : "disabled";
+        : DEFAULT_VM_BOOT_MODE;
 
-    const storedEngine = await getConfig(db, CONFIG_KEYS.VM_ENGINE);
     const engine = normalizeVMEngine(storedEngine);
 
-    const unkernelAssetBaseUrlRaw = await getConfig(
-      db,
-      CONFIG_KEYS.VM_UNKERNEL_ASSET_BASE_URL,
-    );
     const unkernelAssetBaseUrl =
       typeof unkernelAssetBaseUrlRaw === "string"
         ? unkernelAssetBaseUrlRaw
-        : DEFAULT_VM_BOOT_HOST;
+        : DEFAULT_UNKERNEL_ASSET_BASE_URL;
 
-    const bootHostRaw = await getConfig(db, CONFIG_KEYS.VM_BOOT_HOST);
     const bootHost =
       typeof bootHostRaw === "string" ? bootHostRaw : DEFAULT_VM_BOOT_HOST;
 
-    const networkRelayUrl = await getConfig(
-      db,
-      CONFIG_KEYS.VM_NETWORK_RELAY_URL,
-    );
+    const allowFullInternetAccess =
+      parseBooleanConfig(allowInternetRaw) === true;
 
-    if (getVMBootModeRevision?.() !== initialBootModeRevision) {
-      return null;
+    const modeWasExplicitlySet =
+      explicitSetVmModeKeys.has("mode") ||
+      getVMBootModeRevision?.() !== initialBootModeRevision;
+
+    if (!modeWasExplicitlySet) {
+      setVMBootModePreference(mode);
+    }
+    if (!explicitSetVmModeKeys.has("engine")) {
+      setVMEnginePreference(engine);
+    }
+    if (!explicitSetVmModeKeys.has("unkernelAssetBaseUrl")) {
+      setVMUnkernelAssetBaseUrlPreference(unkernelAssetBaseUrl);
+    }
+    if (!explicitSetVmModeKeys.has("bootHost")) {
+      setVMBootHostPreference(bootHost);
+    }
+    if (!explicitSetVmModeKeys.has("networkRelayUrl")) {
+      setVMNetworkRelayURLPreference(networkRelayUrl);
+    }
+    if (!explicitSetVmModeKeys.has("allowFullInternetAccess")) {
+      setVMAllowFullInternetAccessPreference(allowFullInternetAccess);
+    }
+    if (!explicitSetVmModeKeys.has("unkernelNetMode")) {
+      setVMUnkernelNetModePreference(unkernelNetMode);
+    }
+    if (!explicitSetVmModeKeys.has("unkernelWispUrl")) {
+      setVMUnkernelWispUrlPreference(unkernelWispUrl);
+    }
+    if (!explicitSetVmModeKeys.has("unkernelGatewayUrl")) {
+      setVMUnkernelGatewayUrlPreference(unkernelGatewayUrl);
+    }
+    if (!explicitSetVmModeKeys.has("unkernelMemoryMiB")) {
+      setVMUnkernelMemoryMiBPreference(unkernelMemoryMiB);
+    }
+    if (!explicitSetVmModeKeys.has("unkernelDataDiskMode")) {
+      setVMUnkernelDataDiskModePreference(unkernelDataDiskMode);
+    }
+    if (!explicitSetVmModeKeys.has("unkernelDataDiskSizeGiB")) {
+      setVMUnkernelDataDiskSizeGiBPreference(unkernelDataDiskSizeGiB);
+    }
+    if (!explicitSetVmModeKeys.has("x11Enabled")) {
+      setVMX11EnabledPreference?.(parseBooleanConfig(x11EnabledRaw) !== false);
+    }
+    if (!explicitSetVmModeKeys.has("x11Transport")) {
+      setVMX11TransportPreference?.(x11TransportRaw);
     }
 
-    setVMEnginePreference(engine);
-    setVMUnkernelAssetBaseUrlPreference(unkernelAssetBaseUrl);
-    setVMBootModePreference(mode);
-    setVMBootHostPreference(bootHost);
-    setVMNetworkRelayURLPreference(networkRelayUrl);
+    if (modeWasExplicitlySet) {
+      const hydratedNeedsReboot =
+        (!explicitSetVmModeKeys.has("allowFullInternetAccess") &&
+          allowFullInternetAccess) ||
+        (!explicitSetVmModeKeys.has("unkernelNetMode") &&
+          typeof unkernelNetMode === "string") ||
+        (!explicitSetVmModeKeys.has("unkernelDataDiskMode") &&
+          typeof unkernelDataDiskMode === "string") ||
+        (!explicitSetVmModeKeys.has("unkernelAssetBaseUrl") &&
+          typeof unkernelAssetBaseUrlRaw === "string");
+      if (hydratedNeedsReboot) {
+        const currentStatus = getVMStatus?.();
+        if (
+          (currentStatus?.booting || currentStatus?.ready) &&
+          getVMBootModePreference?.() !== "disabled"
+        ) {
+          void Promise.resolve(shutdownVM?.())
+            .then(() => {
+              if (getVMBootModePreference?.() !== "disabled") {
+                return bootVM();
+              }
+            })
+            .catch((err) => {
+              console.warn("[WebVM] Post-hydration VM reboot failed:", err);
+            });
+        }
+      }
+      return null;
+    }
 
     return mode;
   } catch (err) {
     console.warn("[WebVM] Failed to hydrate VM config:", err);
     return null;
+  } finally {
+    if (!vmStatusHydrated) {
+      vmStatusHydrated = true;
+      if (latestVMStatus) {
+        self.postMessage({
+          type: "vm-status",
+          payload: latestVMStatus,
+        });
+      }
+    }
   }
 })();
 
@@ -146,7 +303,23 @@ function showInfo(message: string, duration: number) {
 (globalThis as any).showInfo = showInfo;
 
 self.onmessage = async (event) => {
-  if (event?.data?.type !== "set-vm-mode") {
+  if (event?.data?.type === "set-vm-mode") {
+    const payload = event.data.payload;
+    const hasExplicitMode =
+      payload &&
+      typeof payload === "object" &&
+      Object.prototype.hasOwnProperty.call(payload, "mode");
+    if (payload && typeof payload === "object") {
+      for (const key of Object.keys(payload)) {
+        explicitSetVmModeKeys.add(key);
+      }
+    }
+    if (hasExplicitMode) {
+      vmStatusHydrated = true;
+    } else {
+      await vmConfigReady;
+    }
+  } else {
     await vmConfigReady;
   }
 

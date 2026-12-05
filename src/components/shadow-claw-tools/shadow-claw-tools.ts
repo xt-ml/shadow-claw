@@ -110,31 +110,6 @@ export class ShadowClawTools extends ShadowClawElement {
         showInfo("All tools disabled");
       });
 
-    // Shared full internet access toggle listener
-    const internetAccessToggle = root.querySelector(
-      ".tools__internet-access-toggle",
-    ) as HTMLInputElement | null;
-    if (internetAccessToggle) {
-      internetAccessToggle.addEventListener("change", async () => {
-        const next = internetAccessToggle.checked;
-        try {
-          await orchestratorStore.setVMBashFullInternetAccess(db, next);
-          showInfo(
-            next
-              ? "Full internet access enabled for Bash and JavaScript tools"
-              : "Full internet access disabled for Bash and JavaScript tools",
-          );
-        } catch (err) {
-          internetAccessToggle.checked = !next;
-          showError(
-            `Failed to update internet access setting: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
-        }
-      });
-    }
-
     // Web Search toggle
     const webSearchUseProxyToggle = root.querySelector(
       ".tools__websearch-proxy-toggle",
@@ -714,19 +689,6 @@ export class ShadowClawTools extends ShadowClawElement {
         this.updateToolList(db);
       }),
     );
-
-    const internetAccessToggle = root.querySelector(
-      ".tools__internet-access-toggle",
-    ) as HTMLInputElement | null;
-
-    if (internetAccessToggle) {
-      this.addCleanup(
-        effect(() => {
-          internetAccessToggle.checked =
-            orchestratorStore.vmBashFullInternetAccess;
-        }),
-      );
-    }
 
     // Web Search reactive effects
     const webSearchProxyToggle = root.querySelector(

@@ -57,6 +57,28 @@ slug: "shadow-claw-pages"
       agent.
     </li>
   </ul>
+  <h3 id="how-to-use-webvm-and-x11">How to use WebVM &amp; X11 GUI Apps</h3>
+  <ul>
+    <li>
+      In "<a href="/settings">Settings</a>" &rarr;
+      <strong>Environment</strong> &rarr; <strong>WebVM</strong>, select and
+      save <strong>Boot Mode: Auto</strong> to enable WebVM.
+      <strong>Unkernel</strong> and
+      <strong>X11 Display Forwarding (GUI apps)</strong> are the defaults (with
+      an optional <strong>X11 Desktop Backdrop</strong> toggle, off by default
+      so ShadowClaw stays visible and interactive behind floating windows).
+    </li>
+    <li>
+      In <strong>Settings</strong> &rarr; <strong>Networking</strong>, enable
+      <strong>Allow full internet access</strong> once to install packages onto
+      the persistent <code>kwdata</code> disk, then open the floating Alpine
+      Console from the header on any view and run <code>xeyes</code>,
+      <code>xclock</code>, or <code>xcalc</code> to launch GUI apps inside
+      browser dialog canvases (switch <strong>X11 Transport</strong> to
+      <strong>Unix Socket</strong> in <strong>Settings</strong> &rarr;
+      <strong>WebVM</strong> if an app requires <code>DISPLAY=:0</code>).
+    </li>
+  </ul>
   <h2 id="further-information">Further information</h2>
   <ul>
     <li>

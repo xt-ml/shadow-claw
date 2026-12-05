@@ -976,6 +976,26 @@ describe("handleWorkerMessage", () => {
       "vm-terminal-error",
       { error: "err" },
     );
+
+    const fakePort = {} as MessagePort;
+    await send({
+      type: "vm-x11-connection",
+      payload: {
+        connectionId: "x11-1",
+        display: 0,
+        vsockPort: 6000,
+        port: fakePort,
+      },
+    });
+    expect(mockOrchestrator.events.emit).toHaveBeenCalledWith(
+      "vm-x11-connection",
+      {
+        connectionId: "x11-1",
+        display: 0,
+        vsockPort: 6000,
+        port: fakePort,
+      },
+    );
   });
 
   it("handles mcp-reauth-required success, retry action, and popup success/failure", async () => {

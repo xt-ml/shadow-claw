@@ -3,6 +3,25 @@
     <h3>🌐 Networking</h3>
     <div class="form-group">
       <div class="form-toggle">
+        <input
+          data-setting="internet-access-toggle"
+          id="internet-access-toggle"
+          type="checkbox"
+        />
+        <label class="form-label" for="internet-access-toggle">
+          Allow full internet access
+        </label>
+      </div>
+      <div class="form-helper">
+        Applies to both WebVM backends (Unkernel and v86), the
+        <strong>just-bash</strong> shell emulator, and the
+        <strong>bash</strong> and <strong>javascript</strong> tools. When
+        disabled, external network access is restricted across VMs and tools.
+      </div>
+    </div>
+
+    <div class="form-group">
+      <div class="form-toggle">
         <input data-setting="proxy-toggle" id="proxy-toggle" type="checkbox" />
         <label class="form-label" for="proxy-toggle"> Use CORS Proxy </label>
       </div>

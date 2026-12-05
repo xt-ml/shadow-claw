@@ -1,6 +1,7 @@
 import { DEFAULT_GROUP_ID } from "../../../config/config.js";
 
 import { applyAnchorWithRetry } from "./apply-anchor-with-retry.js";
+import { ensureComponentLoaded } from "./load-component.js";
 import { showPage } from "./show-page.js";
 import { syncSlottedSidebarActiveLinks } from "./sync-slotted-sidebar-active-links.js";
 
@@ -9,6 +10,7 @@ import type { ShadowClawAppRoute } from "../../../core/app-routes.js";
 import type { FileViewerStore } from "../../../stores/file-viewer.js";
 import type { OrchestratorStore } from "../../../stores/orchestrator.js";
 import type { ShadowClaw } from "../shadow-claw.js";
+import type { ShadowClawSettings } from "../../shadow-claw-settings/shadow-claw-settings.js";
 
 export async function applyRoute(
   shadow: ShadowRoot | null,
@@ -63,6 +65,18 @@ export async function applyRoute(
       showPage(shadow, shadowClaw, db, oStore, resolvedPage, true, false);
     } else {
       showPage(shadow, shadowClaw, db, oStore, resolvedPage);
+    }
+  }
+
+  if (resolvedPage === "settings" && anchor) {
+    await ensureComponentLoaded("settings");
+    if (shadowClaw.currentPage === "settings") {
+      await applyAnchorWithRetry(() => {
+        const settings = shadow?.querySelector<ShadowClawSettings>(
+          "shadow-claw-settings",
+        );
+        return settings?.handleAnchorNavigation(anchor) ?? false;
+      });
     }
   }
 

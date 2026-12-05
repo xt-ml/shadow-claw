@@ -28,16 +28,27 @@ describe("updateTerminalToggle", () => {
     });
   });
 
-  it("should set error state and hide if page is not chat or files", () => {
-    updateTerminalToggle(shadowRoot, "settings", true, {
-      ready: true,
-      booting: false,
-      bootAttempted: false,
-    });
+  it("shows the toggle on every route, including settings subpages", () => {
+    for (const page of [
+      "pages",
+      "chat",
+      "tasks",
+      "files",
+      "settings",
+      "tools",
+      "channels",
+      "unknown",
+    ]) {
+      updateTerminalToggle(shadowRoot, page, false, {
+        ready: true,
+        booting: false,
+        bootAttempted: false,
+      });
 
-    expect(button.hidden).toBe(true);
-    expect(button.classList.contains("hidden")).toBe(true);
-    expect(button.classList.contains("webvm-toggle--error")).toBe(true);
+      expect(button.hidden).toBe(false);
+      expect(button.classList.contains("hidden")).toBe(false);
+      expect(button.classList.contains("webvm-toggle--error")).toBe(false);
+    }
   });
 
   it("should set visible and ready classes", () => {

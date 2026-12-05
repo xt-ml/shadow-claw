@@ -2,7 +2,10 @@ export function getTerminalSlotForPage(
   shadow,
   page: string,
 ): HTMLElement | null {
-  if (!shadow || !["chat", "tasks", "files"].includes(page)) {
+  if (
+    !shadow ||
+    !["pages", "chat", "tasks", "files", "settings"].includes(page)
+  ) {
     return null;
   }
 
@@ -12,7 +15,7 @@ export function getTerminalSlotForPage(
   }
 
   const child = pageEl.querySelector(
-    "shadow-claw-chat, shadow-claw-tasks, shadow-claw-files",
+    "shadow-claw-pages, shadow-claw-chat, shadow-claw-tasks, shadow-claw-files, shadow-claw-settings",
   );
 
   const slot =

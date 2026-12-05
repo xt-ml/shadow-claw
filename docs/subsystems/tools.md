@@ -90,7 +90,7 @@ Saved profiles can specify a `providerId`. When the orchestrator switches to a m
 The dedicated **Tool Configuration** view (`<shadow-claw-tools>`, accessible via `/settings/tool-configuration` or `/tools`) provides centralized management for all agent tools and execution settings:
 
 - **Profiles & Toggles**: Select from built-in or custom profiles, or enable/disable individual tools granularly.
-- **Internet Access Control**: Shared toggle (`vm_bash_full_internet_access`) controlling whether the `bash` and `javascript` sandbox environments have full public network access.
+- **Internet Access Control**: Controlled in **Settings → Networking → Allow full internet access** (`vm_bash_full_internet_access`), shared across WebVM (Unkernel and v86), `just-bash`, and the `bash` and `javascript` tool sandboxes.
 - **Search Files Tuning**:
   - `search_files_max_file_bytes`: Maximum file size in bytes to search (defaults to 1MB). Larger files are skipped to avoid excessive memory usage.
   - `search_files_max_files_visited`: Maximum count of files visited before stopping the search traversal (defaults to 10,000 files).
@@ -178,8 +178,8 @@ npx shadow-claw agent tool read_file '{"path":"README.md"}' -q | wc -l
 
 ### Execution tools
 
-- **`bash`** — Prefers WebVM, falls back to JS shell (see [WebVM](vm.md) and [Shell](shell.md))
-- **`javascript`** — Sandboxed strict-mode via `sandboxedEval()` (`src/worker/utils/sandboxed-eval.ts`). Code automatically evaluates single expressions without explicit `return` keywords by wrapping them as `return (<expression>);`. No DOM, `eval`, or `Function`. Network `fetch` is enabled/disabled by the shared Tool Configuration -> Internet Access toggle.
+- **`bash`** — Uses `just-bash` by default; when WebVM is enabled, prefers it and falls back to `just-bash` if unavailable (see [WebVM](vm.md) and [Shell](shell.md))
+- **`javascript`** — Sandboxed strict-mode via `sandboxedEval()` (`src/worker/utils/sandboxed-eval.ts`). Code automatically evaluates single expressions without explicit `return` keywords by wrapping them as `return (<expression>);`. No DOM, `eval`, or `Function`. Network `fetch` is enabled/disabled by the shared **Settings → Networking → Allow full internet access** toggle.
 
 ### Web tools
 

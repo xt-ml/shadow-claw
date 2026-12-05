@@ -7,6 +7,22 @@ export function toggleTerminalVisibility(
   shadow: ShadowRoot | null,
   shadowClaw: ShadowClaw,
 ) {
+  const maybeFloatingTerminal = shadowClaw.terminalElement as
+    | (typeof shadowClaw.terminalElement & {
+        isMinimized?: () => boolean;
+        showWindow?: () => void;
+      })
+    | null;
+
+  if (
+    shadowClaw.terminalVisible &&
+    typeof maybeFloatingTerminal?.isMinimized === "function" &&
+    maybeFloatingTerminal.isMinimized()
+  ) {
+    maybeFloatingTerminal.showWindow?.();
+    return;
+  }
+
   shadowClaw.terminalVisible = !shadowClaw.terminalVisible;
 
   updateTerminalToggle(

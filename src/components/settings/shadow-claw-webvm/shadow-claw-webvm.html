@@ -2,134 +2,373 @@
   <div class="settings-section">
     <h3>🖥️ WebVM</h3>
     <div class="vm-status-summary" data-role="vm-status-summary">
-      Backend: Unkernel — Disabled (using JavaScript Bash Emulator)
-    </div>
-
-    <div class="form-group">
-      <label class="form-label">WebVM Backend</label>
-      <select class="form-select" data-setting="vm-engine-select">
-        <option value="unkernel">
-          Unkernel (Default — Linux in WebAssembly, requires JSPI)
-        </option>
-        <option value="v86">v86 (Compatibility — x86 PC emulator)</option>
-      </select>
-      <div class="form-helper">
-        Unkernel is the default Linux backend (requires Chrome/Edge 137+,
-        Firefox 153+, or Safari 27+ with WebAssembly JSPI). Select v86 for
-        browsers without JSPI or compatibility with x86 disk images.
-      </div>
-      <button class="save-btn save-btn--inline" data-action="save-vm-engine">
-        💾 Save WebVM Backend
-      </button>
+      Backend: JavaScript Bash Emulator
     </div>
 
     <div class="form-group">
       <label class="form-label">Boot Mode</label>
       <select class="form-select" data-setting="vm-boot-mode-select">
-        <option value="disabled">
-          Disabled (Use JavaScript Bash Emulator)
+        <option value="disabled" selected>
+          Disabled (JavaScript Bash Emulator)
         </option>
         <option value="auto">Auto (Prefer 9p, fallback to ext2)</option>
         <option value="ext2">ext2 / hda</option>
         <option value="9p">9p / VirtFS</option>
       </select>
       <div class="form-helper">
-        Disabled is the default and uses the JavaScript Bash Emulator. Auto
-        enables WebVM (Unkernel boots Alpine over 9p; v86 prefers 9p with ext2
-        fallback). Selecting 9p or ext2 forces that v86 image mode.
+        JavaScript Bash Emulator is the default. Auto lazy-boots WebVM on demand
+        (Unkernel boots Alpine over 9p; v86 prefers 9p with ext2 fallback).
+        Selecting 9p or ext2 forces that v86 image mode. Select and save an
+        enabled mode to use WebVM.
       </div>
       <button class="save-btn save-btn--inline" data-action="save-vm-boot-mode">
         💾 Save WebVM Mode
       </button>
     </div>
 
-    <div class="form-group">
-      <label class="form-label">Default Bash Timeout (seconds)</label>
-      <input
-        class="form-input"
-        data-setting="vm-bash-timeout-input"
-        max="1800"
-        min="1"
-        step="1"
-        type="number"
-        value="120"
-      />
-      <div class="form-helper">
-        Used when a bash tool call does not pass an explicit timeout. Range: 1
-        to 1800 seconds.
-      </div>
-      <button
-        class="save-btn save-btn--inline"
-        data-action="save-vm-bash-timeout"
-      >
-        💾 Save Bash Timeout
-      </button>
-    </div>
-
-    <div data-engine-group="unkernel">
+    <fieldset
+      aria-label="WebVM dependent settings"
+      class="vm-dependent-settings"
+      data-role="vm-dependent-settings"
+      disabled
+    >
       <div class="form-group">
-        <label class="form-label">Boot Asset Host (Unkernel)</label>
-        <input
-          class="form-input"
-          data-setting="vm-unkernel-asset-base-url-input"
-          placeholder="Auto (use current deployment host)"
-          type="url"
-          value="http://localhost:8888"
-        />
+        <label class="form-label">WebVM Backend</label>
+        <select class="form-select" data-setting="vm-engine-select">
+          <option value="unkernel">
+            Unkernel (Default — Linux in WebAssembly, requires JSPI)
+          </option>
+          <option value="v86">v86 (Compatibility — x86 PC emulator)</option>
+        </select>
         <div class="form-helper">
-          Unkernel only. Leave empty to use this app's deployed host. Expects
-          files under /assets/v0.3.0-261130-3ef745b/ (web.mjs, unkernel.wasm,
-          alpine.erofs).
+          Unkernel is the default Linux backend (requires Chrome/Edge 137+,
+          Firefox 153+, or Safari 27+ with WebAssembly JSPI). Select v86 for
+          browsers without JSPI or compatibility with x86 disk images.
         </div>
-        <button
-          class="save-btn save-btn--inline"
-          data-action="save-vm-unkernel-asset-base-url"
-        >
-          💾 Save Boot Host
-        </button>
-      </div>
-    </div>
-
-    <div data-engine-group="v86">
-      <div class="form-group">
-        <label class="form-label">Boot Asset Host (v86 compatibility)</label>
-        <!-- https://xt-ml.github.io/v86 -->
-        <input
-          class="form-input"
-          data-setting="vm-boot-host-input"
-          placeholder="Auto (use current deployment host)"
-          type="url"
-          value="${DEFAULT_VM_BOOT_HOST}"
-        />
-        <div class="form-helper">
-          v86 only. Leave empty to use this app's deployed host.
-        </div>
-        <button
-          class="save-btn save-btn--inline"
-          data-action="save-vm-boot-host"
-        >
-          💾 Save Boot Host
+        <button class="save-btn save-btn--inline" data-action="save-vm-engine">
+          💾 Save WebVM Backend
         </button>
       </div>
 
       <div class="form-group">
-        <label class="form-label">Network Relay URL (v86 compatibility)</label>
+        <label class="form-label">Default Bash Timeout (seconds)</label>
         <input
           class="form-input"
-          data-setting="vm-network-relay-url-input"
-          type="url"
-          value="wss://relay.widgetry.org/"
+          data-setting="vm-bash-timeout-input"
+          max="1800"
+          min="1"
+          step="1"
+          type="number"
+          value="120"
         />
         <div class="form-helper">
-          v86 only. Default is wss://relay.widgetry.org/. Use ws:// or wss://.
+          Used for both WebVM and JavaScript Bash Emulator when a bash tool call
+          does not pass an explicit timeout. Range: 1 to 1800 seconds.
         </div>
         <button
           class="save-btn save-btn--inline"
-          data-action="save-vm-network-relay-url"
+          data-action="save-vm-bash-timeout"
         >
-          💾 Save Relay URL
+          💾 Save Bash Timeout
         </button>
       </div>
-    </div>
+
+      <div data-engine-group="unkernel">
+        <div class="form-group">
+          <label class="form-label">Boot Asset Host (Unkernel)</label>
+          <input
+            class="form-input"
+            data-setting="vm-unkernel-asset-base-url-input"
+            placeholder="Auto (use current deployment host)"
+            type="url"
+            value="https://xt-ml.github.io/unkernel/"
+          />
+          <div class="form-helper">
+            Unkernel only. Leave empty to use this app's deployed host. Expects
+            files under /assets/v0.3.0-261130-3ef745b/ (web.mjs, unkernel.wasm,
+            alpine.erofs).
+          </div>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="save-vm-unkernel-asset-base-url"
+          >
+            💾 Save Boot Host
+          </button>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Network Mode (Unkernel)</label>
+          <select
+            class="form-select"
+            data-setting="vm-unkernel-net-mode-select"
+          >
+            <option value="auto">
+              Auto (Local Gateway/Wisp if available, else Alpine packages)
+            </option>
+            <option value="gateway">
+              Gateway (Local/Custom WS — real DNS, ping, half-close)
+            </option>
+            <option value="wisp">
+              Wisp v1 (Local/External Wisp WS — full TCP/TLS)
+            </option>
+            <option value="packages">
+              Packages only (Zero-server Alpine apk via fetchRoutes)
+            </option>
+            <option value="off">Offline (Loopback only)</option>
+          </select>
+          <div class="form-helper">
+            Unkernel only. Requires global Internet Access to be enabled in
+            Networking settings; remains offline while Internet Access is
+            disabled.
+          </div>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="save-vm-unkernel-net-mode"
+          >
+            💾 Save Network Mode
+          </button>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Wisp Server URL (Unkernel)</label>
+          <!-- wss://wisp.unkernel.dev:6680/ | ws://localhost:8888/ws/wisp -->
+          <input
+            class="form-input"
+            data-setting="vm-unkernel-wisp-url-input"
+            placeholder="Auto (local /ws/wisp when available)"
+            type="url"
+            value=""
+          />
+          <div class="form-helper">
+            Optional ws:// or wss:// Wisp v1 server URL. Leave empty to stay
+            unconfigured or auto-use local /ws/wisp when available.
+          </div>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="save-vm-unkernel-wisp-url"
+          >
+            💾 Save Wisp URL
+          </button>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Gateway Server URL (Unkernel)</label>
+          <!-- ws://localhost:8888/ws/gateway -->
+          <input
+            class="form-input"
+            data-setting="vm-unkernel-gateway-url-input"
+            placeholder="Auto (local /ws/gateway when available)"
+            type="url"
+            value=""
+          />
+          <div class="form-helper">
+            Optional ws:// or wss:// Gateway server URL. Leave empty to stay
+            unconfigured or auto-use local /ws/gateway when available.
+          </div>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="save-vm-unkernel-gateway-url"
+          >
+            💾 Save Gateway URL
+          </button>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Memory (Unkernel)</label>
+          <select
+            class="form-select"
+            data-setting="vm-unkernel-memory-mib-select"
+          >
+            <option value="auto">
+              Auto (up to 2048 MiB on desktop, 512 MiB on mobile)
+            </option>
+            <option value="256">256 MiB</option>
+            <option value="512">512 MiB</option>
+            <option value="1024">1024 MiB (1 GiB)</option>
+            <option value="2048">2048 MiB (2 GiB)</option>
+          </select>
+          <div class="form-helper">
+            Unkernel only. Untouched guest memory pages cost the host nothing;
+            higher RAM prevents OOM when running compilers or Node.js.
+          </div>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="save-vm-unkernel-memory-mib"
+          >
+            💾 Save Memory
+          </button>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Data Disk Mode (Unkernel)</label>
+          <select
+            class="form-select"
+            data-setting="vm-unkernel-data-disk-mode-select"
+          >
+            <option value="persistent">
+              Persistent (4 GiB+ ext4 overlay in IndexedDB, single-tab lock)
+            </option>
+            <option value="ephemeral">
+              Ephemeral (In-memory sparse ext4 overlay, resets on reload)
+            </option>
+            <option value="off">
+              RAM tmpfs only (Small root overlay, half of guest RAM)
+            </option>
+          </select>
+          <div class="form-helper">
+            Unkernel mounts the bundled ext4 data disk at /data for installed
+            packages and root filesystem changes.
+          </div>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="save-vm-unkernel-data-disk-mode"
+          >
+            💾 Save Data Disk Mode
+          </button>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Data Disk Size (Unkernel)</label>
+          <select
+            class="form-select"
+            data-setting="vm-unkernel-data-disk-size-gib-select"
+          >
+            <option value="4">4 GiB (Default)</option>
+            <option value="8">8 GiB</option>
+            <option value="16">16 GiB</option>
+            <option value="32">32 GiB</option>
+          </select>
+          <div class="form-helper">
+            Sparse virtual capacity clamped to browser storage quota. Disks grow
+            on the next boot and never shrink.
+          </div>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="save-vm-unkernel-data-disk-size"
+          >
+            💾 Save Disk Size
+          </button>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="reset-vm-unkernel-data-disk"
+            type="button"
+          >
+            🗑️ Reset Data Disk
+          </button>
+        </div>
+
+        <div class="form-group">
+          <div class="form-toggle">
+            <input
+              checked
+              data-setting="vm-x11-enabled-toggle"
+              id="vm-x11-enabled-toggle"
+              type="checkbox"
+            />
+            <label class="form-label" for="vm-x11-enabled-toggle">
+              X11 Display Forwarding (GUI apps)
+            </label>
+          </div>
+          <div class="form-helper">
+            Forwards X11 GUI apps over vsock into browser dialog canvases.
+            Enable Internet Access once in Settings → Networking, open the
+            Alpine Console, and run <code>xeyes</code>, <code>xclock</code>, or
+            <code>xcalc</code>.
+          </div>
+        </div>
+
+        <div class="form-group">
+          <div class="form-toggle">
+            <input
+              data-setting="vm-x11-backdrop-toggle"
+              id="vm-x11-backdrop-toggle"
+              type="checkbox"
+            />
+            <label class="form-label" for="vm-x11-backdrop-toggle">
+              X11 Desktop Backdrop (Black Background)
+            </label>
+          </div>
+          <div class="form-helper">
+            Off by default so ShadowClaw remains visible and interactive behind
+            floating or minimized X11 windows. Enable to darken the viewport
+            behind open X11 windows.
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">X11 Transport (Unkernel)</label>
+          <select class="form-select" data-setting="vm-x11-transport-select">
+            <option value="tcp">
+              Loopback TCP (Default — zero-setup DISPLAY=127.0.0.1:0 via BusyBox
+              nc)
+            </option>
+            <option value="unix">
+              Unix Socket (DISPLAY=:0 via /tmp/.X11-unix/X0 + socat)
+            </option>
+          </select>
+          <div class="form-helper">
+            Loopback TCP starts automatically at boot using Alpine's built-in
+            BusyBox <code>nc</code> so GUI commands work with zero setup. Switch
+            to Unix Socket if an app requires <code>DISPLAY=:0</code> (uses
+            <code>socat</code> via <code>x11-up</code>).
+          </div>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="save-vm-x11-transport"
+          >
+            💾 Save X11 Transport
+          </button>
+        </div>
+      </div>
+
+      <div data-engine-group="v86">
+        <div class="form-group">
+          <label class="form-label">Boot Asset Host (v86 compatibility)</label>
+          <!-- http://localhost:8888 -->
+          <input
+            class="form-input"
+            data-setting="vm-boot-host-input"
+            placeholder="Auto (use current deployment host)"
+            type="url"
+            value="https://xt-ml.github.io/v86/"
+          />
+          <div class="form-helper">
+            v86 only. Leave empty to use this app's deployed host.
+          </div>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="save-vm-boot-host"
+          >
+            💾 Save Boot Host
+          </button>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label"
+            >Network Relay URL (v86 compatibility)</label
+          >
+          <input
+            class="form-input"
+            data-setting="vm-network-relay-url-input"
+            placeholder="Auto (local /ws/wisp, fallback wss://relay.widgetry.org/)"
+            type="text"
+            value="wss://relay.widgetry.org/"
+          />
+          <div class="form-helper">
+            v86 only. Auto-probes local /ws/wisp (wisp://) when available and
+            gracefully degrades to wss://relay.widgetry.org/. Supports wisp://,
+            wisps://, ws://, wss://, or fetch. Requires global Internet Access
+            in Networking settings; remains offline while Internet Access is
+            disabled.
+          </div>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="save-vm-network-relay-url"
+          >
+            💾 Save Relay URL
+          </button>
+        </div>
+      </div>
+    </fieldset>
   </div>
 </template>

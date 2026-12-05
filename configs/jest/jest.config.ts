@@ -45,6 +45,12 @@ export default {
         "^highlight\\.js$": "<rootDir>/src/__mocks__/highlightjs.cjs",
         "^pdfjs-dist$": "<rootDir>/src/__mocks__/pdfjs-dist.cjs",
         "^just-bash$": "<rootDir>/src/__mocks__/just-bash.cjs",
+        "^@xterm/xterm$": "<rootDir>/src/__mocks__/xterm.cjs",
+        "^@xterm/xterm/css/xterm\\.css$":
+          "<rootDir>/src/__mocks__/xterm-css.cjs",
+        "^@xterm/xterm$": "<rootDir>/src/__mocks__/xterm.cjs",
+        "^@xterm/xterm/css/xterm\\.css$":
+          "<rootDir>/src/__mocks__/xterm-css.cjs",
       },
       testPathIgnorePatterns: [
         "/dist/",

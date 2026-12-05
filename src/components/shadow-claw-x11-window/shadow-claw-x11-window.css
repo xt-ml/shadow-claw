@@ -1,0 +1,320 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  font-family: var(--shadow-claw-font-sans);
+}
+
+:host {
+  display: contents;
+}
+
+.x11-windows {
+  display: contents;
+}
+
+.x11-dialog {
+  background: var(--shadow-claw-bg-secondary, #1e1e24);
+  border: 1px solid var(--shadow-claw-border-color, rgba(255, 255, 255, 0.16));
+  border-radius: var(--shadow-claw-radius-m, 0.75rem);
+  box-shadow: var(--shadow-claw-shadow-lg, 0 16px 40px rgba(0, 0, 0, 0.45));
+  color: var(--shadow-claw-text-primary, #f4f4f6);
+  inset: auto;
+  margin: 0;
+  max-height: calc(100dvh - 1rem);
+  max-width: calc(100vw - 1rem);
+  overflow: hidden;
+  padding: 0;
+  position: fixed;
+}
+
+.x11-dialog:is([open], :popover-open) {
+  display: flex;
+  flex-direction: column;
+}
+
+.x11-dialog__surface {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+}
+
+.x11-dialog__surface:fullscreen {
+  background: var(--shadow-claw-bg-secondary, #1e1e24);
+  display: flex;
+  flex-direction: column;
+  height: 100dvh !important;
+  width: 100vw !important;
+}
+
+.x11-dialog__surface:fullscreen::backdrop {
+  background: #000;
+}
+
+.x11-dialog__surface:fullscreen .x11-dialog__header {
+  cursor: default;
+}
+
+.x11-dialog::backdrop {
+  background: transparent;
+  pointer-events: none;
+}
+
+:host([backdrop]) .x11-dialog:not(.x11-dialog--minimized)::backdrop {
+  background: #000;
+}
+
+.x11-dialog:fullscreen::backdrop {
+  background: #000;
+}
+
+.x11-dialog--maximized {
+  border-radius: 0;
+  height: 100dvh;
+  inset: 0;
+  left: 0;
+  max-height: none;
+  max-width: none;
+  top: 0;
+  width: 100vw;
+}
+
+.x11-dialog--fullscreen,
+.x11-dialog:fullscreen {
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  height: 100dvh !important;
+  inset: 0 !important;
+  left: 0 !important;
+  max-height: none !important;
+  max-width: none !important;
+  top: 0 !important;
+  width: 100vw !important;
+}
+
+.x11-dialog:fullscreen {
+  height: 100% !important;
+  width: 100% !important;
+}
+
+.x11-dialog--minimized {
+  border-radius: var(--shadow-claw-radius-m, 0.75rem);
+  bottom: 0.5rem;
+  height: auto !important;
+  top: auto !important;
+  width: 13.75rem !important;
+}
+
+.x11-dialog--minimized .x11-dialog__body,
+.x11-dialog--minimized .x11-dialog__resize,
+.x11-dialog--maximized .x11-dialog__resize,
+.x11-dialog--fullscreen .x11-dialog__resize,
+.x11-dialog:fullscreen .x11-dialog__resize {
+  display: none;
+}
+
+.x11-dialog--minimized .x11-dialog__surface {
+  height: auto;
+}
+
+.x11-dialog__header {
+  align-items: center;
+  background: var(--shadow-claw-bg-tertiary, rgba(255, 255, 255, 0.06));
+  border-bottom: 1px solid
+    var(--shadow-claw-border-color, rgba(255, 255, 255, 0.12));
+  cursor: grab;
+  display: flex;
+  flex: 0 0 auto;
+  gap: 0.5rem;
+  justify-content: space-between;
+  padding: 0.375rem 0.625rem;
+  touch-action: none;
+  user-select: none;
+}
+
+.x11-dialog--minimized .x11-dialog__header {
+  border-bottom: none;
+  cursor: pointer;
+}
+
+.x11-dialog--fullscreen .x11-dialog__header,
+.x11-dialog:fullscreen .x11-dialog__header {
+  cursor: default;
+}
+
+.x11-dialog__header:active {
+  cursor: grabbing;
+}
+
+.x11-dialog--minimized .x11-dialog__header:active {
+  cursor: pointer;
+}
+
+.x11-dialog--fullscreen .x11-dialog__header:active,
+.x11-dialog:fullscreen .x11-dialog__header:active {
+  cursor: default;
+}
+
+.x11-dialog__title {
+  flex: 1 1 auto;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.25;
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.x11-dialog__controls {
+  align-items: center;
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 0.25rem;
+}
+
+.x11-dialog__btn,
+.x11-dialog__close {
+  align-items: center;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--shadow-claw-radius-s, 0.375rem);
+  color: var(--shadow-claw-text-secondary, #b8b8c2);
+  cursor: pointer;
+  display: inline-flex;
+  flex: 0 0 auto;
+  font-size: 0.875rem;
+  height: 1.75rem;
+  justify-content: center;
+  line-height: 1;
+  padding: 0;
+  width: 1.75rem;
+}
+
+.x11-dialog__btn svg,
+.x11-dialog__close svg {
+  display: block;
+  pointer-events: none;
+}
+
+.x11-dialog__btn:hover,
+.x11-dialog__close:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--shadow-claw-text-primary, #f4f4f6);
+}
+
+.x11-dialog__btn--active {
+  background: color-mix(
+    in srgb,
+    var(--shadow-claw-accent-color, #6b9eff) 22%,
+    transparent
+  );
+  border-color: color-mix(
+    in srgb,
+    var(--shadow-claw-accent-color, #6b9eff) 45%,
+    transparent
+  );
+  color: var(--shadow-claw-text-primary, #f4f4f6);
+}
+
+.x11-dialog__close:hover {
+  background: rgba(239, 68, 68, 0.24);
+}
+
+.x11-dialog__btn:focus-visible,
+.x11-dialog__close:focus-visible {
+  outline: 2px solid var(--shadow-claw-accent-color, #6b9eff);
+  outline-offset: 1px;
+}
+
+.x11-dialog__body {
+  background: #000;
+  display: flex;
+  flex: 1 1 auto;
+  line-height: 0;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+}
+
+.x11-dialog__canvas {
+  display: block;
+  image-rendering: pixelated;
+  outline: none;
+}
+
+.x11-dialog__resize {
+  position: absolute;
+  touch-action: none;
+  z-index: 2;
+}
+
+.x11-dialog__resize--n,
+.x11-dialog__resize--s {
+  cursor: ns-resize;
+  height: 6px;
+  left: 10px;
+  right: 10px;
+}
+
+.x11-dialog__resize--n {
+  top: 0;
+}
+
+.x11-dialog__resize--s {
+  bottom: 0;
+}
+
+.x11-dialog__resize--e,
+.x11-dialog__resize--w {
+  bottom: 10px;
+  cursor: ew-resize;
+  top: 10px;
+  width: 6px;
+}
+
+.x11-dialog__resize--e {
+  right: 0;
+}
+
+.x11-dialog__resize--w {
+  left: 0;
+}
+
+.x11-dialog__resize--nw,
+.x11-dialog__resize--ne,
+.x11-dialog__resize--sw,
+.x11-dialog__resize--se {
+  height: 12px;
+  width: 12px;
+}
+
+.x11-dialog__resize--nw {
+  cursor: nwse-resize;
+  left: 0;
+  top: 0;
+}
+
+.x11-dialog__resize--ne {
+  cursor: nesw-resize;
+  right: 0;
+  top: 0;
+}
+
+.x11-dialog__resize--sw {
+  bottom: 0;
+  cursor: nesw-resize;
+  left: 0;
+}
+
+.x11-dialog__resize--se {
+  bottom: 0;
+  cursor: nwse-resize;
+  right: 0;
+}

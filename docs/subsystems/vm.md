@@ -2,14 +2,19 @@
 
 > An optional Alpine Linux VM running in the Web Worker, providing a real
 > Linux bash environment when the `just-bash` JS shell emulator isn't sufficient.
-> Uses **Unkernel** (Linux 7.3 in WebAssembly + aarch64 userland) by default,
-> with **v86** retained as a compatibility backend.
+> WebVM is disabled by default; `just-bash` runs shell commands instead. When
+> enabled, **Unkernel** (Linux 7.3 in WebAssembly + aarch64 userland) is the
+> default WebVM backend, with **v86** available for compatibility.
 
-**Source:** `src/shell/vm.ts` · `src/shell/unkernel-vm.ts` · `src/shell/unkernel-assets.ts`
+**Source:** `src/shell/vm.ts` · `src/shell/unkernel-vm.ts` · `src/shell/unkernel-assets.ts` · `src/shell/unkernel-x11-bridge.ts` · `src/shell/x11-guest-helper.ts`
 
 ## Backends & Boot Modes
 
-WebVM separates **enablement / v86 asset mode** (`VM_BOOT_MODE`, defaulting to `"disabled"`) from **backend engine selection** (`VM_ENGINE`, defaulting to `"unkernel"`).
+WebVM separates **enablement / v86 asset mode** (`VM_BOOT_MODE`, defaulting to `"disabled"` via `DEFAULT_VM_BOOT_MODE`) from **backend engine selection** (`VM_ENGINE`, defaulting to `"unkernel"`). The default uses `just-bash`; select and save **Auto** in **Settings → Environment → WebVM** to enable on-demand VM boot. Existing saved boot modes are preserved.
+
+WebVM-dependent settings are disabled while **Disabled** is selected and become editable when an enabled boot mode is selected. Save the boot mode to activate it. The Bash timeout setting also applies to `just-bash`; its previously saved value remains in effect while the control is disabled.
+
+When WebVM is disabled, the terminal status links directly to the expanded WebVM section at `/settings#webvm`.
 
 ```mermaid
 flowchart TD
@@ -27,10 +32,20 @@ flowchart TD
 ### Unkernel Backend (Default)
 
 - **Runtime requirements:** Requires WebAssembly JSPI (`WebAssembly.Suspending` and `WebAssembly.promising`) — Chrome/Edge 137+, Firefox 153+, Safari 27+. When JSPI is absent, WebVM reports an explicit diagnostic error and `bash` falls back to `just-bash` (without silently switching the saved engine).
-- **Hosted runtime assets (MIT SDK + separate GPL-2.0 kernel):** ShadowClaw loads only the hosted MIT ESM entry (`web.mjs`), fetches `alpine.erofs` via plain `GET` into a read-only in-memory `BlockDevice` (avoiding cross-origin HTTP `Range` requirements), and passes explicit URLs for `unkernel.wasm` and the distro via `resolveUnkernelAssetUrls()`. Like `VM_BOOT_HOST` for v86, `VM_UNKERNEL_ASSET_BASE_URL` defaults to `"http://localhost:8888"` (falling back to the app's deployed host when saved empty) and expects `web.mjs`, `unkernel.wasm`, and `alpine.erofs` under `/assets/v0.3.0-261130-3ef745b/`. Before booting, `bootUnkernelVM()` checks those assets via `HEAD` and reports `Assets not found. Checked for files at /assets/v0.3.0-261130-3ef745b/.` if absent. The `unkernel` npm package is never bundled into ShadowClaw.
+- **Hosted runtime assets (MIT SDK + separate GPL-2.0 kernel):** ShadowClaw loads only the hosted MIT ESM entry (`web.mjs`), fetches `alpine.erofs` via plain `GET` into a read-only in-memory `BlockDevice` (avoiding cross-origin HTTP `Range` requirements), and passes explicit URLs for `unkernel.wasm` and the distro via `resolveUnkernelAssetUrls()`. Like `VM_BOOT_HOST` for v86 (which defaults to `"https://xt-ml.github.io/v86/"`), `VM_UNKERNEL_ASSET_BASE_URL` defaults to `"https://xt-ml.github.io/unkernel/"` (falling back to the app's deployed host when saved empty) and expects `web.mjs`, `unkernel.wasm`, and `alpine.erofs` under `/assets/v0.3.0-261130-3ef745b/`. Before booting, `bootUnkernelVM()` checks those assets via `HEAD` and reports `Assets not found. Checked for files at /assets/v0.3.0-261130-3ef745b/.` if absent. The `unkernel` npm package is never bundled into ShadowClaw.
 - **Boot Readiness & Execution/Terminal:** `createUnkernelVM()` verifies guest userspace readiness with `/bin/sh -c true` under an `AbortController` boot timeout before reporting `ready: true`. `vm.exec()` runs `/bin/sh -c` in `/home/user` with timeout enforcement; `vm.spawn()` provides a streamed PTY with resize support and pull-based backpressure.
 - **Workspace 9p/OPFS Bridge:** `UnkernelWorkspaceBridge` mounts a `MemoryFs` at `/home/user` over 9p, enforces strict group-root isolation when switching `groupId`, rejects path traversal, and synchronizes OPFS ↔ guest files bidirectionally. Host-to-guest updates account for the 9p metadata cache window (~1 s).
-- **Network Policy:** Default-deny (`net: undefined` when `VM_BASH_FULL_INTERNET_ACCESS` is `false`), leaving only guest loopback (`127.0.0.1`). Private/loopback Wisp proxy hosts are rejected when checking outbound proxy URLs.
+- **Guest Memory & Rootfs Data Disk (`kwdata`):**
+  - **Memory Allocation:** `resolveUnkernelMemoryMiB()` calls Unkernel's `autoMemoryMiB()` when `VM_UNKERNEL_MEMORY_MIB` is `"auto"` (falling back to `512 MiB` when unavailable), or applies the configured integer MiB (`256`, `512`, `1024`, `2048`).
+  - **Bundled `kwdata` ext4 Data Disk:** `resolveUnkernelDataDiskSpec()` attaches Unkernel's sparse bundled ext4 disk (`kind: "data"`, `template: "bundled"`, formatted/grown by `/init` and mounted over `/data` so root overlayfs packages like `nodejs` have GiB-scale storage instead of RAM-limited `tmpfs`):
+    - **`persistent` (default):** Persists rootfs overlay changes in IndexedDB (`kwdisk:kwdata-v1`). Acquires a single-tab Web Lock (`navigator.locks.request("kwdisk:kwdata", { ifAvailable: true })`) before boot and downgrades to in-memory `snapshot` (ephemeral) if another tab holds the lock. On `destroy()`, runs `kernel.sync({ timeout: 3000 })` before `kernel.stop()` and releases the lock cleanly on boot failure, exit, or shutdown.
+    - **`ephemeral`:** Uses Unkernel's in-memory `snapshot` CoW disk without persisting to IndexedDB.
+    - **`off`:** Omits `disks`, keeping `/init` on in-memory `tmpfs` (50% of guest RAM).
+  - **Quota Clamping & Reset:** Configured size (`VM_UNKERNEL_DATA_DISK_SIZE_GIB`, default `4` GiB; selectable `4`–`32` GiB) is clamped to `floor(quota / 1 GiB)` when `navigator.storage.estimate()` reports a quota at or above 4 GiB. Users can wipe the IndexedDB data disk from **Settings → WebVM** via **Reset Data Disk** (`vm-unkernel-reset-data-disk` → `resetUnkernelVMDataDisk()` → `sdk.resetDataDisk()`), which destroys the running VM, clears persisted data, and reboots if enabled.
+- **Network Policy & Backends:** Default-deny (`net: undefined` when `VM_BASH_FULL_INTERNET_ACCESS` in **Settings → Networking** is `false` or `VM_UNKERNEL_NET_MODE` is `"off"`), leaving only guest loopback (`127.0.0.1`). When Internet Access is enabled, `resolveUnkernelNetwork()` supports configurable modes (`auto`, `gateway`, `wisp`, `packages`, `off`):
+  - **Built-in Server Bridges (`src/server/vm-net-bridge.ts`):** ShadowClaw's Node/Electron server exposes `/api/vm/net-capabilities`, a **Wisp v1** bridge at `/ws/wisp` (`src/server/vm-wisp.ts`), and a **multiplexed Gateway** bridge at `/ws/gateway` (`src/server/vm-gateway.ts` over `src/utils/stream-mux.ts`, supporting real DNS `ENOTFOUND`, connect ACK, TCP half-close, and ICMP `ping`). Both enforce token/origin auth and post-DNS-resolution IPv4 SSRF blocking (`src/server/utils/vm-net-security.ts`) unless `--allow-private-proxy` is passed. In `auto`, `gateway`, and `wisp` modes without explicit URL overrides, `collectNetBridgeProbeOrigins()` probes `/api/vm/net-capabilities` across the app/server origin, the configured `VM_UNKERNEL_ASSET_BASE_URL` origin, and `http://localhost:8888` (supplying `targetAddressSpace: "loopback"` for Chromium PNA).
+  - **External Proxy URLs:** `VM_UNKERNEL_WISP_URL` and `VM_UNKERNEL_GATEWAY_URL` default to empty (`""`, unconfigured) with example URLs documented as HTML comments in `<shadow-claw-webvm>`. Explicit `ws://`/`wss://` overrides block private/RFC1918 hosts (permitting loopback `localhost`/`127.0.0.1`/`::1` when `allowLoopbackProxy` is enabled by WebVM).
+  - **Zero-Server Alpine `packages` Fallback (`fetchRoutes`):** In `packages` mode (or when `auto` probes no local bridge capabilities and no explicit proxy URL is set), `createAlpinePackagesBackend()` uses unkernel's `fetchRoutes()` against `https://repo.c48.uk/alpine/` and runs `ALPINE_PACKAGES_HTTP_REWRITE_CMD` after boot readiness to atomically rewrite both `/etc/apk/repositories` and `/etc/kw-apk-lazy` (auto-detecting the Alpine version and ensuring both `main` and `community` HTTP entries), calling `kernel.sync()` when modifying a persistent `kwdata` disk so `apk update && apk add` works on static / single-file deployments with no backend server.
 - **Static Caching & Service Worker Exclusion:** Express static middleware serves `/assets/v0.3.0-261130-3ef745b/` (and `/assets/unkernel/`) with `Cache-Control: public, max-age=31536000, immutable`, while Workbox excludes those Unkernel asset paths (and `/unkernel/assets/`) from runtime JS/chunk caches.
 
 ### v86 Compatibility Backend
@@ -40,6 +55,7 @@ Users can select **v86 (Compatibility)** in **Settings → WebVM** (for browsers
 - **ext2 Mode:** Full filesystem image on disk. Requires 7 asset files served from `${bootHost}/assets/v86.ext2/` (`alpine-rootfs.ext2`, `bzImage`, `initrd`, `v86.wasm`, `libv86.mjs`, `seabios.bin`, `vgabios.bin`).
 - **9p Mode:** Flat manifest + virtio filesystem bridge (`alpine-fs.json` + `alpine-rootfs-flat/` served from `${bootHost}/assets/v86.9pfs/`).
 - **Auto mode** prefers 9p if available and falls back to ext2.
+- **Network Policy:** Like Unkernel, `just-bash`, and the `bash`/`javascript` tools, v86 obeys `VM_BASH_FULL_INTERNET_ACCESS` (**Settings → Networking → Allow full internet access**): it omits `net_device` (`netMode: "offline"`) when disabled and attaches a virtio NIC when enabled. Supports `wisp://`, `wisps://`, `ws://`, `wss://`, and `fetch`. When set to default (`wss://relay.widgetry.org/`) or left empty, `resolveV86NetworkConfig()` automatically probes local `/api/vm/net-capabilities` for `/ws/wisp` (`netMode: "wisp"`, `wisp://.../ws/wisp`) and gracefully degrades to `wss://relay.widgetry.org/` (`netMode: "relay"`) when no local Wisp bridge responds.
 
 ## Exclusivity Guard
 
@@ -55,30 +71,67 @@ activeUsage: 'command' | 'terminal' | null
 | `'command'`           | Error: "VM busy"                    | Error: "VM busy"       |
 | `'terminal'`          | Suspend terminal → execute → resume | Reuse existing session |
 
-Switching `VM_ENGINE` while `activeUsage !== null` updates the saved preference and takes effect on the next boot/restart rather than interrupting an active command or terminal.
+Changing VM or network settings while idle or while the interactive terminal is open closes any stale terminal session and reboots immediately so updated preferences take effect. Only while a non-terminal command is running (`activeUsage === 'command'`) is the reboot deferred via `pendingVMReboot` until the next `vm-terminal-open`.
 
 ## Terminal Bridge & 9p Workspace Sync
 
-Interactive terminal sessions connect `<shadow-claw-terminal>` to the worker-owned backend PTY or v86 serial port (`vm-terminal-open`, `vm-terminal-input`, `vm-terminal-resize`, `vm-terminal-close`).
+Interactive terminal sessions mount an `@xterm/xterm` emulator inside `<shadow-claw-terminal>`, wired directly to the worker-owned backend PTY or v86 serial port (`vm-terminal-open`, `vm-terminal-input`, `vm-terminal-resize`, `vm-terminal-close`):
+
+- **Floating Popover Window & Route Persistence:** `syncTerminalPlacement()` mounts `<shadow-claw-terminal>` once directly into `<shadow-claw>`'s shadow root as a draggable, 8-edge resizable non-modal `<dialog popover="manual">` window sharing `src/components/common/floating-window-controls.ts` (titlebar drag + drag-to-restore, double-click maximize, minimize to a shared bottom-left tray, maximize, native Fullscreen API with CSS fallback, close via `shadow-claw-terminal-close-request`, and shared z-index stacking). The header WebVM toggle (`updateTerminalToggle`) is available on all routes and restores a minimized terminal on click (`toggleTerminalVisibility`), while `<shadow-claw>` keeps the window open when WebVM is disabled or unavailable so the status message remains visible.
+- **Direct VT100/ANSI & Theme Sync:** Raw output chunks write directly to `@xterm/xterm` (`terminal.write(chunk)`) with `TERM=xterm-256color` (set by Unkernel `spawn` and v86 boot setup) and raw keystrokes from `terminal.onData` stream immediately over `vm-terminal-input`, supporting full-screen TUI editors such as `nano` and `vim`. `themeStore` automatically synchronizes the xterm light/dark palette and `--shadow-claw-font-mono` font family with the active ShadowClaw theme. `stripTerminalQuerySequences()` sanitizes unsolicited terminal queries (`CSI 6n`, `CSI c`) across chunked `hvc0` boot output, and `shadow-claw-terminal` drops unsolicited query replies (`isTerminalQueryResponse()`) while disconnected so `^[[25;5R` artifacts do not leak into the prompt.
+- **Dynamic Viewport & PTY Sizing:** `fitTerminal()` (`src/components/shadow-claw-terminal/utils/fit-terminal.ts`) and `requestAnimationFrame`-coalesced `ResizeObserver` fits (`fitScreen(force)`) keep terminal columns/rows synchronized with Unkernel's PTY via `vm-terminal-resize` across normal, maximized, and fullscreen window modes.
+- **Nano/Vim Key Combos & Sticky Modifiers:** `shouldPreventBrowserShortcut()` keeps `Tab` and common editor Ctrl shortcuts (`Ctrl+O`, `Ctrl+S`, `Ctrl+K`, etc.) inside the terminal while preserving clipboard copy/paste (`Ctrl+C` with selection, `Ctrl+Shift+C/V`). A special-key toolbar provides sticky **Ctrl** / **Alt** modifiers plus one-tap **Esc**, **Tab**, **^O Save**, **^X Exit**, **^W Find**, **^K Cut**, **^U Paste**, **^D**, **^Z**, **^L**, and arrow keys.
 
 | Direction | Operation                                 | Worker Message       |
 | --------- | ----------------------------------------- | -------------------- |
 | Host → VM | Push OPFS files into VM `/home/user`      | `vm-workspace-sync`  |
 | VM → Host | Pull VM `/home/user` changes back to OPFS | `vm-workspace-flush` |
 
+## X11 Display Forwarding (GUI Apps)
+
+When `VM_X11_ENABLED` is enabled (the default on Unkernel), ShadowClaw forwards X11 applications from the guest into non-modal `<dialog>` windows backed by HTML5 `<canvas>` surfaces without modifying the VM's network policy:
+
+1. **Guest → vsock (`src/shell/x11-guest-helper.ts` & `src/shell/unkernel-vm.ts`):** `VM_X11_TRANSPORT` selects between two transports (configured in **Settings → WebVM**):
+   - **`"tcp"` (Default — zero setup):** Boot readiness installs `/tmp/x11-up` and best-effort `/usr/local/bin/x11-up`, immediately starts BusyBox `nc -lk -s 127.0.0.1 -p 6000 -e kwbox vsock connect 6000`, and `createUnkernelVM()` exports `DISPLAY=127.0.0.1:0` in both `exec()` and `spawn()` shells (no `socat` package required).
+   - **`"unix"` (Optional):** Safely ensures `/tmp/.X11-unix` (`1777`), exports `DISPLAY=:0` in guest shells, and bridges `/tmp/.X11-unix/X0` to `vsock` port `6000` via `socat` (installed via `sudo -n apk add --no-cache socat` on demand by `x11-up` / `/tmp/x11-up`, or started automatically at boot when `socat` is already present).
+2. **Worker vsock → `MessagePort` (`src/shell/unkernel-x11-bridge.ts`):** `attachUnkernelX11Bridge()` listens on `vm.vsock.listen(6000)` and pumps each accepted connection over a dedicated `MessageChannel` (`{ type: "x11-data", data }` / `{ type: "x11-end" }`), posting the peer `MessagePort` to the main thread via `vm-x11-connection`.
+3. **Lazy Rootless X Server (`src/components/shadow-claw-x11-window/`):** On the first `vm-x11-connection` event, `<shadow-claw>` lazily loads `<shadow-claw-x11-window>`, instantiates a pure-JS `node-x11` `XServer` (`x11/lib/xserver`) + `MessagePortStream`, and attaches `RootlessX11Presenter`. Each mapped top-level X window opens in its own draggable, 8-edge resizable non-modal popover `<dialog>` sharing `src/components/common/floating-window-controls.ts` (minimize to shared tray, maximize, native/CSS fullscreen, titlebar drag/drag-to-restore, click-to-raise z-ordering), backed by `RootlessX11Presenter` `resizeWindow()` / `raiseWindow()` and a `ForgetGravity` resize clear/`Expose` patch, with a `<canvas>` that composites the window's mapped subtree and forwards pointer (including document-wide `pointermove` tracking for apps like `xeyes`), wheel, and keyboard events back to the X server. An optional **X11 Desktop Backdrop** (`VM_X11_BACKDROP`, default `false`) lets users choose whether to darken the background behind open X11 windows or keep ShadowClaw visible and interactive underneath.
+
+### Launching `xeyes`
+
+1. In **Settings → Environment → WebVM**, select and save **Boot Mode: Auto**. Unkernel and **X11 Display Forwarding (GUI apps)** (`Loopback TCP` transport) are the defaults once WebVM is enabled.
+2. In **Settings → Networking**, temporarily enable **Allow full internet access** once so Alpine can fetch packages on first run (packages persist on the `kwdata` disk, so you can turn Internet Access off again afterward).
+3. Open the Alpine Console (WebVM terminal) and run:
+
+```sh
+xeyes
+```
+
+Because `DISPLAY=127.0.0.1:0` and the BusyBox `nc` relay are already active at boot, Alpine's `command_not_found_handle` automatically enables `community`, installs `xeyes`, and launches it directly into a draggable non-modal browser `<dialog>` canvas. (If installing `community` packages manually via `apk add`, run `/etc/kw-apk-enable` first; if using **Unix Socket** mode, run `x11-up xeyes` or rely on `DISPLAY=:0` once `socat` is installed.)
+
 ## Configuration
 
-| Config Key                   | Default                       | Range / Values                   | Purpose                                                       |
-| ---------------------------- | ----------------------------- | -------------------------------- | ------------------------------------------------------------- |
-| `VM_ENGINE`                  | `"unkernel"`                  | `"unkernel"`, `"v86"`            | WebVM backend selection                                       |
-| `VM_BOOT_MODE`               | `"disabled"`                  | `disabled`, `auto`, `9p`, `ext2` | Enablement & v86 image mode                                   |
-| `VM_UNKERNEL_ASSET_BASE_URL` | `"http://localhost:8888"`     | HTTP(S) URL                      | Unkernel asset server root (`/assets/v0.3.0-261130-3ef745b/`) |
-| `VM_BOOT_HOST`               | `"http://localhost:8888"`     | URL                              | v86 asset server root                                         |
-| `VM_BASH_TIMEOUT_SEC`        | `900` (15 min)                | 1–1800                           | Command execution timeout                                     |
-| `VM_NETWORK_RELAY_URL`       | `"wss://relay.widgetry.org/"` | WebSocket URL                    | v86 network relay                                             |
+| Config Key                       | Default                               | Range / Values                               | Purpose                                                                                         |
+| -------------------------------- | ------------------------------------- | -------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `VM_ENGINE`                      | `"unkernel"`                          | `"unkernel"`, `"v86"`                        | WebVM backend selection                                                                         |
+| `VM_BOOT_MODE`                   | `"auto"`                              | `disabled`, `auto`, `9p`, `ext2`             | Enablement & v86 image mode (`auto` lazy-boots on demand)                                       |
+| `VM_UNKERNEL_ASSET_BASE_URL`     | `"https://xt-ml.github.io/unkernel/"` | HTTP(S) URL                                  | Unkernel asset server root (`/assets/v0.3.0-261130-3ef745b/`)                                   |
+| `VM_UNKERNEL_NET_MODE`           | `"auto"`                              | `auto`, `gateway`, `wisp`, `packages`, `off` | Unkernel outbound networking mode (requires Internet Access)                                    |
+| `VM_UNKERNEL_WISP_URL`           | `""`                                  | `ws://` or `wss://` URL                      | Optional Unkernel Wisp v1 proxy URL override                                                    |
+| `VM_UNKERNEL_GATEWAY_URL`        | `""`                                  | `ws://` or `wss://` URL                      | Optional Unkernel Gateway proxy URL override                                                    |
+| `VM_UNKERNEL_MEMORY_MIB`         | `"auto"`                              | `"auto"`, `256`–`2048`                       | Unkernel guest RAM allocation (`autoMemoryMiB()` or explicit MiB)                               |
+| `VM_UNKERNEL_DATA_DISK_MODE`     | `"persistent"`                        | `persistent`, `ephemeral`, `off`             | Unkernel rootfs `kwdata` ext4 data disk mode (IndexedDB, snapshot, or tmpfs-only)               |
+| `VM_UNKERNEL_DATA_DISK_SIZE_GIB` | `4`                                   | `4`–`32` GiB                                 | Virtual size of the sparse Unkernel `kwdata` ext4 disk (clamped to quota)                       |
+| `VM_X11_ENABLED`                 | `"true"`                              | `"true"`, `"false"`                          | Enable Unkernel vsock X11 display forwarding to `<shadow-claw-x11-window>`                      |
+| `VM_X11_BACKDROP`                | `"false"`                             | `"true"`, `"false"`                          | Optional darkened backdrop behind open X11 windows (off by default)                             |
+| `VM_X11_TRANSPORT`               | `"tcp"`                               | `"tcp"`, `"unix"`                            | Unkernel X11 transport: loopback BusyBox `nc` (`127.0.0.1:0`) vs Unix socket (`:0` via `socat`) |
+| `VM_BASH_FULL_INTERNET_ACCESS`   | `"false"`                             | `"true"`, `"false"`                          | Global Internet Access toggle (Unkernel, v86, `just-bash`, `bash`, `javascript`)                |
+| `VM_BOOT_HOST`                   | `"https://xt-ml.github.io/v86/"`      | URL                                          | v86 asset server root                                                                           |
+| `VM_BASH_TIMEOUT_SEC`            | `900` (15 min)                        | 1–1800                                       | Command execution timeout                                                                       |
+| `VM_NETWORK_RELAY_URL`           | `"wss://relay.widgetry.org/"`         | `wisp(s)://`, `ws(s)://`, or `fetch`         | v86 network relay (auto-probes local `/ws/wisp`, falls back to relay)                           |
 
 ## Eager Boot, Lazy Worker Startup & Fallback to JS Shell
 
-- **Config hydration before message dispatch:** `src/worker/worker.ts` awaits IndexedDB hydration (`vmConfigReady` reading `VM_BOOT_MODE`, `VM_ENGINE`, `VM_UNKERNEL_ASSET_BASE_URL`, `VM_BOOT_HOST`, and `VM_NETWORK_RELAY_URL`) before dispatching incoming messages other than explicit `set-vm-mode` overrides, preventing early `vm-terminal-open` or `invoke` messages from racing against the default `"disabled"` boot mode after a page reload.
+- **Config hydration before message dispatch:** `src/worker/worker.ts` buffers `latestVMStatus` and defers `vm-status` emission until IndexedDB hydration (`vmConfigReady` reading `VM_BOOT_MODE`, `VM_ENGINE`, `VM_UNKERNEL_ASSET_BASE_URL`, `VM_BOOT_HOST`, `VM_NETWORK_RELAY_URL`, `VM_BASH_FULL_INTERNET_ACCESS`, `VM_UNKERNEL_NET_MODE`, `VM_UNKERNEL_WISP_URL`, `VM_UNKERNEL_GATEWAY_URL`, `VM_UNKERNEL_MEMORY_MIB`, `VM_UNKERNEL_DATA_DISK_MODE`, `VM_UNKERNEL_DATA_DISK_SIZE_GIB`, `VM_X11_ENABLED`, and `VM_X11_TRANSPORT`) resolves (or an explicit `set-vm-mode` with `mode` arrives), preventing premature `"disabled"` status flashes and early `vm-terminal-open` or `invoke` races after a page reload. `explicitSetVmModeKeys` tracks keys supplied before hydration completes so hydrated IndexedDB values (`allowFullInternetAccess`, `unkernelNetMode`, `unkernelDataDiskMode`, `unkernelAssetBaseUrl`) are preserved and trigger a post-hydration VM reboot if needed; `set-vm-mode` messages without an explicit `mode` await `vmConfigReady`, and non-terminal setting changes defer via `pendingVMReboot` only while a command is running.
 - **Boot triggers:** The worker eagerly boots on startup when persisted `VM_BOOT_MODE` is `"9p"` or `"ext2"`, and defers `"auto"` boot until the first visible `<shadow-claw-terminal>` attach or `bash` tool call. When the worker is lazily deferred (e.g., on Pages/Files routes), `openTerminalSession()` and non-disabled `setVMBootMode()` / WebVM setting updates invoke `orchestrator.ensureWorkerReady()` before posting messages.
 - **Fallback:** When WebVM is disabled, JSPI is unsupported, or boot fails, the `bash` tool falls back to `just-bash` with a clear status reason.

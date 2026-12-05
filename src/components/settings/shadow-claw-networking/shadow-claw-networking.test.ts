@@ -24,7 +24,7 @@ jest.unstable_mockModule("../../../ui/toast.js", () => ({
 const { orchestratorStore } = await import("../../../stores/orchestrator.js");
 const { ShadowClawNetworking } = await import("./shadow-claw-networking.js");
 const { showSuccess, showWarning } = await import("../../../ui/toast.js");
-const { setProxyUrl } =
+const { setProxyUrl, setVMBashFullInternetAccess } =
   await import("../../../core/orchestrator/utils/settings.js");
 
 async function waitForNetworkingReady(el: any): Promise<void> {
@@ -45,6 +45,7 @@ function createOrchestratorStub(overrides = {}) {
     getProxyUrl: jest.fn<any>().mockReturnValue("http://localhost:8888/proxy"),
     useProxy: false,
     proxyUrl: "http://localhost:8888/proxy",
+    vmBashFullInternetAccess: false,
     ...overrides,
   };
 }
@@ -292,5 +293,93 @@ describe("shadow-claw-networking", () => {
       "Error saving proxy URL: string error url",
       6000,
     );
+  });
+
+  it("renders internet access toggle covering WebVM (Unkernel/v86), just-bash, and tools, and persists changes", async () => {
+    const { showError, showSuccess } = await import("../../../ui/toast.js");
+
+    const orch = createOrchestratorStub({ vmBashFullInternetAccess: true });
+    (orchestratorStore as any).orchestrator = orch;
+    const signalSetSpy = jest.spyOn(
+      orchestratorStore._vmBashFullInternetAccess,
+      "set",
+    );
+
+    const el = new ShadowClawNetworking();
+    document.body.appendChild(el);
+    await waitForNetworkingReady(el);
+    await el.render();
+
+    const toggle = el.shadowRoot?.querySelector(
+      '[data-setting="internet-access-toggle"]',
+    ) as HTMLInputElement | null;
+    expect(toggle).not.toBeNull();
+    expect(toggle?.checked).toBe(true);
+
+    const helperText = el.shadowRoot?.textContent ?? "";
+    expect(helperText).toContain("Unkernel");
+    expect(helperText).toContain("v86");
+    expect(helperText).toContain("just-bash");
+    expect(helperText).toContain("bash");
+    expect(helperText).toContain("javascript");
+
+    // Disable via DOM change event
+    toggle!.checked = false;
+    toggle!.dispatchEvent(new Event("change"));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(setVMBashFullInternetAccess).toHaveBeenCalledWith(
+      orch,
+      expect.anything(),
+      false,
+    );
+    expect(signalSetSpy).toHaveBeenCalledWith(false);
+    expect(showSuccess).toHaveBeenCalledWith(
+      "Full internet access disabled for WebVM, just-bash, and tools",
+      2500,
+    );
+
+    // Enable via onInternetAccessToggle
+    await el.onInternetAccessToggle(true);
+    expect(setVMBashFullInternetAccess).toHaveBeenCalledWith(
+      orch,
+      expect.anything(),
+      true,
+    );
+    expect(signalSetSpy).toHaveBeenCalledWith(true);
+    expect(showSuccess).toHaveBeenCalledWith(
+      "Full internet access enabled for WebVM, just-bash, and tools",
+      2500,
+    );
+
+    // Rejections (Error + string) revert toggle state and report error
+    (setVMBashFullInternetAccess as any).mockRejectedValueOnce(
+      new Error("Disk write failed"),
+    );
+    toggle!.checked = true;
+    await el.onInternetAccessToggle(true);
+    expect(toggle!.checked).toBe(false);
+    expect(showError).toHaveBeenCalledWith(
+      "Error saving internet access setting: Disk write failed",
+      6000,
+    );
+
+    (setVMBashFullInternetAccess as any).mockRejectedValueOnce("raw err");
+    toggle!.checked = true;
+    await el.onInternetAccessToggle(true);
+    expect(toggle!.checked).toBe(false);
+    expect(showError).toHaveBeenCalledWith(
+      "Error saving internet access setting: raw err",
+      6000,
+    );
+
+    // Early return guards
+    el.orchestrator = null;
+    await el.onInternetAccessToggle(true);
+    el.orchestrator = orch as any;
+    el.db = null;
+    await el.onInternetAccessToggle(true);
+
+    document.body.removeChild(el);
   });
 });

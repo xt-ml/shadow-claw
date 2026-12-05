@@ -412,13 +412,19 @@ describe("settings (functional utilities)", () => {
 
   describe("setVMBashFullInternetAccess", () => {
     it("normalizes and persists boolean with custom setConfig", async () => {
-      const state = makeState();
+      const state = makeState({
+        agentWorker: { postMessage: jest.fn() } as any,
+      });
       const { calls, mockFn } = mockCustomSetConfig();
 
       await setVMBashFullInternetAccess(state, mockDb, true, mockFn);
 
       expect(state.vmBashFullInternetAccess).toBe(true);
       expect(calls[0].value).toBe("true");
+      expect(state.agentWorker?.postMessage).toHaveBeenCalledWith({
+        type: "set-vm-mode",
+        payload: { allowFullInternetAccess: true },
+      });
     });
 
     it("normalizes and persists false with default setConfig", async () => {

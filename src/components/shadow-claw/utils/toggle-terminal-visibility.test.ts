@@ -57,4 +57,19 @@ describe("toggleTerminalVisibility", () => {
       123,
     );
   });
+
+  it("restores minimized terminal without hiding it when WebVM button is clicked", () => {
+    const showWindow = jest.fn();
+    shadowClaw.terminalVisible = true;
+    shadowClaw.terminalElement = {
+      isMinimized: () => true,
+      showWindow,
+    };
+
+    toggleTerminalVisibility(shadowRoot, shadowClaw);
+
+    expect(shadowClaw.terminalVisible).toBe(true);
+    expect(showWindow).toHaveBeenCalledTimes(1);
+    expect(mockScheduleTerminalPlacement).not.toHaveBeenCalled();
+  });
 });

@@ -9,11 +9,21 @@ import {
   getVMBootModePreference,
   getVMStatus,
   isVMBusy,
+  resetUnkernelVMDataDisk,
+  setVMAllowFullInternetAccessPreference,
   setVMBootHostPreference,
   setVMBootModePreference,
   setVMEnginePreference,
   setVMNetworkRelayURLPreference,
   setVMUnkernelAssetBaseUrlPreference,
+  setVMUnkernelDataDiskModePreference,
+  setVMUnkernelDataDiskSizeGiBPreference,
+  setVMUnkernelGatewayUrlPreference,
+  setVMUnkernelMemoryMiBPreference,
+  setVMUnkernelNetModePreference,
+  setVMUnkernelWispUrlPreference,
+  setVMX11EnabledPreference,
+  setVMX11TransportPreference,
   shutdownVM,
   subscribeVMBootOutput,
   syncVMWorkspaceFromHost,
@@ -51,6 +61,7 @@ let queuedTerminalWorkspaceSync: { db: any; groupId: string } | null = null;
 let terminalConnectionInProgress: boolean = false;
 let terminalOpenGeneration: number = 0;
 let terminalOpenPromise: Promise<void> | null = null;
+let pendingVMReboot: boolean = false;
 
 /**
  * Request a 9p workspace sync from host into the VM.
@@ -363,13 +374,71 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
     "unkernelAssetBaseUrl",
   );
 
+  const hasAllowFullInternetAccess = Object.prototype.hasOwnProperty.call(
+    payload || {},
+    "allowFullInternetAccess",
+  );
+
+  const hasUnkernelNetMode = Object.prototype.hasOwnProperty.call(
+    payload || {},
+    "unkernelNetMode",
+  );
+
+  const hasUnkernelWispUrl = Object.prototype.hasOwnProperty.call(
+    payload || {},
+    "unkernelWispUrl",
+  );
+
+  const hasUnkernelGatewayUrl = Object.prototype.hasOwnProperty.call(
+    payload || {},
+    "unkernelGatewayUrl",
+  );
+
+  const hasUnkernelMemoryMiB = Object.prototype.hasOwnProperty.call(
+    payload || {},
+    "unkernelMemoryMiB",
+  );
+
+  const hasUnkernelDataDiskMode = Object.prototype.hasOwnProperty.call(
+    payload || {},
+    "unkernelDataDiskMode",
+  );
+
+  const hasUnkernelDataDiskSizeGiB = Object.prototype.hasOwnProperty.call(
+    payload || {},
+    "unkernelDataDiskSizeGiB",
+  );
+
+  const hasX11Enabled = Object.prototype.hasOwnProperty.call(
+    payload || {},
+    "x11Enabled",
+  );
+
+  const hasX11Transport = Object.prototype.hasOwnProperty.call(
+    payload || {},
+    "x11Transport",
+  );
+
   if (
     hasMode ||
     hasEngine ||
     hasBootHost ||
     hasNetworkRelayUrl ||
-    hasUnkernelAssetBaseUrl
+    hasUnkernelAssetBaseUrl ||
+    hasAllowFullInternetAccess ||
+    hasUnkernelNetMode ||
+    hasUnkernelWispUrl ||
+    hasUnkernelGatewayUrl ||
+    hasUnkernelMemoryMiB ||
+    hasUnkernelDataDiskMode ||
+    hasUnkernelDataDiskSizeGiB ||
+    hasX11Enabled ||
+    hasX11Transport
   ) {
+    if (hasMode) {
+      setVMBootModePreference(mode);
+    }
+
     if (hasEngine) {
       setVMEnginePreference(engine);
     }
@@ -386,19 +455,57 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
       setVMNetworkRelayURLPreference(payload?.networkRelayUrl);
     }
 
-    // Switching only engine/asset preferences while a command or terminal is
-    // active takes effect on the next boot/restart rather than interrupting work.
-    if (!hasMode && isVMBusy()) {
+    if (hasAllowFullInternetAccess) {
+      setVMAllowFullInternetAccessPreference(
+        Boolean(payload?.allowFullInternetAccess),
+      );
+    }
+
+    if (hasUnkernelNetMode) {
+      setVMUnkernelNetModePreference(payload?.unkernelNetMode);
+    }
+
+    if (hasUnkernelWispUrl) {
+      setVMUnkernelWispUrlPreference(payload?.unkernelWispUrl);
+    }
+
+    if (hasUnkernelGatewayUrl) {
+      setVMUnkernelGatewayUrlPreference(payload?.unkernelGatewayUrl);
+    }
+
+    if (hasUnkernelMemoryMiB) {
+      setVMUnkernelMemoryMiBPreference(payload?.unkernelMemoryMiB);
+    }
+
+    if (hasUnkernelDataDiskMode) {
+      setVMUnkernelDataDiskModePreference(payload?.unkernelDataDiskMode);
+    }
+
+    if (hasUnkernelDataDiskSizeGiB) {
+      setVMUnkernelDataDiskSizeGiBPreference(payload?.unkernelDataDiskSizeGiB);
+    }
+
+    if (hasX11Enabled) {
+      setVMX11EnabledPreference(Boolean(payload?.x11Enabled));
+    }
+
+    if (hasX11Transport) {
+      setVMX11TransportPreference(payload?.x11Transport);
+    }
+
+    // Defer reboot only when a non-terminal command is running; when the
+    // interactive terminal is open (or VM is idle), apply new VM/network
+    // settings immediately by closing the stale session and rebooting.
+    if (!hasMode && isVMBusy() && !activeTerminalSession) {
+      pendingVMReboot = true;
       return;
     }
+
+    pendingVMReboot = false;
 
     const sessionWasClosed = closeTerminalSession();
     if (sessionWasClosed) {
       post({ type: "vm-terminal-closed", payload: { ok: true } });
-    }
-
-    if (hasMode) {
-      setVMBootModePreference(mode);
     }
 
     const effectiveMode = hasMode ? mode : getVMBootModePreference();
@@ -410,6 +517,33 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
         console.warn("[WebVM] Reboot after mode change failed:", err);
       });
     }
+  }
+});
+
+INCOMING_MESSAGE_HANDLERS.set("vm-unkernel-reset-data-disk", async () => {
+  pendingVMReboot = false;
+  const sessionWasClosed = closeTerminalSession();
+  if (sessionWasClosed) {
+    post({ type: "vm-terminal-closed", payload: { ok: true } });
+  }
+
+  try {
+    await resetUnkernelVMDataDisk();
+    post({ type: "vm-unkernel-data-disk-reset", payload: { ok: true } });
+
+    if (getVMBootModePreference() !== "disabled") {
+      Promise.resolve(bootVM()).catch((err) => {
+        console.warn("[WebVM] Reboot after data disk reset failed:", err);
+      });
+    }
+  } catch (err) {
+    post({
+      type: "vm-unkernel-data-disk-reset",
+      payload: {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      },
+    });
   }
 });
 
@@ -446,6 +580,14 @@ INCOMING_MESSAGE_HANDLERS.set("vm-terminal-open", (db, payload) => {
     let detachBootOutput: (() => void) | null = null;
 
     try {
+      if (pendingVMReboot) {
+        pendingVMReboot = false;
+        await shutdownVM();
+        if (openToken !== terminalOpenGeneration) {
+          return;
+        }
+      }
+
       if (!getVMStatus().ready) {
         detachBootOutput = subscribeVMBootOutput((chunk: string) => {
           if (openToken !== terminalOpenGeneration) {
@@ -491,7 +633,9 @@ INCOMING_MESSAGE_HANDLERS.set("vm-terminal-open", (db, payload) => {
       });
 
       post({ type: "vm-terminal-opened", payload: { ok: true } });
-      activeTerminalSession.send("\n");
+      if (status.engine !== "unkernel") {
+        activeTerminalSession.send("\n");
+      }
 
       requestTerminalWorkspaceSync(context.db, groupId, {
         emitSyncedOnSuccess: true,

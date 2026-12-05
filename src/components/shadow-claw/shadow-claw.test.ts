@@ -557,7 +557,7 @@ describe("shadow-claw", () => {
     expect(fileViewerStore.openFile).toHaveBeenCalledTimes(2);
   });
 
-  it("force-hides open WebVM panel when VM becomes unavailable", async () => {
+  it("keeps open WebVM panel visible when VM reports disabled or unavailable", async () => {
     const originalMatchMedia = globalThis.matchMedia;
     const originalRequestAnimationFrame = globalThis.requestAnimationFrame;
     const originalCancelAnimationFrame = globalThis.cancelAnimationFrame;
@@ -608,8 +608,11 @@ describe("shadow-claw", () => {
       error: "WebVM is disabled. Enable it in Settings to use WebVM.",
     });
 
-    expect(component.terminalVisible).toBe(false);
-    expect(component.terminalElement?.hidden).toBe(true);
+    expect(component.terminalVisible).toBe(true);
+    expect(component.terminalElement?.hidden).toBe(false);
+    expect(component.vmStatus.error).toBe(
+      "WebVM is disabled. Enable it in Settings to use WebVM.",
+    );
 
     globalThis.matchMedia = originalMatchMedia;
     globalThis.requestAnimationFrame = originalRequestAnimationFrame;
@@ -842,7 +845,8 @@ describe("shadow-claw", () => {
     for (const [, cb] of vmStatusCallbacks) {
       cb({ ready: false, booting: false, error: "VM Crash", mode: "disabled" });
     }
-    expect(component.terminalVisible).toBe(false);
+    expect(component.terminalVisible).toBe(true);
+    expect(component.vmStatus.error).toBe("VM Crash");
 
     // Emit provider-help
     const providerHelpCallbacks = stub.events.on.mock.calls.filter(

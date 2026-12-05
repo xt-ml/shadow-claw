@@ -186,6 +186,8 @@ export class ShadowClawPages extends ShadowClawElement {
       throw new Error("shadowRoot not found");
     }
     this.ensureThemeStylesheet();
+    this.ensureTerminalSlot();
+    this.dispatchTerminalSlotReady();
     // Use the authoritative class set synchronously by theme-init.ts rather
     // than re-reading localStorage directly. theme-init.ts applies a
     // null → __PRERENDER_MAIN_MEMORY__ fallback that a plain
@@ -397,6 +399,38 @@ export class ShadowClawPages extends ShadowClawElement {
     this.broadcastProxy = null;
     this.previewFrameWindow = null;
     super.disconnectedCallback?.();
+  }
+
+  ensureTerminalSlot() {
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+
+    if (root.querySelector("[data-terminal-slot]")) {
+      return;
+    }
+
+    const slot = document.createElement("div");
+    slot.className = "pages__terminal-slot";
+    slot.setAttribute("data-terminal-slot", "");
+    slot.setAttribute("hidden", "hidden");
+
+    const content = root.querySelector(".pages__content");
+    if (content?.parentNode) {
+      content.parentNode.insertBefore(slot, content);
+    } else {
+      root.appendChild(slot);
+    }
+  }
+
+  dispatchTerminalSlotReady() {
+    this.dispatchEvent(
+      new CustomEvent("shadow-claw-terminal-slot-ready", {
+        bubbles: true,
+        composed: true,
+      }),
+    );
   }
 
   announcePageChange(page: SavedPageRef) {

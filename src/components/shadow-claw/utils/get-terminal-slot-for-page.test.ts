@@ -57,7 +57,7 @@ describe("getTerminalSlotForPage", () => {
     expect(result).toBeNull();
   });
 
-  it("should return null when page is not chat, tasks, or files", () => {
+  it("should return null when page is not pages, chat, tasks, files, or settings", () => {
     const result = getTerminalSlotForPage(shadow as any, "invalid" as any);
     expect(result).toBeNull();
   });
@@ -107,12 +107,21 @@ describe("getTerminalSlotForPage", () => {
     expect(result).toBeNull();
   });
 
+  it("should return the slot element when everything is correctly configured for pages", () => {
+    const result = getTerminalSlotForPage(shadow as any, "pages");
+    expect(result).toBe(slotEl);
+    expect(shadow.querySelector).toHaveBeenCalledWith('[data-page-id="pages"]');
+    expect(pageEl.querySelector).toHaveBeenCalledWith(
+      "shadow-claw-pages, shadow-claw-chat, shadow-claw-tasks, shadow-claw-files, shadow-claw-settings",
+    );
+  });
+
   it("should return the slot element when everything is correctly configured for chat", () => {
     const result = getTerminalSlotForPage(shadow as any, "chat");
     expect(result).toBe(slotEl);
     expect(shadow.querySelector).toHaveBeenCalledWith('[data-page-id="chat"]');
     expect(pageEl.querySelector).toHaveBeenCalledWith(
-      "shadow-claw-chat, shadow-claw-tasks, shadow-claw-files",
+      "shadow-claw-pages, shadow-claw-chat, shadow-claw-tasks, shadow-claw-files, shadow-claw-settings",
     );
     expect(childEl.shadowRoot?.querySelector).toHaveBeenCalledWith(
       "[data-terminal-slot]",
@@ -131,20 +140,20 @@ describe("getTerminalSlotForPage", () => {
     expect(shadow.querySelector).toHaveBeenCalledWith('[data-page-id="files"]');
   });
 
+  it("should return the slot element when everything is correctly configured for settings", () => {
+    const result = getTerminalSlotForPage(shadow as any, "settings");
+    expect(result).toBe(slotEl);
+    expect(shadow.querySelector).toHaveBeenCalledWith(
+      '[data-page-id="settings"]',
+    );
+  });
+
   it("should query for the correct child component selectors for each page type", () => {
-    getTerminalSlotForPage(shadow as any, "chat");
-    expect(pageEl.querySelector).toHaveBeenCalledWith(
-      "shadow-claw-chat, shadow-claw-tasks, shadow-claw-files",
-    );
-
-    getTerminalSlotForPage(shadow as any, "tasks");
-    expect(pageEl.querySelector).toHaveBeenCalledWith(
-      "shadow-claw-chat, shadow-claw-tasks, shadow-claw-files",
-    );
-
-    getTerminalSlotForPage(shadow as any, "files");
-    expect(pageEl.querySelector).toHaveBeenCalledWith(
-      "shadow-claw-chat, shadow-claw-tasks, shadow-claw-files",
-    );
+    for (const page of ["pages", "chat", "tasks", "files", "settings"]) {
+      getTerminalSlotForPage(shadow as any, page);
+      expect(pageEl.querySelector).toHaveBeenCalledWith(
+        "shadow-claw-pages, shadow-claw-chat, shadow-claw-tasks, shadow-claw-files, shadow-claw-settings",
+      );
+    }
   });
 });

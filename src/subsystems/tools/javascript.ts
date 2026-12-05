@@ -8,7 +8,7 @@ export const javascript: ToolDefinition = {
     "data transformations, JSON processing, string analysis, etc. " +
     "Runs in strict mode. No access to DOM, eval(), Function(), " +
     "self, postMessage, importScripts, navigator, or indexedDB — these are all undefined. " +
-    "fetch availability is controlled by Tool Configuration -> Internet Access (shared with bash). " +
+    "fetch availability is controlled by Settings -> Networking -> Allow full internet access (shared with WebVM, just-bash, and bash). " +
     "setTimeout is available but setInterval is blocked. " +
     "IMPORTANT: You CANNOT call other agent tools (like read_file, write_file, or bash) from inside this sandbox. " +
     "If you need to process file contents or tool outputs, you must fetch them in a previous turn " +

@@ -211,14 +211,38 @@ export const BASH_MAX_TIMEOUT_SEC = 1_800;
 /** Default VM backend engine */
 export const DEFAULT_VM_ENGINE = "unkernel" as const;
 
+/** Default VM boot mode */
+export const DEFAULT_VM_BOOT_MODE = "disabled" as const;
+
+export const WEBVM_DISABLED_MESSAGE =
+  "WebVM is disabled. Enable it in Settings to use WebVM.";
+
 /** Default VM network relay URL */
 export const DEFAULT_VM_NETWORK_RELAY_URL = "wss://relay.widgetry.org/";
+
+/** Default Unkernel network mode */
+export const DEFAULT_VM_UNKERNEL_NET_MODE = "auto" as const;
+
+/** Default Unkernel Wisp server URL (unconfigured by default) */
+export const DEFAULT_VM_UNKERNEL_WISP_URL = "";
+
+/** Default Unkernel Gateway server URL (unconfigured by default) */
+export const DEFAULT_VM_UNKERNEL_GATEWAY_URL = "";
+
+/** Default X11 display forwarding state for Unkernel WebVM */
+export const DEFAULT_VM_X11_ENABLED = true;
+
+/** Default X11 desktop backdrop state (transparent & click-through by default) */
+export const DEFAULT_VM_X11_BACKDROP = false;
+
+/** Default X11 transport for Unkernel WebVM ("tcp" | "unix") */
+export const DEFAULT_VM_X11_TRANSPORT = "tcp" as const;
 
 /**
  * Default hosted WebVM asset root used by Settings and worker startup when
  * vm_boot_host has never been configured.
  */
-export const DEFAULT_VM_BOOT_HOST = "http://localhost:8888";
+export const DEFAULT_VM_BOOT_HOST = "https://xt-ml.github.io/v86/";
 
 /** Legacy IndexedDB database name (unnamespaced) */
 export const LEGACY_DB_NAME = "shadowclaw";
@@ -1177,6 +1201,15 @@ export const CONFIG_KEYS = {
   VM_ENGINE: "vm_engine",
   VM_NETWORK_RELAY_URL: "vm_network_relay_url",
   VM_UNKERNEL_ASSET_BASE_URL: "vm_unkernel_asset_base_url",
+  VM_UNKERNEL_DATA_DISK_MODE: "vm_unkernel_data_disk_mode",
+  VM_UNKERNEL_DATA_DISK_SIZE_GIB: "vm_unkernel_data_disk_size_gib",
+  VM_UNKERNEL_GATEWAY_URL: "vm_unkernel_gateway_url",
+  VM_UNKERNEL_MEMORY_MIB: "vm_unkernel_memory_mib",
+  VM_UNKERNEL_NET_MODE: "vm_unkernel_net_mode",
+  VM_UNKERNEL_WISP_URL: "vm_unkernel_wisp_url",
+  VM_X11_BACKDROP: "vm_x11_backdrop",
+  VM_X11_ENABLED: "vm_x11_enabled",
+  VM_X11_TRANSPORT: "vm_x11_transport",
   WEB_SEARCH_PROXY_URL: "web_search_proxy_url",
   WEB_SEARCH_URL: "web_search_url",
   WEB_SEARCH_USE_PROXY: "web_search_use_proxy",

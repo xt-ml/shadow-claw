@@ -200,6 +200,11 @@ export async function setVMBashFullInternetAccess(
     CONFIG_KEYS.VM_BASH_FULL_INTERNET_ACCESS,
     state.vmBashFullInternetAccess ? "true" : "false",
   );
+
+  state.agentWorker?.postMessage({
+    type: "set-vm-mode",
+    payload: { allowFullInternetAccess: state.vmBashFullInternetAccess },
+  });
 }
 
 export async function setVMBashTimeout(

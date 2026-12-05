@@ -64,8 +64,11 @@ const mockConfig = {
   DEFAULT_GROUP_ID: "br:main",
   DEFAULT_CONTROL_PLANE_ENABLED: false,
   DEFAULT_CONTROL_PLANE_TRANSPORT: "http",
-  DEFAULT_VM_BOOT_HOST: "http://localhost:8888",
+  DEFAULT_VM_BOOT_HOST: "https://xt-ml.github.io/v86/",
+  DEFAULT_VM_BOOT_MODE: "auto",
   DEFAULT_VM_ENGINE: "unkernel",
+  WEBVM_DISABLED_MESSAGE:
+    "WebVM is disabled. Enable it in Settings to use WebVM.",
   OPFS_ROOT: "shadowclaw",
   LLAMAFILE_PROXY_URL: "/proxy/llamafile",
 };

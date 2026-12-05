@@ -1,44 +1,262 @@
 <template>
-  <section class="terminal" aria-label="WebVM terminal">
-    <div class="terminal__header">
-      <div class="terminal__title-group">
-        <span class="terminal__badge">WebVM</span>
-        <span class="terminal__title">Alpine Console</span>
-        <span class="terminal__status" data-role="status" data-state="booting">
-          Booting WebVM...
-        </span>
+  <dialog
+    aria-labelledby="terminal-window-title"
+    class="terminal-dialog"
+    popover="manual"
+  >
+    <div class="terminal-dialog__surface" data-role="surface">
+      <div class="terminal__header">
+        <div class="terminal__title-group">
+          <span class="terminal__badge">WebVM</span>
+          <h2 class="terminal__title" id="terminal-window-title">
+            Alpine Console
+          </h2>
+          <span
+            class="terminal__status"
+            data-role="status"
+            data-state="booting"
+          >
+            Booting WebVM...
+          </span>
+        </div>
+        <div class="terminal__controls">
+          <button
+            aria-label="Minimize window"
+            class="terminal-dialog__btn"
+            data-action="minimize"
+            title="Minimize"
+            type="button"
+          ></button>
+          <button
+            aria-label="Maximize window"
+            aria-pressed="false"
+            class="terminal-dialog__btn"
+            data-action="maximize"
+            title="Maximize"
+            type="button"
+          ></button>
+          <button
+            aria-label="Enter full screen mode"
+            aria-pressed="false"
+            class="terminal-dialog__btn"
+            data-action="fullscreen"
+            title="Enter full screen mode"
+            type="button"
+          ></button>
+          <button
+            aria-label="Close window"
+            class="terminal-dialog__btn terminal-dialog__close"
+            data-action="close"
+            title="Close"
+            type="button"
+          ></button>
+        </div>
       </div>
-      <div class="terminal__actions">
-        <button
-          class="terminal__button"
-          data-action="interrupt"
-          disabled
-          type="button"
+      <div class="terminal__body">
+        <div
+          aria-label="Interactive WebVM terminal"
+          class="terminal__screen"
+          data-role="screen"
+          tabindex="0"
+        ></div>
+        <div
+          aria-label="Terminal special keys"
+          class="terminal__keys"
+          data-role="keys"
+          role="toolbar"
         >
-          Ctrl+C
-        </button>
-        <button class="terminal__button" data-action="clear" type="button">
-          Clear
-        </button>
+          <button
+            aria-pressed="false"
+            class="terminal__key terminal__key--modifier"
+            data-modifier="ctrl"
+            type="button"
+          >
+            Ctrl
+          </button>
+          <button
+            aria-pressed="false"
+            class="terminal__key terminal__key--modifier"
+            data-modifier="alt"
+            type="button"
+          >
+            Alt
+          </button>
+          <span aria-hidden="true" class="terminal__key-sep"></span>
+          <button
+            class="terminal__key"
+            data-action="interrupt"
+            disabled
+            title="Send interrupt signal (Ctrl+C)"
+            type="button"
+          >
+            Ctrl+C
+          </button>
+          <button
+            class="terminal__key"
+            data-action="clear"
+            title="Clear terminal screen"
+            type="button"
+          >
+            Clear
+          </button>
+          <span aria-hidden="true" class="terminal__key-sep"></span>
+          <button class="terminal__key" data-key="esc" disabled type="button">
+            Esc
+          </button>
+          <button class="terminal__key" data-key="tab" disabled type="button">
+            Tab
+          </button>
+          <button
+            class="terminal__key"
+            data-key="ctrl-o"
+            disabled
+            title="Nano Write Out / Save (^O)"
+            type="button"
+          >
+            ^O Save
+          </button>
+          <button
+            class="terminal__key"
+            data-key="ctrl-x"
+            disabled
+            title="Nano Exit (^X)"
+            type="button"
+          >
+            ^X Exit
+          </button>
+          <button
+            class="terminal__key"
+            data-key="ctrl-w"
+            disabled
+            title="Nano Find / Word Back (^W)"
+            type="button"
+          >
+            ^W Find
+          </button>
+          <button
+            class="terminal__key"
+            data-key="ctrl-k"
+            disabled
+            title="Nano Cut Line (^K)"
+            type="button"
+          >
+            ^K Cut
+          </button>
+          <button
+            class="terminal__key"
+            data-key="ctrl-u"
+            disabled
+            title="Nano Uncut / Paste (^U)"
+            type="button"
+          >
+            ^U Paste
+          </button>
+          <button
+            class="terminal__key"
+            data-key="ctrl-d"
+            disabled
+            title="EOF / Page Down (^D)"
+            type="button"
+          >
+            ^D
+          </button>
+          <button
+            class="terminal__key"
+            data-key="ctrl-z"
+            disabled
+            title="Suspend (^Z)"
+            type="button"
+          >
+            ^Z
+          </button>
+          <button
+            class="terminal__key"
+            data-key="ctrl-l"
+            disabled
+            title="Redraw Screen (^L)"
+            type="button"
+          >
+            ^L
+          </button>
+          <span aria-hidden="true" class="terminal__key-sep"></span>
+          <button
+            aria-label="Left arrow"
+            class="terminal__key"
+            data-key="arrow-left"
+            disabled
+            type="button"
+          >
+            ←
+          </button>
+          <button
+            aria-label="Down arrow"
+            class="terminal__key"
+            data-key="arrow-down"
+            disabled
+            type="button"
+          >
+            ↓
+          </button>
+          <button
+            aria-label="Up arrow"
+            class="terminal__key"
+            data-key="arrow-up"
+            disabled
+            type="button"
+          >
+            ↑
+          </button>
+          <button
+            aria-label="Right arrow"
+            class="terminal__key"
+            data-key="arrow-right"
+            disabled
+            type="button"
+          >
+            →
+          </button>
+        </div>
       </div>
     </div>
-    <div class="terminal__screen" data-role="screen">
-      <pre class="terminal__output" data-role="output"></pre>
-    </div>
-    <form class="terminal__composer" data-role="composer">
-      <span class="terminal__prompt">#</span>
-      <input
-        autocomplete="off"
-        class="terminal__input"
-        data-role="input"
-        disabled
-        placeholder="Booting WebVM..."
-        spellcheck="false"
-        type="text"
-      />
-      <button class="terminal__run" data-action="run" disabled type="submit">
-        Run
-      </button>
-    </form>
-  </section>
+    <div
+      class="terminal-dialog__resize terminal-dialog__resize--n"
+      data-resize="n"
+      aria-hidden="true"
+    ></div>
+    <div
+      class="terminal-dialog__resize terminal-dialog__resize--s"
+      data-resize="s"
+      aria-hidden="true"
+    ></div>
+    <div
+      class="terminal-dialog__resize terminal-dialog__resize--e"
+      data-resize="e"
+      aria-hidden="true"
+    ></div>
+    <div
+      class="terminal-dialog__resize terminal-dialog__resize--w"
+      data-resize="w"
+      aria-hidden="true"
+    ></div>
+    <div
+      class="terminal-dialog__resize terminal-dialog__resize--ne"
+      data-resize="ne"
+      aria-hidden="true"
+    ></div>
+    <div
+      class="terminal-dialog__resize terminal-dialog__resize--nw"
+      data-resize="nw"
+      aria-hidden="true"
+    ></div>
+    <div
+      class="terminal-dialog__resize terminal-dialog__resize--se"
+      data-resize="se"
+      aria-hidden="true"
+    ></div>
+    <div
+      class="terminal-dialog__resize terminal-dialog__resize--sw"
+      data-resize="sw"
+      aria-hidden="true"
+    ></div>
+  </dialog>
 </template>

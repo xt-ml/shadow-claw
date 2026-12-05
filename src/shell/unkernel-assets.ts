@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 ShadowClaw contributors
 
-import { DEFAULT_VM_BOOT_HOST } from "../config/config.js";
-
 export const UNKERNEL_RELEASE_TAG = "v0.3.0-261130-3ef745b";
 export const UNKERNEL_ASSETS_SUBPATH = `/assets/${UNKERNEL_RELEASE_TAG}/`;
 
-export const DEFAULT_UNKERNEL_ASSET_BASE_URL = DEFAULT_VM_BOOT_HOST;
+export const DEFAULT_UNKERNEL_ASSET_BASE_URL =
+  "https://xt-ml.github.io/unkernel/";
 
 export interface UnkernelAssetUrls {
   sdk: string;

@@ -119,6 +119,15 @@
   padding: 1rem;
 }
 
+.settings__terminal-slot {
+  margin-bottom: 1rem;
+}
+
+.settings__terminal-slot:empty {
+  display: none;
+  margin-bottom: 0;
+}
+
 .settings-tab-nav {
   background: var(--shadow-claw-bg-primary);
   display: flex;

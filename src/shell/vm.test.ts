@@ -2,9 +2,11 @@ import { jest } from "@jest/globals";
 import { BASH_DEFAULT_TIMEOUT_SEC } from "../config/config.js";
 
 import {
+  __getVMInstanceForTests,
   __resolveBootConfigForTests,
   __setBootTranscriptForTests,
   __setUnkernelLoaderForTests,
+  __setUnkernelResetterForTests,
   __setVMInstanceForTests,
   attachTerminalWorkspaceAutoSync,
   bootVM,
@@ -17,18 +19,40 @@ import {
   getVMEnginePreference,
   getVMNetworkRelayURLPreference,
   getVMStatus,
+  getVMAllowFullInternetAccessPreference,
   getVMUnkernelAssetBaseUrlPreference,
+  getVMUnkernelDataDiskModePreference,
+  getVMUnkernelDataDiskSizeGiBPreference,
+  getVMUnkernelGatewayUrlPreference,
+  getVMUnkernelMemoryMiBPreference,
+  getVMUnkernelNetModePreference,
+  getVMUnkernelWispUrlPreference,
+  getVMX11EnabledPreference,
+  getVMX11TransportPreference,
   isVMBusy,
   isVMReady,
   normalizeVMEngine,
+  resetUnkernelVMDataDisk,
+  resolveV86NetworkConfig,
+  setVMAllowFullInternetAccessPreference,
   setVMBootHostPreference,
   setVMBootModePreference,
   setVMEnginePreference,
   setVMNetworkRelayURLPreference,
   setVMUnkernelAssetBaseUrlPreference,
+  setVMUnkernelDataDiskModePreference,
+  setVMUnkernelDataDiskSizeGiBPreference,
+  setVMUnkernelGatewayUrlPreference,
+  setVMUnkernelMemoryMiBPreference,
+  setVMUnkernelNetModePreference,
+  setVMUnkernelWispUrlPreference,
+  setVMX11EnabledPreference,
+  setVMX11TransportPreference,
   shutdownVM,
+  stripTerminalQuerySequences,
   subscribeVMBootOutput,
   subscribeVMStatus,
+  subscribeVMX11Connection,
   syncVMWorkspaceFromHost,
 } from "./vm.js";
 
@@ -117,8 +141,62 @@ describe("vm wrapper", () => {
     delete (global as any).fetch;
     __setUnkernelLoaderForTests(null);
     setVMEnginePreference("unkernel");
-    setVMUnkernelAssetBaseUrlPreference(null);
+    setVMUnkernelAssetBaseUrlPreference("https://xt-ml.github.io/unkernel/");
     await shutdownVM();
+  });
+
+  it("defaults to disabled and does not boot a VM on demand", async () => {
+    const loader = jest.fn<any>();
+    __setUnkernelLoaderForTests(loader);
+
+    expect(getVMBootModePreference()).toBe("disabled");
+    await bootVM();
+    expect(loader).not.toHaveBeenCalled();
+    expect(getVMStatus()).toMatchObject({
+      ready: false,
+      bootAttempted: false,
+      error: "WebVM is disabled. Enable it in Settings to use WebVM.",
+    });
+  });
+
+  it("defaults unkernel asset base URL to https://xt-ml.github.io/unkernel/ and allows clearing to empty", async () => {
+    expect(getVMUnkernelAssetBaseUrlPreference()).toBe(
+      "https://xt-ml.github.io/unkernel/",
+    );
+
+    const originalSuspending = (WebAssembly as any).Suspending;
+    const originalPromising = (WebAssembly as any).promising;
+    (WebAssembly as any).Suspending = function () {};
+    (WebAssembly as any).promising = function () {};
+
+    let capturedAssetBaseUrl: string | undefined;
+    __setUnkernelLoaderForTests(async (opts: any) => {
+      capturedAssetBaseUrl = opts.assetBaseUrl;
+      return {
+        isReady: () => true,
+        execute: jest.fn<any>(),
+        getEmulator: () => null,
+        getEngine: () => "unkernel",
+        getMode: () => "9p",
+        destroy: jest.fn<any>(),
+      };
+    });
+
+    try {
+      setVMEnginePreference("unkernel");
+      setVMBootModePreference("auto");
+      await bootVM();
+      expect(capturedAssetBaseUrl).toBe("https://xt-ml.github.io/unkernel/");
+
+      setVMUnkernelAssetBaseUrlPreference("");
+      expect(getVMUnkernelAssetBaseUrlPreference()).toBeNull();
+    } finally {
+      setVMBootModePreference("auto");
+      __setUnkernelLoaderForTests(null);
+      await shutdownVM();
+      (WebAssembly as any).Suspending = originalSuspending;
+      (WebAssembly as any).promising = originalPromising;
+    }
   });
 
   it("reports not ready and returns fallback error output", async () => {
@@ -132,11 +210,17 @@ describe("vm wrapper", () => {
     await expect(shutdownVM()).resolves.toBeUndefined();
   });
 
-  it("defaults to disabled boot mode and manages boot mode preferences", () => {
+  it("manages boot mode preferences", () => {
+    expect(getVMBootModePreference()).toBe("auto");
     expect(getVMStatus()).toMatchObject({
       ready: false,
       booting: false,
       bootAttempted: false,
+      error: null,
+    });
+
+    setVMBootModePreference("disabled");
+    expect(getVMStatus()).toMatchObject({
       error: "WebVM is disabled. Enable it in Settings to use WebVM.",
     });
 
@@ -182,16 +266,112 @@ describe("vm wrapper", () => {
     expect(getVMBootHostPreference()).toBeNull();
   });
 
-  it("uses default relay when invalid relay URL is provided", () => {
+  it("supports wisp://, wisps://, ws://, wss://, and fetch relay values and falls back on invalid URLs", () => {
     setVMNetworkRelayURLPreference("wss://relay.widgetry.org/path");
 
     expect(getVMNetworkRelayURLPreference()).toBe(
       "wss://relay.widgetry.org/path",
     );
 
+    setVMNetworkRelayURLPreference("wisp://localhost:8888/ws/wisp");
+    expect(getVMNetworkRelayURLPreference()).toBe(
+      "wisp://localhost:8888/ws/wisp",
+    );
+
+    setVMNetworkRelayURLPreference("wisps://wisp.example/ws/wisp");
+    expect(getVMNetworkRelayURLPreference()).toBe(
+      "wisps://wisp.example/ws/wisp",
+    );
+
+    setVMNetworkRelayURLPreference("FETCH");
+    expect(getVMNetworkRelayURLPreference()).toBe("fetch");
+
     setVMNetworkRelayURLPreference("https://invalid.example.com");
 
     expect(getVMNetworkRelayURLPreference()).toBe(DEFAULT_VM_NETWORK_RELAY_URL);
+  });
+
+  it("resolves v86 network config with local Wisp auto-probing and graceful fallback", async () => {
+    expect(
+      await resolveV86NetworkConfig({
+        allowFullInternetAccess: false,
+        relayUrl: "wisp://localhost:8888/ws/wisp",
+      }),
+    ).toEqual({ relayUrl: null, netMode: "offline" });
+
+    const probeNeverCalled = jest.fn(async () => ({ wisp: true }));
+    expect(
+      await resolveV86NetworkConfig({
+        allowFullInternetAccess: true,
+        relayUrl: "fetch",
+        probeNetCapabilities: probeNeverCalled,
+      }),
+    ).toEqual({ relayUrl: "fetch", netMode: "fetch" });
+    expect(
+      await resolveV86NetworkConfig({
+        allowFullInternetAccess: true,
+        relayUrl: "wisps://custom.example/ws/wisp",
+        probeNetCapabilities: probeNeverCalled,
+      }),
+    ).toEqual({ relayUrl: "wisps://custom.example/ws/wisp", netMode: "wisp" });
+    expect(
+      await resolveV86NetworkConfig({
+        allowFullInternetAccess: true,
+        relayUrl: "wss://custom-relay.example/",
+        probeNetCapabilities: probeNeverCalled,
+      }),
+    ).toEqual({ relayUrl: "wss://custom-relay.example/", netMode: "relay" });
+    expect(probeNeverCalled).not.toHaveBeenCalled();
+
+    // Default relay URL auto-probes local /api/vm/net-capabilities for Wisp v1
+    expect(
+      await resolveV86NetworkConfig({
+        allowFullInternetAccess: true,
+        relayUrl: DEFAULT_VM_NETWORK_RELAY_URL,
+        serverBaseUrl: "http://localhost:8888",
+        probeNetCapabilities: async () => ({
+          wisp: true,
+          gateway: true,
+          wispPath: "/ws/wisp",
+        }),
+      }),
+    ).toEqual({ relayUrl: "wisp://localhost:8888/ws/wisp", netMode: "wisp" });
+
+    // HTTPS origin derives wisps://
+    expect(
+      await resolveV86NetworkConfig({
+        allowFullInternetAccess: true,
+        relayUrl: "",
+        serverBaseUrl: "https://control.example",
+        probeNetCapabilities: async (origin) =>
+          origin === "https://control.example"
+            ? { wisp: true, wispPath: "/ws/wisp" }
+            : null,
+      }),
+    ).toEqual({
+      relayUrl: "wisps://control.example/ws/wisp",
+      netMode: "wisp",
+    });
+
+    // Gracefully degrades to DEFAULT_VM_NETWORK_RELAY_URL when no Wisp bridge responds or probe throws
+    expect(
+      await resolveV86NetworkConfig({
+        allowFullInternetAccess: true,
+        relayUrl: DEFAULT_VM_NETWORK_RELAY_URL,
+        serverBaseUrl: "https://static.example",
+        probeNetCapabilities: async () => null,
+      }),
+    ).toEqual({ relayUrl: DEFAULT_VM_NETWORK_RELAY_URL, netMode: "relay" });
+    expect(
+      await resolveV86NetworkConfig({
+        allowFullInternetAccess: true,
+        relayUrl: DEFAULT_VM_NETWORK_RELAY_URL,
+        serverBaseUrl: "https://static.example",
+        probeNetCapabilities: async () => {
+          throw new Error("probe failure");
+        },
+      }),
+    ).toEqual({ relayUrl: DEFAULT_VM_NETWORK_RELAY_URL, netMode: "relay" });
   });
 
   it("resets boot state on shutdown", async () => {
@@ -820,6 +1000,119 @@ describe("vm wrapper", () => {
       const status = getVMStatus();
       expect(status.ready).toBe(true);
       expect(status.mode).toBe("ext2");
+      const sent = __getVMInstanceForTests()?.getEmulator()?.sentInputs ?? [];
+      expect(
+        sent.some((cmd: string) => cmd.includes("export TERM=xterm-256color")),
+      ).toBe(true);
+    });
+
+    it("exports TERM=xterm-256color into /etc/profile on v86 9p boot", async () => {
+      await shutdownVM();
+      const testHost = new URL("./__fixtures__", import.meta.url).href.replace(
+        /\/+$/,
+        "",
+      );
+      (global as any).fetch = jest.fn(async () => ({ ok: true }));
+
+      setVMEnginePreference("v86");
+      setVMBootModePreference("9p");
+      setVMBootHostPreference(testHost);
+
+      const bootPromise = bootVM();
+      await new Promise((r) => setTimeout(r, 60));
+      await bootPromise;
+
+      const sent = __getVMInstanceForTests()?.getEmulator()?.sentInputs ?? [];
+      expect(
+        sent.some((cmd: string) => cmd.includes("export TERM=xterm-256color")),
+      ).toBe(true);
+      expect(
+        sent.some((cmd: string) =>
+          cmd.includes('echo "export TERM=xterm-256color" >> /etc/profile'),
+        ),
+      ).toBe(true);
+    });
+
+    it("gates v86 net_device on preferredAllowFullInternetAccess", async () => {
+      await shutdownVM();
+      const testHost = new URL("./__fixtures__", import.meta.url).href.replace(
+        /\/+$/,
+        "",
+      );
+      (global as any).fetch = jest.fn(async () => ({ ok: true }));
+
+      try {
+        setVMEnginePreference("v86");
+        setVMBootModePreference("9p");
+        setVMBootHostPreference(testHost);
+        setVMAllowFullInternetAccessPreference(false);
+
+        const offlineBoot = bootVM();
+        await new Promise((r) => setTimeout(r, 60));
+        await offlineBoot;
+
+        expect(getVMStatus()).toMatchObject({
+          ready: true,
+          engine: "v86",
+          mode: "9p",
+          netMode: "offline",
+        });
+        expect(
+          __getVMInstanceForTests()?.getEmulator()?.options?.net_device,
+        ).toBeUndefined();
+
+        await shutdownVM();
+        setVMAllowFullInternetAccessPreference(true);
+
+        const onlineBoot = bootVM();
+        await new Promise((r) => setTimeout(r, 60));
+        await onlineBoot;
+
+        expect(getVMStatus()).toMatchObject({
+          ready: true,
+          engine: "v86",
+          mode: "9p",
+          netMode: "relay",
+        });
+        expect(
+          __getVMInstanceForTests()?.getEmulator()?.options?.net_device,
+        ).toEqual({
+          type: "virtio",
+          relay_url: DEFAULT_VM_NETWORK_RELAY_URL,
+        });
+
+        await shutdownVM();
+        setVMNetworkRelayURLPreference(DEFAULT_VM_NETWORK_RELAY_URL);
+        (global as any).fetch = jest.fn(async (url: string) => {
+          if (String(url).endsWith("/api/vm/net-capabilities")) {
+            return {
+              ok: true,
+              json: async () => ({ wisp: true, wispPath: "/ws/wisp" }),
+            };
+          }
+          return { ok: true };
+        });
+
+        const wispBoot = bootVM();
+        await new Promise((r) => setTimeout(r, 60));
+        await wispBoot;
+
+        expect(getVMStatus()).toMatchObject({
+          ready: true,
+          engine: "v86",
+          mode: "9p",
+          netMode: "wisp",
+        });
+        expect(
+          __getVMInstanceForTests()?.getEmulator()?.options?.net_device,
+        ).toEqual({
+          type: "virtio",
+          relay_url: "wisp://localhost/ws/wisp",
+        });
+      } finally {
+        setVMAllowFullInternetAccessPreference(false);
+        await shutdownVM();
+      }
     });
 
     it("handles boot failure when assets are missing", async () => {
@@ -1299,6 +1592,295 @@ describe("vm wrapper", () => {
         );
       } finally {
         globalThis.fetch = originalFetch;
+        (WebAssembly as any).Suspending = originalSuspending;
+        (WebAssembly as any).promising = originalPromising;
+      }
+    });
+
+    it("forwards allowFullInternetAccess, netMode, wispUrl, and gatewayUrl to unkernel loader", async () => {
+      await shutdownVM();
+      const originalSuspending = (WebAssembly as any).Suspending;
+      const originalPromising = (WebAssembly as any).promising;
+      (WebAssembly as any).Suspending = function () {};
+      (WebAssembly as any).promising = function () {};
+
+      let capturedOptions: any = null;
+      __setUnkernelLoaderForTests(async (opts: any) => {
+        capturedOptions = opts;
+        return {
+          isReady: () => true,
+          execute: jest.fn<any>(),
+          getEmulator: () => null,
+          getEngine: () => "unkernel",
+          getMode: () => "9p",
+          getNetworkMode: () => "gateway",
+          destroy: jest.fn<any>(),
+        };
+      });
+
+      try {
+        setVMAllowFullInternetAccessPreference(true);
+        setVMUnkernelNetModePreference("gateway");
+        setVMUnkernelWispUrlPreference(" wss://wisp.example/ ");
+        setVMUnkernelGatewayUrlPreference(" ws://localhost:8888/ws/gateway ");
+
+        expect(getVMAllowFullInternetAccessPreference()).toBe(true);
+        expect(getVMUnkernelNetModePreference()).toBe("gateway");
+        expect(getVMUnkernelWispUrlPreference()).toBe("wss://wisp.example/");
+        expect(getVMUnkernelGatewayUrlPreference()).toBe(
+          "ws://localhost:8888/ws/gateway",
+        );
+
+        setVMEnginePreference("unkernel");
+        setVMBootModePreference("auto");
+        await bootVM();
+
+        expect(capturedOptions).toMatchObject({
+          allowFullInternetAccess: true,
+          netMode: "gateway",
+          wispUrl: "wss://wisp.example/",
+          gatewayUrl: "ws://localhost:8888/ws/gateway",
+          allowLoopbackProxy: true,
+        });
+        expect("serverBaseUrl" in capturedOptions).toBe(true);
+        expect(getVMStatus().netMode).toBe("gateway");
+      } finally {
+        setVMAllowFullInternetAccessPreference(false);
+        setVMUnkernelNetModePreference("auto");
+        setVMUnkernelWispUrlPreference(null);
+        setVMUnkernelGatewayUrlPreference(null);
+        __setUnkernelLoaderForTests(null);
+        await shutdownVM();
+        (WebAssembly as any).Suspending = originalSuspending;
+        (WebAssembly as any).promising = originalPromising;
+      }
+    });
+
+    it("forwards memoryMiB, dataDiskMode, dataDiskSizeGiB, exposes diskMode, and resets data disk", async () => {
+      await shutdownVM();
+      const originalSuspending = (WebAssembly as any).Suspending;
+      const originalPromising = (WebAssembly as any).promising;
+      (WebAssembly as any).Suspending = function () {};
+      (WebAssembly as any).promising = function () {};
+
+      let capturedOptions: any = null;
+      const mockDestroy = jest.fn<any>(async () => {});
+      __setUnkernelLoaderForTests(async (opts: any) => {
+        capturedOptions = opts;
+        return {
+          isReady: () => true,
+          execute: jest.fn<any>(),
+          getEmulator: () => null,
+          getEngine: () => "unkernel",
+          getMode: () => "9p",
+          getNetworkMode: () => "offline",
+          getDiskMode: () => "persistent",
+          destroy: mockDestroy,
+        };
+      });
+      const mockResetter = jest.fn<any>(async () => {});
+      __setUnkernelResetterForTests(mockResetter);
+
+      try {
+        setVMUnkernelMemoryMiBPreference(1024);
+        setVMUnkernelDataDiskModePreference("persistent");
+        setVMUnkernelDataDiskSizeGiBPreference(16);
+
+        expect(getVMUnkernelMemoryMiBPreference()).toBe(1024);
+        expect(getVMUnkernelDataDiskModePreference()).toBe("persistent");
+        expect(getVMUnkernelDataDiskSizeGiBPreference()).toBe(16);
+
+        setVMEnginePreference("unkernel");
+        setVMUnkernelAssetBaseUrlPreference("http://localhost:8888");
+        setVMBootModePreference("auto");
+        await bootVM();
+
+        expect(capturedOptions).toMatchObject({
+          memoryMiB: 1024,
+          dataDiskMode: "persistent",
+          dataDiskSizeGiB: 16,
+        });
+        expect(getVMStatus().diskMode).toBe("persistent");
+
+        await resetUnkernelVMDataDisk();
+        expect(mockDestroy).toHaveBeenCalledTimes(1);
+        expect(mockResetter).toHaveBeenCalledWith({
+          assetBaseUrl: "http://localhost:8888",
+        });
+      } finally {
+        setVMUnkernelMemoryMiBPreference("auto");
+        setVMUnkernelDataDiskModePreference("persistent");
+        setVMUnkernelDataDiskSizeGiBPreference(4);
+        __setUnkernelResetterForTests(null);
+        __setUnkernelLoaderForTests(null);
+        await shutdownVM();
+        (WebAssembly as any).Suspending = originalSuspending;
+        (WebAssembly as any).promising = originalPromising;
+      }
+    });
+
+    it("strips terminal query escapes from boot transcripts and splits across chunks cleanly", async () => {
+      expect(
+        stripTerminalQuerySequences(
+          "\x1b[36m~\x1b[0m \x1b[35m⇒\x1b[0m \x1b[6n\x1b[?6n\x1b[c\x1b[>0c\x1b]10;?\x07\x1b]11;?\x1b\\",
+        ),
+      ).toBe("\x1b[36m~\x1b[0m \x1b[35m⇒\x1b[0m ");
+
+      const emulator = createMockEmulator();
+      const execute = jest.fn();
+      __setVMInstanceForTests(createReadyVM(execute, emulator) as any);
+      __setBootTranscriptForTests(
+        "Welcome\n\x1b[36m~\x1b[0m \x1b[35m⇒\x1b[0m \x1b[6n",
+        false,
+      );
+
+      const bootChunks: string[] = [];
+      const detach = subscribeVMBootOutput((c) => bootChunks.push(c));
+      detach();
+      expect(bootChunks.join("")).toBe(
+        "Welcome\n\x1b[36m~\x1b[0m \x1b[35m⇒\x1b[0m ",
+      );
+
+      // Now test split chunk during Unkernel boot + newline separator before fresh PTY
+      await shutdownVM();
+      const originalSuspending = (WebAssembly as any).Suspending;
+      const originalPromising = (WebAssembly as any).promising;
+      (WebAssembly as any).Suspending = function () {};
+      (WebAssembly as any).promising = function () {};
+
+      const liveBootChunks: string[] = [];
+      const unsubBoot = subscribeVMBootOutput((c) => liveBootChunks.push(c));
+
+      __setUnkernelLoaderForTests(async (opts: any) => {
+        opts.onBootOutput?.("Booting\n~ ⇒ \x1b[");
+        opts.onBootOutput?.("6n");
+        return {
+          isReady: () => true,
+          execute: jest.fn<any>(),
+          getEmulator: () => null,
+          getEngine: () => "unkernel",
+          getMode: () => "9p",
+          createTerminalSession: (onOut: (c: string) => void) => {
+            onOut("~ ⇒ ");
+            return { close: jest.fn(), send: jest.fn() };
+          },
+          destroy: jest.fn<any>(async () => {}),
+        };
+      });
+
+      try {
+        setVMEnginePreference("unkernel");
+        setVMUnkernelAssetBaseUrlPreference("http://localhost:8888");
+        setVMBootModePreference("auto");
+        await bootVM();
+
+        expect(liveBootChunks.join("")).toBe("Booting\n~ ⇒ ");
+        unsubBoot();
+
+        const termChunks: string[] = [];
+        const session = createTerminalSession((c) => termChunks.push(c));
+        expect(termChunks).toEqual(["\r\n", "~ ⇒ "]);
+        session.close();
+      } finally {
+        unsubBoot();
+        __setUnkernelLoaderForTests(null);
+        await shutdownVM();
+        (WebAssembly as any).Suspending = originalSuspending;
+        (WebAssembly as any).promising = originalPromising;
+      }
+    });
+
+    it("forwards x11Enabled preference and X11 connections to subscribers", async () => {
+      await shutdownVM();
+      const originalSuspending = (WebAssembly as any).Suspending;
+      const originalPromising = (WebAssembly as any).promising;
+      (WebAssembly as any).Suspending = function () {};
+      (WebAssembly as any).promising = function () {};
+
+      let capturedOptions: any = null;
+      __setUnkernelLoaderForTests(async (opts: any) => {
+        capturedOptions = opts;
+        return {
+          isReady: () => true,
+          execute: jest.fn<any>(),
+          getEmulator: () => null,
+          getEngine: () => "unkernel",
+          getMode: () => "9p",
+          destroy: jest.fn<any>(async () => {}),
+        };
+      });
+
+      const received: Array<{ port: unknown; meta: unknown }> = [];
+      const unsub = subscribeVMX11Connection((port, meta) => {
+        received.push({ port, meta });
+      });
+
+      try {
+        expect(getVMX11EnabledPreference()).toBe(true);
+        setVMX11EnabledPreference(false);
+        expect(getVMX11EnabledPreference()).toBe(false);
+        setVMX11EnabledPreference(true);
+
+        setVMEnginePreference("unkernel");
+        setVMUnkernelAssetBaseUrlPreference("http://localhost:8888");
+        setVMBootModePreference("auto");
+        await bootVM();
+
+        expect(capturedOptions.x11Enabled).toBe(true);
+        expect(typeof capturedOptions.onX11Connection).toBe("function");
+
+        const fakePort = {} as MessagePort;
+        const meta = { connectionId: "c1", display: 0, vsockPort: 6000 };
+        capturedOptions.onX11Connection(fakePort, meta);
+        expect(received).toEqual([{ port: fakePort, meta }]);
+      } finally {
+        unsub();
+        setVMX11EnabledPreference(true);
+        __setUnkernelLoaderForTests(null);
+        await shutdownVM();
+        (WebAssembly as any).Suspending = originalSuspending;
+        (WebAssembly as any).promising = originalPromising;
+      }
+    });
+
+    it("forwards x11Transport preference (default tcp) to unkernel loader", async () => {
+      await shutdownVM();
+      const originalSuspending = (WebAssembly as any).Suspending;
+      const originalPromising = (WebAssembly as any).promising;
+      (WebAssembly as any).Suspending = function () {};
+      (WebAssembly as any).promising = function () {};
+
+      let capturedOptions: any = null;
+      __setUnkernelLoaderForTests(async (opts: any) => {
+        capturedOptions = opts;
+        return {
+          isReady: () => true,
+          execute: jest.fn<any>(),
+          getEmulator: () => null,
+          getEngine: () => "unkernel",
+          getMode: () => "9p",
+          destroy: jest.fn<any>(async () => {}),
+        };
+      });
+
+      try {
+        expect(getVMX11TransportPreference()).toBe("tcp");
+        setVMX11TransportPreference("unix");
+        expect(getVMX11TransportPreference()).toBe("unix");
+        setVMX11TransportPreference("bogus");
+        expect(getVMX11TransportPreference()).toBe("tcp");
+        setVMX11TransportPreference("unix");
+
+        setVMEnginePreference("unkernel");
+        setVMUnkernelAssetBaseUrlPreference("http://localhost:8888");
+        setVMBootModePreference("auto");
+        await bootVM();
+
+        expect(capturedOptions.x11Transport).toBe("unix");
+      } finally {
+        setVMX11TransportPreference("tcp");
+        __setUnkernelLoaderForTests(null);
+        await shutdownVM();
         (WebAssembly as any).Suspending = originalSuspending;
         (WebAssembly as any).promising = originalPromising;
       }

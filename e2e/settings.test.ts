@@ -11,6 +11,39 @@ test.describe("Settings Persistence", () => {
     await expect(settings.host).toHaveCount(1);
   });
 
+  test("gates WebVM settings based on the selected boot mode", async ({
+    settings,
+  }) => {
+    await settings.open();
+    await settings.host.locator('[data-tab-target="environment"]').click();
+    await settings.host
+      .locator('[data-tab-panel="environment"] summary')
+      .filter({ hasText: "WebVM" })
+      .click();
+
+    const webvm = settings.host.locator("shadow-claw-webvm");
+    const mode = webvm.locator('[data-setting="vm-boot-mode-select"]');
+    const backend = webvm.locator('[data-setting="vm-engine-select"]');
+    const timeout = webvm.locator('[data-setting="vm-bash-timeout-input"]');
+    const x11 = webvm.locator('[data-setting="vm-x11-enabled-toggle"]');
+    await expect(mode).toHaveValue("disabled");
+    await expect(backend).toBeDisabled();
+    await expect(timeout).toBeDisabled();
+    await expect(x11).toBeDisabled();
+
+    for (const enabledMode of ["auto", "ext2", "9p"]) {
+      await mode.selectOption(enabledMode);
+      await expect(backend).toBeEnabled();
+      await expect(timeout).toBeEnabled();
+      await expect(x11).toBeEnabled();
+    }
+
+    await mode.selectOption("disabled");
+    await expect(backend).toBeDisabled();
+    await expect(timeout).toBeDisabled();
+    await expect(x11).toBeDisabled();
+  });
+
   test("should persist max iterations after reload", async ({
     page,
     app,

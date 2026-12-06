@@ -53,4 +53,35 @@ describe("syncTerminalPlacement", () => {
 
     expect(terminalElement.ensureConnected).toHaveBeenCalledTimes(1);
   });
+
+  it("does not call showWindow when terminal is already mounted, visible, and minimized", () => {
+    shadowRoot.appendChild(terminalElement);
+    terminalElement.hidden = false;
+    terminalElement.isMinimized = jest.fn(() => true);
+    terminalElement.isWindowOpen = jest.fn(() => true);
+    terminalElement.showWindow = jest.fn();
+
+    syncTerminalPlacement(shadowRoot, "pages", terminalElement, true);
+
+    expect(terminalElement.hidden).toBe(false);
+    expect(terminalElement.showWindow).not.toHaveBeenCalled();
+  });
+
+  it("does not call showWindow when terminal is already open, but calls showWindow when unhiding", () => {
+    shadowRoot.appendChild(terminalElement);
+    terminalElement.hidden = false;
+    terminalElement.isMinimized = jest.fn(() => false);
+    terminalElement.isWindowOpen = jest.fn(() => true);
+    terminalElement.showWindow = jest.fn();
+
+    syncTerminalPlacement(shadowRoot, "tasks", terminalElement, true);
+    expect(terminalElement.showWindow).not.toHaveBeenCalled();
+
+    // Transitioning from hidden -> visible must still call showWindow
+    terminalElement.hidden = true;
+    terminalElement.isWindowOpen = jest.fn(() => false);
+    syncTerminalPlacement(shadowRoot, "chat", terminalElement, true);
+    expect(terminalElement.hidden).toBe(false);
+    expect(terminalElement.showWindow).toHaveBeenCalledTimes(1);
+  });
 });

@@ -133,7 +133,7 @@ When a local directory is selected:
 To prevent storage state leakage when multiple instances are deployed under subpaths of a single domain (e.g. GitHub Pages project sites like `username.github.io/shadow-claw-deploy-1`), ShadowClaw dynamically namespaces IndexedDB and `localStorage` storage keys.
 
 1. **Namespace Resolution (`getDeploymentNamespace()`):**
-   Derived automatically from subpath routing (`getAppBasePath()`) or explicit overrides (`window.__SHADOWCLAW_DEPLOY_ID__` / `process.env.SHADOWCLAW_DEPLOY_ID`).
+   Derived automatically from subpath routing (`getAppBasePath()`) or explicit overrides (`window.__SHADOWCLAW_DEPLOY_ID__` / `process.env.SHADOWCLAW_DEPLOY_ID`). `createModuleWorker()` propagates `__SHADOWCLAW_BASE_PATH__` and `__SHADOWCLAW_DEPLOY_ID__` into cross-origin `blob:` workers (and `getAppBasePath()` ignores `blob:`/`data:` worker paths) so single-file and CDN deployments keep main-thread and worker OPFS/IndexedDB namespaces aligned.
 2. **IndexedDB Scope (`getDbName()`):**
    Computes database names as `shadowclaw-${namespace}` (falling back to legacy `"shadowclaw"` when unnamespaced).
 3. **Automated Legacy Migration (`migrate-legacy-database.ts` & `migrate-legacy-opfs.ts`):**

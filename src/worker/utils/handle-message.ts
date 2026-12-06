@@ -1,5 +1,6 @@
-import { DEFAULT_GROUP_ID } from "../../config/config.js";
+import { CONFIG_KEYS, DEFAULT_GROUP_ID } from "../../config/config.js";
 import { openDatabase } from "../../db/open-database.js";
+import { setConfig } from "../../db/set-config.js";
 
 import {
   attachTerminalWorkspaceAutoSync,
@@ -146,6 +147,36 @@ function closeTerminalSession(): boolean {
   }
 
   return wasConnecting;
+}
+
+async function handleTerminalProcessExit(
+  db: any,
+  groupId: string,
+  openToken: number,
+): Promise<void> {
+  if (openToken !== terminalOpenGeneration || !activeTerminalSession) {
+    return;
+  }
+
+  closeTerminalSession();
+  await flushVMWorkspaceToHost({ db, groupId })
+    .then(() => {
+      post({
+        type: "vm-workspace-synced",
+        payload: { groupId },
+      });
+    })
+    .catch(() => {});
+
+  pendingVMReboot = false;
+  setVMBootModePreference("disabled");
+  await setConfig(db, CONFIG_KEYS.VM_BOOT_MODE, "disabled").catch(() => {});
+  await shutdownVM();
+
+  post({
+    type: "vm-terminal-closed",
+    payload: { ok: true, exited: true, bootMode: "disabled" },
+  });
 }
 
 export type WorkerIncomingMessageHandler = (
@@ -625,12 +656,17 @@ INCOMING_MESSAGE_HANDLERS.set("vm-terminal-open", (db, payload) => {
       const context = { db, groupId };
       activeTerminalGroupId = groupId;
 
-      activeTerminalSession = createTerminalSession((chunk: string) => {
-        post({
-          type: "vm-terminal-output",
-          payload: { chunk },
-        });
-      });
+      activeTerminalSession = createTerminalSession(
+        (chunk: string) => {
+          post({
+            type: "vm-terminal-output",
+            payload: { chunk },
+          });
+        },
+        () => {
+          void handleTerminalProcessExit(db, groupId, openToken);
+        },
+      );
 
       post({ type: "vm-terminal-opened", payload: { ok: true } });
       if (status.engine !== "unkernel") {

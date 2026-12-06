@@ -465,6 +465,15 @@ WORKER_MESSAGE_HANDLERS.set("vm-terminal-output", (o, _db, payload) => {
 });
 
 WORKER_MESSAGE_HANDLERS.set("vm-terminal-closed", (o, _db, payload) => {
+  const nextMode = payload?.bootMode;
+  if (
+    nextMode === "disabled" ||
+    nextMode === "auto" ||
+    nextMode === "9p" ||
+    nextMode === "ext2"
+  ) {
+    o.vmBootMode = nextMode;
+  }
   o.events.emit("vm-terminal-closed", payload);
 });
 

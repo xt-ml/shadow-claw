@@ -24,7 +24,9 @@ import {
   DEFAULT_UNKERNEL_ASSET_BASE_URL,
   UNKERNEL_ASSETS_SUBPATH,
   resolveUnkernelAssetUrls,
+  type UnkernelAssetUrls,
 } from "./unkernel-assets.js";
+import { hasCachedUnkernelAssets } from "./unkernel-asset-cache.js";
 import {
   DEFAULT_UNKERNEL_DATA_DISK_MODE,
   DEFAULT_UNKERNEL_DATA_DISK_SIZE_GIB,
@@ -89,6 +91,7 @@ export interface VMInstance {
   getDiskMode?: () => string;
   createTerminalSession?: (
     onOutput: (chunk: string) => void,
+    onExit?: () => void,
   ) => VMTerminalSession;
   syncWorkspaceFromHost?: (context: VMExecuteContext) => Promise<void>;
   flushWorkspaceToHost?: (context: VMExecuteContext) => Promise<void>;
@@ -873,6 +876,7 @@ function emitVMX11Connection(
  */
 export function createTerminalSession(
   onOutput: (chunk: string) => void,
+  onExit?: () => void,
 ): VMTerminalSession {
   if (!instance?.isReady()) {
     throw new Error("WebVM is not ready.");
@@ -904,9 +908,28 @@ export function createTerminalSession(
     suppressBootTranscriptReplay = false;
 
     activeUsage = "terminal";
-    const backendSession = instance.createTerminalSession(onOutput);
-    const wrappedSession: VMTerminalSession = {
+    let sessionClosed = false;
+    let wrappedSession: VMTerminalSession;
+    const handleBackendExit = () => {
+      if (sessionClosed) {
+        return;
+      }
+      sessionClosed = true;
+      if (activeInstanceSession === wrappedSession) {
+        activeInstanceSession = null;
+      }
+      if (activeUsage === "terminal") {
+        activeUsage = null;
+      }
+      onExit?.();
+    };
+    const backendSession = instance.createTerminalSession(
+      onOutput,
+      handleBackendExit,
+    );
+    wrappedSession = {
       close() {
+        sessionClosed = true;
         backendSession.close();
         if (activeInstanceSession === wrappedSession) {
           activeInstanceSession = null;
@@ -1239,6 +1262,15 @@ function getRuntimeServerOrigin(): string | null {
   return null;
 }
 
+export async function checkUnkernelAssetsAvailable(
+  urls: UnkernelAssetUrls,
+): Promise<boolean> {
+  if (await hasCachedUnkernelAssets(urls)) {
+    return true;
+  }
+  return assetsExist([urls.sdk, urls.kernel, urls.distro]);
+}
+
 async function bootUnkernelVM(bootToken: number): Promise<void> {
   let unkernelInstance: VMInstance | null = null;
   const bootLogState = { line: "" };
@@ -1267,13 +1299,17 @@ async function bootUnkernelVM(bootToken: number): Promise<void> {
 
     if (!unkernelLoaderOverride) {
       const urls = resolveUnkernelAssetUrls(unkernelHost);
-      const ok = await assetsExist([urls.sdk, urls.kernel, urls.distro]);
+      const ok = await checkUnkernelAssetsAvailable(urls);
       if (!isCurrentBoot(bootToken)) {
         return;
       }
 
       if (!ok) {
-        const msg = `Assets not found. Checked for files at ${UNKERNEL_ASSETS_SUBPATH}.`;
+        const isOffline =
+          typeof navigator !== "undefined" && navigator.onLine === false;
+        const msg = isOffline
+          ? "Offline: Unkernel WebVM assets are not cached for offline use yet. Connect once to boot or download WebVM assets in Settings."
+          : `Assets not found. Checked for files at ${UNKERNEL_ASSETS_SUBPATH}.`;
         console.warn(
           `${getVMLogPrefix()} ${msg} Bash tool execution is unavailable.`,
         );

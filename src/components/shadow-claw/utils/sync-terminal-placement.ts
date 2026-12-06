@@ -14,7 +14,10 @@ export function syncTerminalPlacement(
     return;
   }
 
-  if (terminalElement.parentNode !== shadow) {
+  const wasMounted = terminalElement.parentNode === shadow;
+  const wasVisible = wasMounted && !terminalElement.hidden;
+
+  if (!wasMounted) {
     if (!terminalVisible) {
       terminalElement.hidden = true;
       terminalElement.setAttribute("hidden", "hidden");
@@ -26,13 +29,23 @@ export function syncTerminalPlacement(
   }
 
   if (terminalVisible) {
-    terminalElement.hidden = false;
-    terminalElement.removeAttribute("hidden");
-
     const maybeFloatingTerminal = terminalElement as ShadowClawTerminal & {
+      isMinimized?: () => boolean;
+      isWindowOpen?: () => boolean;
       showWindow?: () => void;
       ensureConnected?: () => void;
     };
+
+    if (
+      wasVisible &&
+      (maybeFloatingTerminal.isMinimized?.() ||
+        maybeFloatingTerminal.isWindowOpen?.())
+    ) {
+      return;
+    }
+
+    terminalElement.hidden = false;
+    terminalElement.removeAttribute("hidden");
 
     if (typeof maybeFloatingTerminal.showWindow === "function") {
       maybeFloatingTerminal.showWindow();

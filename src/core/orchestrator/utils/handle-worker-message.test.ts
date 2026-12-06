@@ -966,6 +966,17 @@ describe("handleWorkerMessage", () => {
       { termId: "1" },
     );
 
+    mockOrchestrator.vmBootMode = "auto";
+    await send({
+      type: "vm-terminal-closed",
+      payload: { ok: true, exited: true, bootMode: "disabled" },
+    });
+    expect(mockOrchestrator.vmBootMode).toBe("disabled");
+    expect(mockOrchestrator.events.emit).toHaveBeenCalledWith(
+      "vm-terminal-closed",
+      { ok: true, exited: true, bootMode: "disabled" },
+    );
+
     await send({ type: "vm-workspace-synced", payload: { groupId: "g1" } });
     expect(mockOrchestrator.events.emit).toHaveBeenCalledWith("file-change", {
       groupId: "g1",

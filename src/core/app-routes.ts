@@ -63,16 +63,35 @@ if (typeof globalThis !== "undefined") {
   (globalThis as any).__applyBasePathCacheReset = resetAppBasePathCache;
 }
 
-export function getDeploymentNamespace(): string {
-  const globalObj =
-    typeof window !== "undefined"
-      ? window
-      : typeof self !== "undefined"
-        ? self
-        : globalThis;
+function isWorkerContext(): boolean {
+  return (
+    typeof window === "undefined" ||
+    (typeof (globalThis as any).WorkerGlobalScope !== "undefined" &&
+      typeof self !== "undefined" &&
+      self instanceof (globalThis as any).WorkerGlobalScope)
+  );
+}
 
-  if (globalObj && (globalObj as any).__SHADOWCLAW_DEPLOY_ID__) {
-    const customId = String((globalObj as any).__SHADOWCLAW_DEPLOY_ID__).trim();
+function getRuntimeGlobal(): any {
+  if (isWorkerContext()) {
+    return typeof self !== "undefined" ? self : globalThis;
+  }
+
+  return typeof window !== "undefined"
+    ? window
+    : typeof self !== "undefined"
+      ? self
+      : globalThis;
+}
+
+export function getDeploymentNamespace(): string {
+  const globalObj = getRuntimeGlobal();
+  const rawDeployId =
+    globalObj?.__SHADOWCLAW_DEPLOY_ID__ ??
+    (globalThis as any)?.__SHADOWCLAW_DEPLOY_ID__;
+
+  if (rawDeployId) {
+    const customId = String(rawDeployId).trim();
     if (customId) {
       return customId.replace(/[^a-zA-Z0-9_-]/g, "-");
     }
@@ -100,15 +119,47 @@ export function getAppBasePath(): string {
     return cachedBasePath;
   }
 
+  const globalObj = getRuntimeGlobal();
+  const injectedBasePath =
+    globalObj?.__SHADOWCLAW_BASE_PATH__ ??
+    (globalThis as any)?.__SHADOWCLAW_BASE_PATH__;
+  if (typeof injectedBasePath === "string" && injectedBasePath.trim()) {
+    let base = injectedBasePath.trim();
+    if (!base.startsWith("/")) {
+      base = `/${base}`;
+    }
+    if (!base.endsWith("/")) {
+      base = `${base}/`;
+    }
+    cachedBasePath = base.replace(/\/{2,}/g, "/");
+
+    return cachedBasePath;
+  }
+
   // In Web Worker environment:
-  const isWorker =
-    typeof window === "undefined" ||
-    (typeof (globalThis as any).WorkerGlobalScope !== "undefined" &&
-      typeof self !== "undefined" &&
-      self instanceof (globalThis as any).WorkerGlobalScope);
+  const isWorker = isWorkerContext();
 
   if (isWorker && typeof self !== "undefined" && (self as any).location) {
-    const workerPath = (self as any).location.pathname || "/";
+    const workerLoc = (self as any).location;
+    const workerProtocol =
+      typeof workerLoc.protocol === "string"
+        ? workerLoc.protocol.toLowerCase()
+        : "";
+    const workerHref =
+      typeof workerLoc.href === "string" ? workerLoc.href.toLowerCase() : "";
+
+    if (
+      workerProtocol === "blob:" ||
+      workerProtocol === "data:" ||
+      workerHref.startsWith("blob:") ||
+      workerHref.startsWith("data:")
+    ) {
+      cachedBasePath = "/";
+
+      return cachedBasePath;
+    }
+
+    const workerPath = workerLoc.pathname || "/";
     const parts = workerPath.split("/").filter(Boolean);
 
     // In a Web Worker, the pathname is always the URL of a script file (e.g. /agent.worker.js or /shadow-claw/agent.worker.js).
@@ -120,6 +171,11 @@ export function getAppBasePath(): string {
     }
 
     const first = parts[0].toLowerCase();
+    if (/^[a-z][a-z0-9+.-]*:$/.test(first)) {
+      cachedBasePath = "/";
+
+      return cachedBasePath;
+    }
     const isRootFileOrDir =
       first === "service-worker.js" ||
       first === "sw.js" ||

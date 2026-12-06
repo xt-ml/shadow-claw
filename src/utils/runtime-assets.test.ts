@@ -14,14 +14,31 @@ import {
   resetRuntimeAssetBaseCache,
 } from "./runtime-assets.js";
 
+async function readBlobText(blob: Blob): Promise<string> {
+  if (typeof blob.text === "function") {
+    return blob.text();
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.onerror = () =>
+      reject(reader.error ?? new Error("Failed to read Blob"));
+    reader.readAsText(blob);
+  });
+}
+
 describe("runtime-assets", () => {
   beforeEach(() => {
     resetRuntimeAssetBaseCache();
+    (globalThis as any).__applyBasePathCacheReset?.();
+    delete (window as any).__SHADOWCLAW_DEPLOY_ID__;
     document.head.innerHTML = "";
   });
 
   afterEach(() => {
     resetRuntimeAssetBaseCache();
+    (globalThis as any).__applyBasePathCacheReset?.();
+    delete (window as any).__SHADOWCLAW_DEPLOY_ID__;
     document.head.innerHTML = "";
   });
 
@@ -181,6 +198,133 @@ describe("runtime-assets", () => {
         expect(worker).toBeDefined();
         expect(URL.createObjectURL).not.toHaveBeenCalled();
         expect(capturedUrls[0]).toContain("agent.worker.js");
+      } finally {
+        window.Worker = originalWorker;
+        URL.createObjectURL = originalCreateObjectURL;
+      }
+    });
+
+    it("injects base path before dynamic import and buffers early messages for cross-origin workers", async () => {
+      const base = document.createElement("base");
+      base.setAttribute("href", "/shadow-claw-single-file/");
+      document.head.appendChild(base);
+      (globalThis as any).__applyBasePathCacheReset?.();
+
+      const meta = document.createElement("meta");
+      meta.name = "shadow-claw-asset-base";
+      meta.content = "https://unpkg.com/shadow-claw@1.59.2/dist/public/";
+      document.head.appendChild(meta);
+
+      const capturedBlobs: Blob[] = [];
+      const originalWorker = window.Worker;
+      const originalCreateObjectURL = URL.createObjectURL;
+
+      (window as any).Worker = class MockWorker {
+        constructor(
+          public url: string,
+          public options: any,
+        ) {}
+      };
+
+      URL.createObjectURL = jest.fn((blob: Blob) => {
+        capturedBlobs.push(blob);
+        return "blob:fake-worker-url";
+      }) as any;
+
+      try {
+        createModuleWorker("agent.worker.js");
+        expect(capturedBlobs).toHaveLength(1);
+        const script = await readBlobText(capturedBlobs[0]);
+
+        const baseAssign =
+          'globalThis.__SHADOWCLAW_BASE_PATH__ = "/shadow-claw-single-file/";';
+        const dynamicImport =
+          'await import("https://unpkg.com/shadow-claw@1.59.2/dist/public/agent.worker.js")';
+
+        expect(script).toContain(baseAssign);
+        expect(script).toContain(dynamicImport);
+        expect(script.indexOf(baseAssign)).toBeLessThan(
+          script.indexOf(dynamicImport),
+        );
+        expect(script).not.toMatch(/^\s*import\s+["']/m);
+        expect(script).toContain("self.onmessage =");
+      } finally {
+        window.Worker = originalWorker;
+        URL.createObjectURL = originalCreateObjectURL;
+      }
+    });
+
+    it("injects root '/' base path and omits __SHADOWCLAW_DEPLOY_ID__ when unset", async () => {
+      const meta = document.createElement("meta");
+      meta.name = "shadow-claw-asset-base";
+      meta.content = "https://unpkg.com/shadow-claw@1.59.2/dist/public/";
+      document.head.appendChild(meta);
+
+      const capturedBlobs: Blob[] = [];
+      const originalWorker = window.Worker;
+      const originalCreateObjectURL = URL.createObjectURL;
+
+      (window as any).Worker = class MockWorker {
+        constructor(
+          public url: string,
+          public options: any,
+        ) {}
+      };
+
+      URL.createObjectURL = jest.fn((blob: Blob) => {
+        capturedBlobs.push(blob);
+        return "blob:fake-worker-url";
+      }) as any;
+
+      try {
+        createModuleWorker("agent.worker.js");
+        const script = await readBlobText(capturedBlobs[0]);
+
+        expect(script).toContain('globalThis.__SHADOWCLAW_BASE_PATH__ = "/";');
+        expect(script).not.toContain("__SHADOWCLAW_DEPLOY_ID__");
+      } finally {
+        window.Worker = originalWorker;
+        URL.createObjectURL = originalCreateObjectURL;
+      }
+    });
+
+    it("forwards window.__SHADOWCLAW_DEPLOY_ID__ before dynamic import when set", async () => {
+      (window as any).__SHADOWCLAW_DEPLOY_ID__ = "deploy-single-1";
+
+      const meta = document.createElement("meta");
+      meta.name = "shadow-claw-asset-base";
+      meta.content = "https://unpkg.com/shadow-claw@1.59.2/dist/public/";
+      document.head.appendChild(meta);
+
+      const capturedBlobs: Blob[] = [];
+      const originalWorker = window.Worker;
+      const originalCreateObjectURL = URL.createObjectURL;
+
+      (window as any).Worker = class MockWorker {
+        constructor(
+          public url: string,
+          public options: any,
+        ) {}
+      };
+
+      URL.createObjectURL = jest.fn((blob: Blob) => {
+        capturedBlobs.push(blob);
+        return "blob:fake-worker-url";
+      }) as any;
+
+      try {
+        createModuleWorker("agent.worker.js");
+        const script = await readBlobText(capturedBlobs[0]);
+
+        const deployAssign =
+          'globalThis.__SHADOWCLAW_DEPLOY_ID__ = "deploy-single-1";';
+        const dynamicImport =
+          'await import("https://unpkg.com/shadow-claw@1.59.2/dist/public/agent.worker.js")';
+
+        expect(script).toContain(deployAssign);
+        expect(script.indexOf(deployAssign)).toBeLessThan(
+          script.indexOf(dynamicImport),
+        );
       } finally {
         window.Worker = originalWorker;
         URL.createObjectURL = originalCreateObjectURL;

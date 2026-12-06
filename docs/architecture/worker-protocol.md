@@ -41,38 +41,38 @@ All communication uses `postMessage()` with typed payloads defined in `src/subsy
 
 ### Worker → Main
 
-| Type                      | Payload                                      | Purpose                                                  |
-| ------------------------- | -------------------------------------------- | -------------------------------------------------------- |
-| `response`                | `{ groupId, text }`                          | Final text response                                      |
-| `intermediate-response`   | `{ groupId, text }`                          | Text emitted before tool calls                           |
-| `streaming-start`         | `{ groupId }`                                | SSE stream beginning                                     |
-| `streaming-chunk`         | `{ groupId, text }`                          | Incremental text (throttled 50ms)                        |
-| `streaming-end`           | `{ groupId }`                                | Stream paused for tool calls                             |
-| `streaming-done`          | `{ groupId, text }`                          | Final streamed text                                      |
-| `streaming-error`         | `{ groupId, error }`                         | Stream failed                                            |
-| `error`                   | `{ groupId, error }`                         | Error payload                                            |
-| `typing`                  | `{ groupId, typing }`                        | Typing indicator                                         |
-| `tool-activity`           | `{ groupId, tool, status }`                  | Tool execution status                                    |
-| `request-native-ai-task`  | `{ id, groupId?, taskType, input }`          | Execute a built-in AI task on the main thread            |
-| `cancel-native-ai-task`   | `{ id, groupId? }`                           | Abort a pending main-thread built-in AI task             |
-| `token-usage`             | per payload                                  | Token consumption stats                                  |
-| `thinking-log`            | `ThinkingLogEntry`                           | Debug/reasoning log                                      |
-| `compact-done`            | `{ groupId, summary }`                       | Compaction complete                                      |
-| `model-download-progress` | `ModelDownloadProgressPayload`               | In-browser model download (Transformers.js / Prompt API) |
-| `vm-status`               | `VMStatus`                                   | VM ready/booting/error                                   |
-| `vm-terminal-opened`      | `{ ok: true }`                               | Terminal session ready                                   |
-| `vm-terminal-output`      | `{ chunk: string }`                          | Terminal stdout bytes                                    |
-| `vm-terminal-closed`      | `{ ok: true }`                               | Terminal session closed                                  |
-| `vm-terminal-error`       | `{ error: string }`                          | Terminal error                                           |
-| `vm-workspace-synced`     | `{ groupId }`                                | Workspace sync complete                                  |
-| `vm-x11-connection`       | `{ connectionId, display, vsockPort, port }` | Transferred `MessagePort` for guest X11 stream           |
-| `show-toast`              | `{ message, type?, duration? }`              | UI toast notification                                    |
-| `send-notification`       | `{ title, body, groupId }`                   | OS-level push notification                               |
-| `open-file`               | `{ groupId, path }`                          | Open file in UI viewer                                   |
-| `manage-tools`            | `ManageToolsPayload`                         | Agent-driven tool reconfiguration                        |
-| `task-created`            | `{ task }`                                   | New task created by agent                                |
-| `update-task`             | `{ task }`                                   | Task updated by agent                                    |
-| `delete-task`             | `{ id, groupId }`                            | Task deleted by agent                                    |
+| Type                      | Payload                                                 | Purpose                                                                                                                        |
+| ------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `response`                | `{ groupId, text }`                                     | Final text response                                                                                                            |
+| `intermediate-response`   | `{ groupId, text }`                                     | Text emitted before tool calls                                                                                                 |
+| `streaming-start`         | `{ groupId }`                                           | SSE stream beginning                                                                                                           |
+| `streaming-chunk`         | `{ groupId, text }`                                     | Incremental text (throttled 50ms)                                                                                              |
+| `streaming-end`           | `{ groupId }`                                           | Stream paused for tool calls                                                                                                   |
+| `streaming-done`          | `{ groupId, text }`                                     | Final streamed text                                                                                                            |
+| `streaming-error`         | `{ groupId, error }`                                    | Stream failed                                                                                                                  |
+| `error`                   | `{ groupId, error }`                                    | Error payload                                                                                                                  |
+| `typing`                  | `{ groupId, typing }`                                   | Typing indicator                                                                                                               |
+| `tool-activity`           | `{ groupId, tool, status }`                             | Tool execution status                                                                                                          |
+| `request-native-ai-task`  | `{ id, groupId?, taskType, input }`                     | Execute a built-in AI task on the main thread                                                                                  |
+| `cancel-native-ai-task`   | `{ id, groupId? }`                                      | Abort a pending main-thread built-in AI task                                                                                   |
+| `token-usage`             | per payload                                             | Token consumption stats                                                                                                        |
+| `thinking-log`            | `ThinkingLogEntry`                                      | Debug/reasoning log                                                                                                            |
+| `compact-done`            | `{ groupId, summary }`                                  | Compaction complete                                                                                                            |
+| `model-download-progress` | `ModelDownloadProgressPayload`                          | In-browser model download (Transformers.js / Prompt API)                                                                       |
+| `vm-status`               | `VMStatus`                                              | VM ready/booting/error                                                                                                         |
+| `vm-terminal-opened`      | `{ ok: true }`                                          | Terminal session ready                                                                                                         |
+| `vm-terminal-output`      | `{ chunk: string }`                                     | Terminal stdout bytes                                                                                                          |
+| `vm-terminal-closed`      | `{ ok: true, exited?: boolean, bootMode?: VMBootMode }` | Terminal session closed (includes `exited: true` and `bootMode: "disabled"` when the shell process exits and shuts down WebVM) |
+| `vm-terminal-error`       | `{ error: string }`                                     | Terminal error                                                                                                                 |
+| `vm-workspace-synced`     | `{ groupId }`                                           | Workspace sync complete                                                                                                        |
+| `vm-x11-connection`       | `{ connectionId, display, vsockPort, port }`            | Transferred `MessagePort` for guest X11 stream                                                                                 |
+| `show-toast`              | `{ message, type?, duration? }`                         | UI toast notification                                                                                                          |
+| `send-notification`       | `{ title, body, groupId }`                              | OS-level push notification                                                                                                     |
+| `open-file`               | `{ groupId, path }`                                     | Open file in UI viewer                                                                                                         |
+| `manage-tools`            | `ManageToolsPayload`                                    | Agent-driven tool reconfiguration                                                                                              |
+| `task-created`            | `{ task }`                                              | New task created by agent                                                                                                      |
+| `update-task`             | `{ task }`                                              | Task updated by agent                                                                                                          |
+| `delete-task`             | `{ id, groupId }`                                       | Task deleted by agent                                                                                                          |
 
 ## Worker Startup
 
@@ -86,6 +86,8 @@ When the worker initializes (`src/worker/worker.ts`):
    - `showToast(message, type?, duration?)`
    - `showSuccess()`, `showError()`, `showWarning()`, `showInfo()`
 6. Attach `self.onmessage` — marks `vmStatusHydrated = true` immediately on `set-vm-mode` when `payload.mode` is explicitly provided, and awaits `vmConfigReady` before calling `handleMessage` for `set-vm-mode` calls without `mode` and for all other messages
+
+**Cross-origin `blob:` worker bootstrap (`createModuleWorker` in `src/utils/runtime-assets.ts`):** When spawning a cross-origin module worker (for example, in single-file or CDN deployments), `createModuleWorker()` injects `globalThis.__SHADOWCLAW_BASE_PATH__` (and `__SHADOWCLAW_DEPLOY_ID__` when configured) into the generated wrapper before `await import(...)` and buffers early `self.onmessage` events for FIFO replay once the target worker finishes loading, ensuring `getDeploymentNamespace()` resolves the exact same IndexedDB and OPFS namespace as the main thread.
 
 ## Tool-Use Loop
 

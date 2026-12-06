@@ -1220,4 +1220,87 @@ describe("shadow-claw-terminal", () => {
       setViewport(origW, origH);
     }
   });
+
+  it("clears output, hides window, and requests close when terminal main process exits, but keeps window open on plain vm-terminal-closed", async () => {
+    const orchestrator = createOrchestratorStub({
+      ready: true,
+      booting: false,
+      bootAttempted: true,
+      error: null,
+    });
+
+    const element = new ShadowClawTerminal();
+    element.orchestrator = orchestrator;
+    document.body.appendChild(element);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const closeReqSpy = jest.fn();
+    element.addEventListener("shadow-claw-terminal-close-request", closeReqSpy);
+    const clearSpy = jest.spyOn(element.terminal, "clear");
+
+    // Plain close (e.g. reboot / closeTerminalSession) must not dismiss window
+    orchestrator.events.emit("vm-terminal-closed", { ok: true });
+    expect(element.hidden).toBe(false);
+    expect(closeReqSpy).not.toHaveBeenCalled();
+
+    // Explicit main process exit (e.g. `exit` command) must clear, hide, and request close
+    orchestrator.events.emit("vm-terminal-closed", {
+      ok: true,
+      exited: true,
+      bootMode: "disabled",
+    });
+
+    expect(clearSpy).toHaveBeenCalled();
+    expect(element.hidden).toBe(true);
+    expect(closeReqSpy).toHaveBeenCalledTimes(1);
+
+    document.body.removeChild(element);
+  });
+
+  it("reports isWindowOpen() accurately and preserves minimized state across syncTerminalPlacement page changes", async () => {
+    const { syncTerminalPlacement } =
+      await import("../shadow-claw/utils/sync-terminal-placement.js");
+
+    const host = document.createElement("div");
+    const shadow = host.attachShadow({ mode: "open" });
+    document.body.appendChild(host);
+    const element = new ShadowClawTerminal();
+    element.orchestrator = createOrchestratorStub({
+      ready: true,
+      booting: false,
+      bootAttempted: true,
+      error: null,
+    });
+
+    expect(element.isWindowOpen()).toBe(false);
+
+    syncTerminalPlacement(shadow, "files", element, true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(element.isWindowOpen()).toBe(true);
+    expect(element.isMinimized()).toBe(false);
+
+    element.setWindowMode("minimized");
+    expect(element.isMinimized()).toBe(true);
+    expect(element.isWindowOpen()).toBe(true);
+
+    // Navigating to other pages/modules must keep the terminal minimized
+    syncTerminalPlacement(shadow, "pages", element, true);
+    expect(element.isMinimized()).toBe(true);
+
+    syncTerminalPlacement(shadow, "chat", element, true);
+    expect(element.isMinimized()).toBe(true);
+
+    element.setWindowMode("maximized");
+    expect(element.isMinimized()).toBe(false);
+    expect(element.isWindowOpen()).toBe(true);
+
+    element.hideWindow();
+    expect(element.isWindowOpen()).toBe(false);
+
+    element.showWindow();
+    expect(element.isWindowOpen()).toBe(true);
+
+    document.body.removeChild(host);
+  });
 });

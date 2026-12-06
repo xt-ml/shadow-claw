@@ -97,7 +97,10 @@ export type WorkerOutbound =
   | { type: "tool-activity"; payload: ToolActivityPayload }
   | { type: "typing"; payload: TypingPayload }
   | { type: "vm-status"; payload: VMStatusPayload }
-  | { type: "vm-terminal-closed"; payload: { ok: true } }
+  | {
+      type: "vm-terminal-closed";
+      payload: { ok: true; exited?: boolean; bootMode?: VMBootMode };
+    }
   | { type: "vm-terminal-error"; payload: VMTerminalErrorPayload }
   | { type: "vm-terminal-opened"; payload: { ok: true } }
   | { type: "vm-terminal-output"; payload: VMTerminalOutputPayload }

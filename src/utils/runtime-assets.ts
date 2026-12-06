@@ -1,4 +1,4 @@
-import { applyBasePath } from "../core/app-routes.js";
+import { applyBasePath, getAppBasePath } from "../core/app-routes.js";
 import { toTrustedScriptUrl } from "../security/trusted-types.js";
 
 let cachedAssetBase: string | null = null;
@@ -162,7 +162,40 @@ export function createModuleWorker(
   const resolvedUrl = resolveRuntimeAsset(workerPathOrUrl);
 
   if (isCrossOriginAsset(resolvedUrl)) {
-    const blobContent = `import "${resolvedUrl}";`;
+    const basePath = getAppBasePath();
+    const deployIdRaw =
+      typeof window !== "undefined"
+        ? (window as any).__SHADOWCLAW_DEPLOY_ID__
+        : (globalThis as any).__SHADOWCLAW_DEPLOY_ID__;
+    const deployId = typeof deployIdRaw === "string" ? deployIdRaw.trim() : "";
+
+    // Use dynamic import() rather than static import so namespace globals are
+    // initialized before imported worker modules evaluate DB_NAME/OPFS paths,
+    // while buffering any early postMessage calls made during module loading.
+    const lines = [
+      `globalThis.__SHADOWCLAW_BASE_PATH__ = ${JSON.stringify(basePath)};`,
+      ...(deployId
+        ? [`globalThis.__SHADOWCLAW_DEPLOY_ID__ = ${JSON.stringify(deployId)};`]
+        : []),
+      `const __scPendingMessages = [];`,
+      `const __scBufferMessage = (event) => { __scPendingMessages.push(event); };`,
+      `self.onmessage = __scBufferMessage;`,
+      `try {`,
+      `  await import(${JSON.stringify(resolvedUrl)});`,
+      `} finally {`,
+      `  if (self.onmessage === __scBufferMessage) {`,
+      `    self.onmessage = null;`,
+      `  }`,
+      `}`,
+      `for (const __scEvent of __scPendingMessages) {`,
+      `  if (typeof self.onmessage === "function") {`,
+      `    self.onmessage(__scEvent);`,
+      `  } else {`,
+      `    self.dispatchEvent(new MessageEvent("message", { data: __scEvent.data, ports: Array.from(__scEvent.ports || []) }));`,
+      `  }`,
+      `}`,
+    ];
+    const blobContent = lines.join("\n");
     const blob = new Blob([blobContent], { type: "application/javascript" });
     const blobUrl = URL.createObjectURL(blob);
     const trustedScriptUrl = toTrustedScriptUrl(blobUrl);

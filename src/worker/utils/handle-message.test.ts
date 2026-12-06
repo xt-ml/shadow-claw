@@ -5,6 +5,7 @@ describe("handleMessage.js", () => {
   let mockHandleCompact;
   let mockHandleInvoke;
   let mockOpenDatabase;
+  let mockSetConfig;
   let mockPendingTasks;
   let mockSetStorageRoot;
   let mockBootVM;
@@ -41,6 +42,7 @@ describe("handleMessage.js", () => {
     mockHandleCompact = jest.fn();
     mockHandleInvoke = jest.fn();
     mockOpenDatabase = jest.fn();
+    mockSetConfig = (jest.fn() as any).mockResolvedValue(undefined);
     mockPendingTasks = new Map();
     mockSetStorageRoot = jest.fn();
     mockBootVM = jest.fn();
@@ -79,6 +81,10 @@ describe("handleMessage.js", () => {
 
     jest.unstable_mockModule("../../db/open-database.js", () => ({
       openDatabase: mockOpenDatabase,
+    }));
+
+    jest.unstable_mockModule("../../db/set-config.js", () => ({
+      setConfig: mockSetConfig,
     }));
 
     jest.unstable_mockModule("../../storage/storage.js", () => ({
@@ -1150,6 +1156,104 @@ describe("handleMessage.js", () => {
       await handleMessage({
         data: { type: "vm-terminal-close", payload: { groupId: "g1" } },
       });
+    });
+
+    it("disables boot mode and shuts down WebVM when the terminal main process exits", async () => {
+      const db: any = {} as any;
+      (mockOpenDatabase as any).mockResolvedValue(db);
+      (mockGetVMStatus as any).mockReturnValue({
+        ready: true,
+        booting: false,
+        bootAttempted: true,
+        engine: "unkernel",
+        error: null,
+      });
+
+      let capturedOnExit: (() => void) | undefined;
+      (mockCreateTerminalSession as any).mockImplementation(
+        (_onOutput: any, onExit?: () => void) => {
+          capturedOnExit = onExit;
+          return {
+            close: jest.fn(),
+            send: jest.fn(),
+            resize: jest.fn(),
+          };
+        },
+      );
+
+      await handleMessage({
+        data: { type: "vm-terminal-open", payload: { groupId: "g1" } },
+      });
+
+      expect(typeof capturedOnExit).toBe("function");
+      mockPost.mockClear();
+      mockShutdownVM.mockClear();
+      mockFlushVMWorkspaceToHost.mockClear();
+
+      capturedOnExit!();
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(mockFlushVMWorkspaceToHost).toHaveBeenCalledWith({
+        db,
+        groupId: "g1",
+      });
+      expect(mockPost).toHaveBeenCalledWith({
+        type: "vm-workspace-synced",
+        payload: { groupId: "g1" },
+      });
+      expect(mockSetVMBootModePreference).toHaveBeenCalledWith("disabled");
+      expect(mockSetConfig).toHaveBeenCalledWith(
+        db,
+        "vm_boot_mode",
+        "disabled",
+      );
+      expect(mockShutdownVM).toHaveBeenCalledTimes(1);
+      expect(mockPost).toHaveBeenCalledWith({
+        type: "vm-terminal-closed",
+        payload: { ok: true, exited: true, bootMode: "disabled" },
+      });
+    });
+
+    it("ignores stale terminal onExit after vm-terminal-close already closed the session", async () => {
+      const db: any = {} as any;
+      (mockOpenDatabase as any).mockResolvedValue(db);
+      (mockGetVMStatus as any).mockReturnValue({
+        ready: true,
+        booting: false,
+        bootAttempted: true,
+        engine: "unkernel",
+        error: null,
+      });
+
+      let capturedOnExit: (() => void) | undefined;
+      (mockCreateTerminalSession as any).mockImplementation(
+        (_onOutput: any, onExit?: () => void) => {
+          capturedOnExit = onExit;
+          return {
+            close: jest.fn(),
+            send: jest.fn(),
+            resize: jest.fn(),
+          };
+        },
+      );
+
+      await handleMessage({
+        data: { type: "vm-terminal-open", payload: { groupId: "g1" } },
+      });
+      await handleMessage({
+        data: { type: "vm-terminal-close", payload: { groupId: "g1" } },
+      });
+
+      mockSetVMBootModePreference.mockClear();
+      mockSetConfig.mockClear();
+      mockShutdownVM.mockClear();
+
+      capturedOnExit?.();
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(mockSetVMBootModePreference).not.toHaveBeenCalled();
+      expect(mockSetConfig).not.toHaveBeenCalled();
+      expect(mockShutdownVM).not.toHaveBeenCalled();
     });
   });
 });

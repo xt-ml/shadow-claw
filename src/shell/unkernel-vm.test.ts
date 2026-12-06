@@ -1366,6 +1366,78 @@ describe("unkernel-vm", () => {
       session.close();
       expect(close).toHaveBeenCalledTimes(1);
     });
+
+    it("invokes onExit once when PTY output ends or ended settles, and skips onExit on host close/destroy", async () => {
+      let controller!: ReadableStreamDefaultController<Uint8Array>;
+      let resolveEnded!: (val: unknown) => void;
+      const close = jest.fn(async () => {});
+
+      const vm = await createUnkernelVM({
+        assetBaseUrl: "http://localhost:8888",
+        loadDistro: async () => new Uint8Array([1, 2, 3]),
+        loadSdk: async () => ({
+          MemoryFs: FakeMemoryFs as any,
+          createKernel: async () => ({
+            exited: new Promise(() => {}),
+            exec: jest.fn<any>(async () => ({
+              stdout: "",
+              stderr: "",
+              exitCode: 0,
+              signal: null,
+            })),
+            spawn: async () => ({
+              output: new ReadableStream<Uint8Array>({
+                start(c) {
+                  controller = c;
+                },
+              }),
+              write: jest.fn(async () => {}),
+              resize: jest.fn(),
+              kill: jest.fn(),
+              close,
+              ended: new Promise((res) => {
+                resolveEnded = res;
+              }),
+            }),
+            stop: jest.fn(),
+          }),
+        }),
+      });
+
+      const chunks: string[] = [];
+      const onExit = jest.fn();
+      (vm.createTerminalSession as any)(
+        (chunk: string) => chunks.push(chunk),
+        onExit,
+      );
+
+      await new Promise((r) => setTimeout(r, 15));
+      controller.enqueue(new TextEncoder().encode("logout\n"));
+      controller.close();
+      resolveEnded(0);
+      await new Promise((r) => setTimeout(r, 15));
+
+      expect(chunks.join("")).toBe("logout\n");
+      expect(onExit).toHaveBeenCalledTimes(1);
+
+      // Host-initiated close() must not fire onExit
+      const hostCloseOnExit = jest.fn();
+      const hostClosedSession = (vm.createTerminalSession as any)(
+        () => {},
+        hostCloseOnExit,
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      hostClosedSession.close();
+      await new Promise((r) => setTimeout(r, 15));
+      expect(hostCloseOnExit).not.toHaveBeenCalled();
+
+      // Host-initiated destroy() must not fire onExit
+      const destroyOnExit = jest.fn();
+      (vm.createTerminalSession as any)(() => {}, destroyOnExit);
+      await new Promise((r) => setTimeout(r, 15));
+      await vm.destroy();
+      expect(destroyOnExit).not.toHaveBeenCalled();
+    });
   });
 
   describe("OPFS / 9p workspace bridge", () => {
@@ -1683,6 +1755,128 @@ describe("unkernel-vm", () => {
       expect(spawnEnvs[0]?.DISPLAY).toBeUndefined();
       session?.close();
       await vm.destroy();
+    });
+
+    it("loads cached kernel Response and distro from CacheStorage with zero fetch calls and supports loadKernel override", async () => {
+      const originalCaches = (globalThis as any).caches;
+      const originalFetch = globalThis.fetch;
+      const { UNKERNEL_ASSET_CACHE_NAME } =
+        await import("./unkernel-asset-cache.js");
+      const { UNKERNEL_RELEASE_TAG } = await import("./unkernel-assets.js");
+
+      const cachedMap = new Map<string, any>();
+      const makeCachedResponse = (bytes: Uint8Array) => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => String(bytes.length) },
+        clone() {
+          return makeCachedResponse(bytes);
+        },
+        async arrayBuffer() {
+          return bytes.buffer.slice(
+            bytes.byteOffset,
+            bytes.byteOffset + bytes.byteLength,
+          );
+        },
+        async text() {
+          return new TextDecoder().decode(bytes);
+        },
+      });
+
+      const base = `https://static.example/unkernel/assets/${UNKERNEL_RELEASE_TAG}/`;
+      const kernelBytes = new Uint8Array([0, 97, 115, 109]);
+      const distroBytes = new Uint8Array([10, 20, 30, 40]);
+      cachedMap.set(`${base}unkernel.wasm`, makeCachedResponse(kernelBytes));
+      cachedMap.set(`${base}alpine.erofs`, makeCachedResponse(distroBytes));
+
+      (globalThis as any).caches = {
+        async open(name: string) {
+          expect(name).toBe(UNKERNEL_ASSET_CACHE_NAME);
+          return {
+            async match(req: string) {
+              const found = cachedMap.get(String(req));
+              return found ? found.clone() : undefined;
+            },
+            async put() {},
+            async keys() {
+              return [];
+            },
+            async delete() {
+              return true;
+            },
+          };
+        },
+      };
+
+      const fetchSpy = jest.fn(async () => {
+        throw new Error("Should not hit network when cached");
+      });
+      globalThis.fetch = fetchSpy as any;
+
+      try {
+        const capturedKernelArgs: any[] = [];
+        const capturedDistros: any[] = [];
+        const vm = await createUnkernelVM({
+          assetBaseUrl: "https://static.example/unkernel/",
+          loadSdk: async () => ({
+            MemoryFs: FakeMemoryFs as any,
+            createKernel: async (opts: any) => {
+              capturedKernelArgs.push(opts.kernel);
+              capturedDistros.push(opts.distro);
+              return {
+                exited: new Promise(() => {}),
+                exec: async () => ({
+                  stdout: "",
+                  stderr: "",
+                  exitCode: 0,
+                  signal: null,
+                }),
+                spawn: jest.fn(),
+                stop: jest.fn(),
+              };
+            },
+          }),
+        });
+
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(capturedKernelArgs[0]).toBeDefined();
+        expect(typeof capturedKernelArgs[0]).not.toBe("string");
+        expect(
+          new Uint8Array(await capturedKernelArgs[0].arrayBuffer()),
+        ).toEqual(kernelBytes);
+        expect(capturedDistros[0].size).toBe(4);
+        await vm.destroy();
+
+        // Explicit loadKernel override takes precedence
+        const customModule = { customWasmModule: true } as any;
+        const vmOverride = await (createUnkernelVM as any)({
+          assetBaseUrl: "https://static.example/unkernel/",
+          loadKernel: async () => customModule,
+          loadDistro: async () => new Uint8Array([1, 2]),
+          loadSdk: async () => ({
+            MemoryFs: FakeMemoryFs as any,
+            createKernel: async (opts: any) => {
+              capturedKernelArgs.push(opts.kernel);
+              return {
+                exited: new Promise(() => {}),
+                exec: async () => ({
+                  stdout: "",
+                  stderr: "",
+                  exitCode: 0,
+                  signal: null,
+                }),
+                spawn: jest.fn(),
+                stop: jest.fn(),
+              };
+            },
+          }),
+        });
+        expect(capturedKernelArgs[1]).toBe(customModule);
+        await vmOverride.destroy();
+      } finally {
+        (globalThis as any).caches = originalCaches;
+        globalThis.fetch = originalFetch;
+      }
     });
   });
 });

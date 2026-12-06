@@ -547,12 +547,17 @@ describe("app-routes", () => {
     beforeEach(() => {
       (globalThis as any).__applyBasePathCacheReset?.();
       delete (window as any).__SHADOWCLAW_DEPLOY_ID__;
+      delete (globalThis as any).__SHADOWCLAW_DEPLOY_ID__;
+      delete (globalThis as any).__SHADOWCLAW_BASE_PATH__;
       delete process.env.SHADOWCLAW_DEPLOY_ID;
     });
 
     afterEach(() => {
       delete (window as any).__SHADOWCLAW_DEPLOY_ID__;
+      delete (globalThis as any).__SHADOWCLAW_DEPLOY_ID__;
+      delete (globalThis as any).__SHADOWCLAW_BASE_PATH__;
       delete process.env.SHADOWCLAW_DEPLOY_ID;
+      (globalThis as any).__applyBasePathCacheReset?.();
     });
 
     it("returns empty string when base path is root", () => {
@@ -633,6 +638,119 @@ describe("app-routes", () => {
         (globalThis as any).__applyBasePathCacheReset?.();
 
         expect(getDeploymentNamespace()).toBe("");
+      } finally {
+        delete (globalThis as any).WorkerGlobalScope;
+        (globalThis as any).self = originalSelf;
+        (globalThis as any).__applyBasePathCacheReset?.();
+      }
+    });
+
+    it("returns root base path and empty namespace for blob: worker URLs without injected base path", () => {
+      const originalSelf = (globalThis as any).self;
+      class MockWorkerGlobalScope {}
+      (globalThis as any).WorkerGlobalScope = MockWorkerGlobalScope;
+      try {
+        const mockWorkerSelf = Object.create(MockWorkerGlobalScope.prototype);
+        mockWorkerSelf.location = new URL(
+          "blob:https://xt-ml.github.io/550e8400-e29b-41d4-a716-446655440000",
+        );
+        (globalThis as any).self = mockWorkerSelf;
+        (globalThis as any).__applyBasePathCacheReset?.();
+
+        expect(getAppBasePath()).toBe("/");
+        expect(getDeploymentNamespace()).toBe("");
+      } finally {
+        delete (globalThis as any).WorkerGlobalScope;
+        (globalThis as any).self = originalSelf;
+        (globalThis as any).__applyBasePathCacheReset?.();
+      }
+    });
+
+    it("returns root base path and empty namespace for data: worker URLs without injected base path", () => {
+      const originalSelf = (globalThis as any).self;
+      class MockWorkerGlobalScope {}
+      (globalThis as any).WorkerGlobalScope = MockWorkerGlobalScope;
+      try {
+        const mockWorkerSelf = Object.create(MockWorkerGlobalScope.prototype);
+        mockWorkerSelf.location = new URL(
+          "data:application/javascript,import%20'https://unpkg.com/a.js'",
+        );
+        (globalThis as any).self = mockWorkerSelf;
+        (globalThis as any).__applyBasePathCacheReset?.();
+
+        expect(getAppBasePath()).toBe("/");
+        expect(getDeploymentNamespace()).toBe("");
+      } finally {
+        delete (globalThis as any).WorkerGlobalScope;
+        (globalThis as any).self = originalSelf;
+        (globalThis as any).__applyBasePathCacheReset?.();
+      }
+    });
+
+    it("uses injected __SHADOWCLAW_BASE_PATH__ inside blob: workers for subpath deployments", () => {
+      const originalSelf = (globalThis as any).self;
+      class MockWorkerGlobalScope {}
+      (globalThis as any).WorkerGlobalScope = MockWorkerGlobalScope;
+      try {
+        const mockWorkerSelf = Object.create(MockWorkerGlobalScope.prototype);
+        mockWorkerSelf.location = new URL(
+          "blob:https://xt-ml.github.io/550e8400-e29b-41d4-a716-446655440000",
+        );
+        mockWorkerSelf.__SHADOWCLAW_BASE_PATH__ = "/shadow-claw-single-file/";
+        (globalThis as any).self = mockWorkerSelf;
+        (globalThis as any).__applyBasePathCacheReset?.();
+
+        expect(getAppBasePath()).toBe("/shadow-claw-single-file/");
+        expect(getDeploymentNamespace()).toBe("shadow-claw-single-file");
+      } finally {
+        delete (globalThis as any).WorkerGlobalScope;
+        (globalThis as any).self = originalSelf;
+        (globalThis as any).__applyBasePathCacheReset?.();
+      }
+    });
+
+    it("normalizes injected __SHADOWCLAW_BASE_PATH__ slashes and preserves root '/'", () => {
+      const originalSelf = (globalThis as any).self;
+      class MockWorkerGlobalScope {}
+      (globalThis as any).WorkerGlobalScope = MockWorkerGlobalScope;
+      try {
+        const mockWorkerSelf = Object.create(MockWorkerGlobalScope.prototype);
+        mockWorkerSelf.location = new URL(
+          "blob:https://xt-ml.github.io/550e8400-e29b-41d4-a716-446655440000",
+        );
+        mockWorkerSelf.__SHADOWCLAW_BASE_PATH__ = "shadow-claw-single-file";
+        (globalThis as any).self = mockWorkerSelf;
+        (globalThis as any).__applyBasePathCacheReset?.();
+
+        expect(getAppBasePath()).toBe("/shadow-claw-single-file/");
+        expect(getDeploymentNamespace()).toBe("shadow-claw-single-file");
+
+        mockWorkerSelf.__SHADOWCLAW_BASE_PATH__ = "/";
+        (globalThis as any).__applyBasePathCacheReset?.();
+
+        expect(getAppBasePath()).toBe("/");
+        expect(getDeploymentNamespace()).toBe("");
+      } finally {
+        delete (globalThis as any).WorkerGlobalScope;
+        (globalThis as any).self = originalSelf;
+        (globalThis as any).__applyBasePathCacheReset?.();
+      }
+    });
+
+    it("uses injected __SHADOWCLAW_DEPLOY_ID__ inside blob: workers", () => {
+      const originalSelf = (globalThis as any).self;
+      class MockWorkerGlobalScope {}
+      (globalThis as any).WorkerGlobalScope = MockWorkerGlobalScope;
+      try {
+        const mockWorkerSelf = Object.create(MockWorkerGlobalScope.prototype);
+        mockWorkerSelf.location = new URL(
+          "blob:https://xt-ml.github.io/550e8400-e29b-41d4-a716-446655440000",
+        );
+        mockWorkerSelf.__SHADOWCLAW_DEPLOY_ID__ = "custom-worker-ns";
+        (globalThis as any).self = mockWorkerSelf;
+        (globalThis as any).__applyBasePathCacheReset?.();
+
+        expect(getDeploymentNamespace()).toBe("custom-worker-ns");
       } finally {
         delete (globalThis as any).WorkerGlobalScope;
         (globalThis as any).self = originalSelf;

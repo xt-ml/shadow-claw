@@ -540,6 +540,23 @@ export class ShadowClawTerminal extends ShadowClawElement {
     return this.windowMode === "minimized";
   }
 
+  isWindowOpen(): boolean {
+    if (this.hidden || !this.isConnected) {
+      return false;
+    }
+    const dialog = this.getDialog();
+    if (!dialog) {
+      return false;
+    }
+    let popoverOpen = false;
+    try {
+      popoverOpen = Boolean(dialog.matches?.(":popover-open"));
+    } catch {
+      popoverOpen = false;
+    }
+    return Boolean(dialog.open || dialog.hasAttribute("open") || popoverOpen);
+  }
+
   computeDefaultBounds(): TerminalDialogBounds {
     const vpW = (typeof window !== "undefined" && window.innerWidth) || 1280;
     const vpH = (typeof window !== "undefined" && window.innerHeight) || 800;
@@ -1705,7 +1722,11 @@ export class ShadowClawTerminal extends ShadowClawElement {
       this.terminal.focus();
     };
 
-    const closedListener = () => {
+    const closedListener = (payload?: {
+      ok?: boolean;
+      exited?: boolean;
+      bootMode?: string;
+    }) => {
       this.bootRequested = false;
       this.connectedToWorkerTerminal = false;
       this.terminalAttachRequested = false;
@@ -1713,6 +1734,17 @@ export class ShadowClawTerminal extends ShadowClawElement {
       this.needsClearOnNextAttach = true;
       this.clearModifiers();
       this.updateStatus(this.vmStatus);
+
+      if (payload?.exited) {
+        this.clearOutput();
+        this.hideWindow();
+        this.dispatchEvent(
+          new CustomEvent("shadow-claw-terminal-close-request", {
+            bubbles: true,
+            composed: true,
+          }),
+        );
+      }
     };
 
     const errorListener = ({ error }: { error: string }) => {

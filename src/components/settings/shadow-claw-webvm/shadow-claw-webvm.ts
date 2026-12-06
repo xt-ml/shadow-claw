@@ -32,6 +32,13 @@ import { getDb } from "../../../db/db.js";
 import { getConfig } from "../../../db/get-config.js";
 import { DEFAULT_UNKERNEL_ASSET_BASE_URL } from "../../../shell/unkernel-assets.js";
 import {
+  clearUnkernelAssetCache,
+  getUnkernelAssetCacheStatus,
+  precacheUnkernelAssets,
+  type UnkernelAssetCacheStatus,
+} from "../../../shell/unkernel-asset-cache.js";
+import { formatFileSize } from "../../../utils/workspace-fs.js";
+import {
   normalizeUnkernelDataDiskMode,
   normalizeUnkernelDataDiskSizeGiB,
   normalizeUnkernelMemoryMiB,
@@ -68,6 +75,7 @@ export class ShadowClawWebvm extends ShadowClawElement {
   db: ShadowClawDatabase | null = null;
   orchestrator: Orchestrator | null = null;
   statusListenerCleanup: (() => void) | null = null;
+  domListenersAbortController: AbortController | null = null;
 
   constructor() {
     super();
@@ -84,6 +92,8 @@ export class ShadowClawWebvm extends ShadowClawElement {
   }
 
   disconnectedCallback() {
+    this.domListenersAbortController?.abort();
+    this.domListenersAbortController = null;
     this.statusListenerCleanup?.();
     this.statusListenerCleanup = null;
     super.disconnectedCallback();
@@ -98,89 +108,138 @@ export class ShadowClawWebvm extends ShadowClawElement {
       return;
     }
 
-    root
-      .querySelector('[data-setting="vm-engine-select"]')
-      ?.addEventListener("change", (event) => {
+    this.domListenersAbortController?.abort();
+    const controller = new AbortController();
+    this.domListenersAbortController = controller;
+    const { signal } = controller;
+
+    root.querySelector('[data-setting="vm-engine-select"]')?.addEventListener(
+      "change",
+      (event) => {
         const target = event.target as HTMLSelectElement | null;
         this.updateEngineVisibility(normalizeEngine(target?.value));
-      });
+      },
+      { signal },
+    );
 
     root
       .querySelector('[data-action="save-vm-engine"]')
-      ?.addEventListener("click", () => this.saveVMEngine());
+      ?.addEventListener("click", () => this.saveVMEngine(), { signal });
 
     root
       .querySelector('[data-setting="vm-boot-mode-select"]')
-      ?.addEventListener("change", (event) => {
-        const target = event.target as HTMLSelectElement;
-        this.updateBootModeControls(target.value);
-      });
+      ?.addEventListener(
+        "change",
+        (event) => {
+          const target = event.target as HTMLSelectElement;
+          this.updateBootModeControls(target.value);
+        },
+        { signal },
+      );
 
     root
       .querySelector('[data-action="save-vm-boot-mode"]')
-      ?.addEventListener("click", () => this.saveVMBootMode());
+      ?.addEventListener("click", () => this.saveVMBootMode(), { signal });
 
     root
       .querySelector('[data-action="save-vm-bash-timeout"]')
-      ?.addEventListener("click", () => this.saveVMBashTimeout());
+      ?.addEventListener("click", () => this.saveVMBashTimeout(), { signal });
 
     root
       .querySelector('[data-action="save-vm-unkernel-asset-base-url"]')
-      ?.addEventListener("click", () => this.saveVMUnkernelAssetBaseUrl());
+      ?.addEventListener("click", () => this.saveVMUnkernelAssetBaseUrl(), {
+        signal,
+      });
+
+    root
+      .querySelector('[data-action="cache-vm-unkernel-assets"]')
+      ?.addEventListener("click", () => this.cacheVMUnkernelAssets(), {
+        signal,
+      });
+
+    root
+      .querySelector('[data-action="clear-vm-unkernel-cache"]')
+      ?.addEventListener("click", () => this.clearVMUnkernelCache(), {
+        signal,
+      });
 
     root
       .querySelector('[data-action="save-vm-unkernel-net-mode"]')
-      ?.addEventListener("click", () => this.saveVMUnkernelNetMode());
+      ?.addEventListener("click", () => this.saveVMUnkernelNetMode(), {
+        signal,
+      });
 
     root
       .querySelector('[data-action="save-vm-unkernel-wisp-url"]')
-      ?.addEventListener("click", () => this.saveVMUnkernelWispUrl());
+      ?.addEventListener("click", () => this.saveVMUnkernelWispUrl(), {
+        signal,
+      });
 
     root
       .querySelector('[data-action="save-vm-unkernel-gateway-url"]')
-      ?.addEventListener("click", () => this.saveVMUnkernelGatewayUrl());
+      ?.addEventListener("click", () => this.saveVMUnkernelGatewayUrl(), {
+        signal,
+      });
 
     root
       .querySelector('[data-action="save-vm-unkernel-memory-mib"]')
-      ?.addEventListener("click", () => this.saveVMUnkernelMemoryMiB());
+      ?.addEventListener("click", () => this.saveVMUnkernelMemoryMiB(), {
+        signal,
+      });
 
     root
       .querySelector('[data-action="save-vm-unkernel-data-disk-mode"]')
-      ?.addEventListener("click", () => this.saveVMUnkernelDataDiskMode());
+      ?.addEventListener("click", () => this.saveVMUnkernelDataDiskMode(), {
+        signal,
+      });
 
     root
       .querySelector('[data-action="save-vm-unkernel-data-disk-size"]')
-      ?.addEventListener("click", () => this.saveVMUnkernelDataDiskSize());
+      ?.addEventListener("click", () => this.saveVMUnkernelDataDiskSize(), {
+        signal,
+      });
 
     root
       .querySelector('[data-action="reset-vm-unkernel-data-disk"]')
-      ?.addEventListener("click", () => this.resetVMUnkernelDataDisk());
+      ?.addEventListener("click", () => this.resetVMUnkernelDataDisk(), {
+        signal,
+      });
 
     root
       .querySelector('[data-setting="vm-x11-enabled-toggle"]')
-      ?.addEventListener("change", (event) => {
-        const target = event.target as HTMLInputElement | null;
-        void this.saveVMX11Enabled(Boolean(target?.checked));
-      });
+      ?.addEventListener(
+        "change",
+        (event) => {
+          const target = event.target as HTMLInputElement | null;
+          void this.saveVMX11Enabled(Boolean(target?.checked));
+        },
+        { signal },
+      );
 
     root
       .querySelector('[data-setting="vm-x11-backdrop-toggle"]')
-      ?.addEventListener("change", (event) => {
-        const target = event.target as HTMLInputElement | null;
-        void this.saveVMX11Backdrop(Boolean(target?.checked));
-      });
+      ?.addEventListener(
+        "change",
+        (event) => {
+          const target = event.target as HTMLInputElement | null;
+          void this.saveVMX11Backdrop(Boolean(target?.checked));
+        },
+        { signal },
+      );
 
     root
       .querySelector('[data-action="save-vm-x11-transport"]')
-      ?.addEventListener("click", () => this.saveVMX11Transport());
+      ?.addEventListener("click", () => this.saveVMX11Transport(), { signal });
 
     root
       .querySelector('[data-action="save-vm-boot-host"]')
-      ?.addEventListener("click", () => this.saveVMBootHost());
+      ?.addEventListener("click", () => this.saveVMBootHost(), { signal });
 
     root
       .querySelector('[data-action="save-vm-network-relay-url"]')
-      ?.addEventListener("click", () => this.saveVMNetworkRelayURL());
+      ?.addEventListener("click", () => this.saveVMNetworkRelayURL(), {
+        signal,
+      });
   }
 
   /**
@@ -210,10 +269,39 @@ export class ShadowClawWebvm extends ShadowClawElement {
 
     const listener = (status: VMStatus) => {
       this.updateStatusSummary(status);
+      if (status?.ready) {
+        void this.refreshUnkernelOfflineCacheStatus();
+      }
+    };
+    const terminalClosedListener = (payload?: {
+      ok?: boolean;
+      exited?: boolean;
+      bootMode?: string;
+    }) => {
+      const nextMode = payload?.bootMode;
+      if (
+        nextMode !== "disabled" &&
+        nextMode !== "auto" &&
+        nextMode !== "9p" &&
+        nextMode !== "ext2"
+      ) {
+        return;
+      }
+
+      const select = this.shadowRoot?.querySelector(
+        '[data-setting="vm-boot-mode-select"]',
+      ) as HTMLSelectElement | null;
+      if (select) {
+        select.value = nextMode;
+      }
+      this.updateBootModeControls(nextMode);
+      this.updateStatusSummary();
     };
     events.on("vm-status", listener);
+    events.on("vm-terminal-closed", terminalClosedListener);
     this.statusListenerCleanup = () => {
       events.off?.("vm-status", listener);
+      events.off?.("vm-terminal-closed", terminalClosedListener);
     };
   }
 
@@ -522,6 +610,7 @@ export class ShadowClawWebvm extends ShadowClawElement {
       }
 
       this.updateStatusSummary();
+      await this.refreshUnkernelOfflineCacheStatus();
     } catch (e) {
       console.warn("Could not load WebVM settings:", e);
     }
@@ -630,6 +719,7 @@ export class ShadowClawWebvm extends ShadowClawElement {
 
     try {
       await setVMUnkernelAssetBaseUrl(this.orchestrator, this.db, value);
+      await this.refreshUnkernelOfflineCacheStatus();
       showSuccess("Unkernel asset URL saved", 3000);
     } catch (err) {
       const errorMsg = err instanceof Error ? err.message : String(err);
@@ -1032,6 +1122,117 @@ export class ShadowClawWebvm extends ShadowClawElement {
     } catch (err) {
       const errorMsg = err instanceof Error ? err.message : String(err);
       showError("Error saving X11 transport: " + errorMsg, 6000);
+    }
+  }
+
+  /**
+   * Resolve the effective Unkernel asset base URL for offline cache checks.
+   */
+  resolveActiveUnkernelAssetBaseUrl(): string {
+    const input = this.shadowRoot?.querySelector(
+      '[data-setting="vm-unkernel-asset-base-url-input"]',
+    ) as HTMLInputElement | null;
+    const raw = input?.value?.trim() || "";
+    if (raw) {
+      return raw;
+    }
+    if (
+      typeof window !== "undefined" &&
+      (window.location?.origin?.startsWith("http://") ||
+        window.location?.origin?.startsWith("https://"))
+    ) {
+      return `${window.location.origin}/`;
+    }
+    return DEFAULT_UNKERNEL_ASSET_BASE_URL;
+  }
+
+  /**
+   * Render the Unkernel offline CacheStorage status text.
+   */
+  applyUnkernelOfflineCacheStatus(status: UnkernelAssetCacheStatus) {
+    const el = this.shadowRoot?.querySelector(
+      '[data-role="vm-unkernel-offline-cache-status"]',
+    ) as HTMLElement | null;
+    if (!el) {
+      return;
+    }
+
+    if (!status.supported) {
+      el.dataset.state = "unsupported";
+      el.textContent =
+        "Offline runtime caching is unavailable in this browser.";
+      return;
+    }
+
+    if (status.cached) {
+      el.dataset.state = "cached";
+      const sizeText =
+        status.totalBytes > 0 ? ` (${formatFileSize(status.totalBytes)})` : "";
+      el.textContent = `Cached for offline use${sizeText} — ${status.cachedCount}/${status.totalCount} files (${status.releaseTag})`;
+      return;
+    }
+
+    el.dataset.state = "uncached";
+    el.textContent =
+      status.cachedCount > 0
+        ? `Partially cached (${status.cachedCount}/${status.totalCount} files) — online required until downloaded`
+        : `Not cached — online required for first boot (${status.releaseTag})`;
+  }
+
+  /**
+   * Query CacheStorage and update the Unkernel offline cache status line.
+   */
+  async refreshUnkernelOfflineCacheStatus() {
+    try {
+      const status = await getUnkernelAssetCacheStatus(
+        this.resolveActiveUnkernelAssetBaseUrl(),
+      );
+      this.applyUnkernelOfflineCacheStatus(status);
+    } catch {
+      /* ignore cache inspection failures */
+    }
+  }
+
+  /**
+   * Pre-download and cache all Unkernel runtime assets for offline use.
+   */
+  async cacheVMUnkernelAssets() {
+    const btn = this.shadowRoot?.querySelector(
+      '[data-action="cache-vm-unkernel-assets"]',
+    ) as HTMLButtonElement | null;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Downloading...";
+    }
+
+    try {
+      const status = await precacheUnkernelAssets(
+        this.resolveActiveUnkernelAssetBaseUrl(),
+      );
+      this.applyUnkernelOfflineCacheStatus(status);
+      showSuccess("Unkernel runtime cached for offline use", 3000);
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error caching Unkernel runtime: " + errorMsg, 6000);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "⬇️ Download for Offline";
+      }
+    }
+  }
+
+  /**
+   * Clear the Unkernel offline runtime CacheStorage bucket.
+   */
+  async clearVMUnkernelCache() {
+    try {
+      await clearUnkernelAssetCache();
+      await this.refreshUnkernelOfflineCacheStatus();
+      showSuccess("Unkernel offline runtime cache cleared", 3000);
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error clearing Unkernel runtime cache: " + errorMsg, 6000);
     }
   }
 

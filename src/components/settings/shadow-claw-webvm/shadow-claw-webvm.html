@@ -97,6 +97,34 @@
         </div>
 
         <div class="form-group">
+          <label class="form-label">Offline Runtime Cache (Unkernel)</label>
+          <div class="form-helper" data-role="vm-unkernel-offline-cache-status">
+            Checking offline runtime cache…
+          </div>
+          <div class="form-helper">
+            Caches Unkernel&apos;s version-pinned runtime assets (
+            <code>web.mjs</code>, <code>_chunks/core.mjs</code>,
+            <code>unkernel.wasm</code>, <code>alpine.erofs</code>) in
+            CacheStorage so WebVM boots offline alongside OPFS workspaces and
+            the persistent <code>kwdata</code> data disk.
+          </div>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="cache-vm-unkernel-assets"
+            type="button"
+          >
+            ⬇️ Download for Offline
+          </button>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="clear-vm-unkernel-cache"
+            type="button"
+          >
+            🗑️ Clear Runtime Cache
+          </button>
+        </div>
+
+        <div class="form-group">
           <label class="form-label">Network Mode (Unkernel)</label>
           <select
             class="form-select"

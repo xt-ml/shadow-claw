@@ -214,6 +214,7 @@ ShadowClaw utilizes the browser's `CacheStorage` API for local model weight stor
 - **Cache Partitions**:
   - `shadow-claw-browser-models`: Caches ONNX weights, tokenizers, and configuration files for `prompt_api` and `transformers_js_browser`.
   - `shadow-claw-litertlm-models`: Caches LiteRT-LM binary models for `litert_lm_browser`.
+  - `shadow-claw-unkernel-assets-v1`: Caches Unkernel WebVM version-pinned runtime assets (`web.mjs`, relative `_chunks/*.mjs`, `unkernel.wasm`, `alpine.erofs`) for offline-first boots via `src/shell/unkernel-asset-cache.ts`, automatically pruning older release tags and exposing **Download for Offline** / **Clear Runtime Cache** controls in **Settings → WebVM** (see [WebVM](../subsystems/vm.md)).
 - **Chunked Resumable Streaming**: Downloads large model files in chunks, persisting intermediate progress into partial metadata (`readPartialMeta` / `writePartialMeta`). If a download is interrupted, it resumes using HTTP `Range` requests without restarting from 0%.
 - **Single Source of Truth**: Transformers.js native browser caching (`env.useBrowserCache`) is disabled to prevent duplicate storage overhead. Fetch requests for models are routed directly through `createModelCacheFetch`.
 - **Service Worker Bypass**: The Service Worker excludes model binary URLs (`*.onnx`, `*.onnx_data`, `huggingface.co`, `hf.co`, `hf-mirror.com`, `litertlm`) from Workbox runtime caching, delegating model storage entirely to `CacheStorage`.
@@ -224,7 +225,7 @@ ShadowClaw utilizes the browser's `CacheStorage` API for local model weight stor
 To prevent storage state leakage when multiple instances are deployed under subpaths of a single domain (e.g. GitHub Pages project sites like `username.github.io/shadow-claw-deploy-1`), ShadowClaw dynamically namespaces IndexedDB, OPFS root directories, and `localStorage` storage keys.
 
 1. **Namespace Resolution (`getDeploymentNamespace()`):**
-   Derived automatically from subpath routing (`getAppBasePath()`) or explicit overrides (`window.__SHADOWCLAW_DEPLOY_ID__` / `process.env.SHADOWCLAW_DEPLOY_ID`).
+   Derived automatically from subpath routing (`getAppBasePath()`) or explicit overrides (`window.__SHADOWCLAW_DEPLOY_ID__` / `process.env.SHADOWCLAW_DEPLOY_ID`). `getAppBasePath()` (`src/core/app-routes.ts`) honors injected `globalThis.__SHADOWCLAW_BASE_PATH__` and ignores `blob:`/`data:`/URL-scheme worker locations, while `createModuleWorker()` (`src/utils/runtime-assets.ts`) propagates `__SHADOWCLAW_BASE_PATH__` and `__SHADOWCLAW_DEPLOY_ID__` into cross-origin `blob:` workers so single-file and CDN deployments share one OPFS and IndexedDB namespace across the UI and agent worker.
 2. **IndexedDB Scope (`getDbName()`):**
    Computes database names as `shadowclaw-${namespace}` (falling back to legacy `"shadowclaw"` when unnamespaced).
 3. **OPFS Root Directory Scope (`getOpfsRootName()`):**

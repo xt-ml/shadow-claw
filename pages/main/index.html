@@ -78,6 +78,17 @@ slug: "shadow-claw-pages"
       <strong>Unix Socket</strong> in <strong>Settings</strong> &rarr;
       <strong>WebVM</strong> if an app requires <code>DISPLAY=:0</code>).
     </li>
+    <li>
+      Unkernel runtime assets are cached automatically in
+      <code>CacheStorage</code> after first boot (or pre-downloaded via
+      <strong>Offline Runtime Cache</strong> in <strong>Settings</strong> &rarr;
+      <strong>WebVM</strong>) so WebVM works offline alongside persistent
+      <code>kwdata</code> packages and OPFS files. Minimizing or closing the
+      Alpine Console window keeps WebVM running in the background and preserves
+      its window state across views; typing <code>exit</code> (or
+      <code>Ctrl+D</code>) flushes workspace changes, shuts down WebVM, and
+      returns Boot Mode to <strong>Disabled</strong>.
+    </li>
   </ul>
   <h2 id="further-information">Further information</h2>
   <ul>

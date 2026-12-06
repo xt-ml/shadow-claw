@@ -1503,6 +1503,67 @@ describe("vm wrapper", () => {
       }
     });
 
+    it("forwards onExit for backend terminal sessions, clears busy state, and skips onExit on host close", async () => {
+      await shutdownVM();
+      const originalSuspending = (WebAssembly as any).Suspending;
+      const originalPromising = (WebAssembly as any).promising;
+      (WebAssembly as any).Suspending = function Suspending() {};
+      (WebAssembly as any).promising = (fn: any) => fn;
+
+      let capturedOnExit: (() => void) | undefined;
+      __setUnkernelLoaderForTests(async () => ({
+        isReady: () => true,
+        execute: jest.fn<any>(),
+        getEmulator: () => null,
+        getEngine: () => "unkernel",
+        getMode: () => "9p",
+        createTerminalSession: (
+          _onOut: (c: string) => void,
+          onExit?: () => void,
+        ) => {
+          capturedOnExit = onExit;
+          return {
+            close: jest.fn(),
+            send: jest.fn(),
+            resize: jest.fn(),
+          };
+        },
+        destroy: jest.fn(async () => {}),
+      }));
+
+      try {
+        setVMBootModePreference("auto");
+        await bootVM();
+
+        const onExit = jest.fn();
+        const session = (createTerminalSession as any)(jest.fn(), onExit);
+        expect(isVMBusy()).toBe(true);
+        expect(typeof capturedOnExit).toBe("function");
+
+        capturedOnExit!();
+        capturedOnExit!();
+        expect(onExit).toHaveBeenCalledTimes(1);
+        expect(isVMBusy()).toBe(false);
+
+        const onExitHostClose = jest.fn();
+        const session2 = (createTerminalSession as any)(
+          jest.fn(),
+          onExitHostClose,
+        );
+        expect(isVMBusy()).toBe(true);
+        session2.close();
+        capturedOnExit!();
+        expect(onExitHostClose).not.toHaveBeenCalled();
+        expect(isVMBusy()).toBe(false);
+
+        session.close();
+        await shutdownVM();
+      } finally {
+        (WebAssembly as any).Suspending = originalSuspending;
+        (WebAssembly as any).promising = originalPromising;
+      }
+    });
+
     it("reports explicit JSPI diagnostic error without changing preferred engine", async () => {
       await shutdownVM();
       const originalSuspending = (WebAssembly as any).Suspending;
@@ -1879,6 +1940,103 @@ describe("vm wrapper", () => {
         expect(capturedOptions.x11Transport).toBe("unix");
       } finally {
         setVMX11TransportPreference("tcp");
+        __setUnkernelLoaderForTests(null);
+        await shutdownVM();
+        (WebAssembly as any).Suspending = originalSuspending;
+        (WebAssembly as any).promising = originalPromising;
+      }
+    });
+
+    it("skips HEAD network probes when Unkernel assets are cached offline and reports offline diagnostic when uncached offline", async () => {
+      await shutdownVM();
+      const originalSuspending = (WebAssembly as any).Suspending;
+      const originalPromising = (WebAssembly as any).promising;
+      const originalCaches = (globalThis as any).caches;
+      const originalFetch = globalThis.fetch;
+      const onLineDescriptor = Object.getOwnPropertyDescriptor(
+        navigator,
+        "onLine",
+      );
+      (WebAssembly as any).Suspending = function () {};
+      (WebAssembly as any).promising = function () {};
+
+      try {
+        const vmModule = (await import("./vm.js")) as any;
+        const { resolveUnkernelAssetUrls, UNKERNEL_RELEASE_TAG } =
+          await import("./unkernel-assets.js");
+        const urls = resolveUnkernelAssetUrls("https://offline.example/uk/");
+
+        const cachedMap = new Map<string, any>();
+        const makeResp = (text: string) => ({
+          ok: true,
+          status: 200,
+          headers: { get: () => String(text.length) },
+          clone() {
+            return makeResp(text);
+          },
+          async text() {
+            return text;
+          },
+          async arrayBuffer() {
+            return new TextEncoder().encode(text).buffer;
+          },
+        });
+        cachedMap.set(
+          urls.sdk,
+          makeResp('import { Kernel } from "./_chunks/core.mjs";'),
+        );
+        cachedMap.set(
+          `https://offline.example/uk/assets/${UNKERNEL_RELEASE_TAG}/_chunks/core.mjs`,
+          makeResp("export const Kernel = class {};"),
+        );
+        cachedMap.set(urls.kernel, makeResp("wasm"));
+        cachedMap.set(urls.distro, makeResp("erofs"));
+
+        (globalThis as any).caches = {
+          async open() {
+            return {
+              async match(req: string) {
+                const hit = cachedMap.get(String(req));
+                return hit ? hit.clone() : undefined;
+              },
+            };
+          },
+        };
+
+        const fetchSpy = jest.fn(async () => {
+          throw new Error("Network offline");
+        });
+        globalThis.fetch = fetchSpy as any;
+
+        expect(typeof vmModule.checkUnkernelAssetsAvailable).toBe("function");
+        const availableOffline =
+          await vmModule.checkUnkernelAssetsAvailable(urls);
+        expect(availableOffline).toBe(true);
+        expect(fetchSpy).not.toHaveBeenCalled();
+
+        // Now simulate uncached offline bootVM()
+        cachedMap.clear();
+        Object.defineProperty(navigator, "onLine", {
+          configurable: true,
+          value: false,
+        });
+        __setUnkernelLoaderForTests(null);
+        setVMEnginePreference("unkernel");
+        setVMUnkernelAssetBaseUrlPreference("https://offline.example/uk/");
+        setVMBootModePreference("auto");
+
+        await bootVM();
+        expect(getVMStatus().ready).toBe(false);
+        expect(getVMStatus().error).toMatch(/Offline:/i);
+        expect(getVMStatus().error).toMatch(/cached/i);
+      } finally {
+        if (onLineDescriptor) {
+          Object.defineProperty(navigator, "onLine", onLineDescriptor);
+        } else {
+          delete (navigator as any).onLine;
+        }
+        (globalThis as any).caches = originalCaches;
+        globalThis.fetch = originalFetch;
         __setUnkernelLoaderForTests(null);
         await shutdownVM();
         (WebAssembly as any).Suspending = originalSuspending;

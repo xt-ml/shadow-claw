@@ -23,6 +23,35 @@ jest.unstable_mockModule(
   }),
 );
 
+const mockGetUnkernelAssetCacheStatus = jest.fn<any>().mockResolvedValue({
+  supported: true,
+  cached: false,
+  cachedCount: 0,
+  totalCount: 4,
+  totalBytes: 0,
+  releaseTag: "v0.3.0-261130-3ef745b",
+});
+const mockPrecacheUnkernelAssets = jest.fn<any>().mockResolvedValue({
+  supported: true,
+  cached: true,
+  cachedCount: 4,
+  totalCount: 4,
+  totalBytes: 25 * 1024 * 1024,
+  releaseTag: "v0.3.0-261130-3ef745b",
+});
+const mockClearUnkernelAssetCache = jest.fn<any>().mockResolvedValue(true);
+jest.unstable_mockModule("../../../shell/unkernel-asset-cache.js", () => ({
+  UNKERNEL_ASSET_CACHE_NAME: "shadow-claw-unkernel-assets-v1",
+  isUnkernelAssetCacheAvailable: jest.fn(() => false),
+  fetchCachedUnkernelResponse: jest.fn(),
+  loadCachedUnkernelKernel: jest.fn(async (url: string) => url),
+  loadCachedUnkernelSdk: jest.fn(),
+  hasCachedUnkernelAssets: jest.fn(async () => false),
+  getUnkernelAssetCacheStatus: mockGetUnkernelAssetCacheStatus,
+  precacheUnkernelAssets: mockPrecacheUnkernelAssets,
+  clearUnkernelAssetCache: mockClearUnkernelAssetCache,
+}));
+
 const mockSetVMBootMode = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMBootHost = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMEngine = jest.fn<any>().mockResolvedValue(undefined);
@@ -991,5 +1020,150 @@ describe("shadow-claw-webvm", () => {
     ).toBe(true);
 
     document.body.removeChild(el);
+  });
+
+  it("updates boot mode select to disabled when vm-terminal-closed reports process exit", async () => {
+    const { getConfig } = await import("../../../db/get-config.js");
+    (getConfig as any).mockImplementation(async (_db: any, key: string) =>
+      key === "vm_boot_mode" ? "auto" : undefined,
+    );
+
+    const listeners = new Map<string, Set<(payload: any) => void>>();
+    const orch: any = createOrchestratorStub({
+      vmEngine: "unkernel",
+      vmStatus: {
+        ready: true,
+        booting: false,
+        bootAttempted: true,
+        engine: "unkernel",
+        mode: "9p",
+        error: null,
+      },
+      events: {
+        on: jest.fn((event: string, cb: (payload: any) => void) => {
+          if (!listeners.has(event)) listeners.set(event, new Set());
+          listeners.get(event)!.add(cb);
+        }),
+        off: jest.fn((event: string, cb: (payload: any) => void) => {
+          listeners.get(event)?.delete(cb);
+        }),
+        emit(event: string, payload: any) {
+          for (const cb of listeners.get(event) ?? []) {
+            cb(payload);
+          }
+        },
+      },
+    });
+    (orchestratorStore as any).orchestrator = orch;
+    (orchestratorStore as any).ready = true;
+
+    const el = new ShadowClawWebvm();
+    document.body.appendChild(el);
+    await el.connectedCallback();
+    el.db = {} as any;
+    el.orchestrator = orch as any;
+    el.subscribeToVMStatus();
+    await el.render();
+
+    const modeSelect = el.shadowRoot?.querySelector(
+      '[data-setting="vm-boot-mode-select"]',
+    ) as HTMLSelectElement;
+    const dependentFieldset = el.shadowRoot?.querySelector(
+      '[data-role="vm-dependent-settings"]',
+    ) as HTMLFieldSetElement;
+
+    expect(modeSelect.value).toBe("auto");
+    expect(dependentFieldset.disabled).toBe(false);
+
+    orch.events.emit("vm-terminal-closed", {
+      ok: true,
+      exited: true,
+      bootMode: "disabled",
+    });
+
+    expect(modeSelect.value).toBe("disabled");
+    expect(dependentFieldset.disabled).toBe(true);
+
+    document.body.removeChild(el);
+    (getConfig as any).mockResolvedValue(undefined);
+  });
+
+  it("displays Unkernel offline runtime cache status and handles download and clear actions", async () => {
+    const { showError } = await import("../../../ui/toast.js");
+    const { getConfig } = await import("../../../db/get-config.js");
+    (getConfig as any).mockImplementation(async (_db: any, key: string) =>
+      key === "vm_boot_mode" ? "auto" : undefined,
+    );
+    const orch = createOrchestratorStub({
+      vmEngine: "unkernel",
+      vmStatus: {
+        ready: false,
+        booting: false,
+        bootAttempted: false,
+        engine: "unkernel",
+        error: null,
+      },
+    });
+    (orchestratorStore as any).orchestrator = orch;
+    (orchestratorStore as any).ready = true;
+
+    const el = new ShadowClawWebvm();
+    document.body.appendChild(el);
+    await el.connectedCallback();
+    el.db = {} as any;
+    el.orchestrator = orch as any;
+    await el.render();
+
+    const cacheStatusEl = el.shadowRoot?.querySelector(
+      '[data-role="vm-unkernel-offline-cache-status"]',
+    ) as HTMLElement | null;
+    const downloadBtn = el.shadowRoot?.querySelector(
+      '[data-action="cache-vm-unkernel-assets"]',
+    ) as HTMLButtonElement | null;
+    const clearBtn = el.shadowRoot?.querySelector(
+      '[data-action="clear-vm-unkernel-cache"]',
+    ) as HTMLButtonElement | null;
+
+    expect(cacheStatusEl).not.toBeNull();
+    expect(downloadBtn).not.toBeNull();
+    expect(clearBtn).not.toBeNull();
+    expect(cacheStatusEl?.textContent).toContain("Not cached");
+
+    downloadBtn?.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(mockPrecacheUnkernelAssets).toHaveBeenCalledTimes(1);
+    expect(cacheStatusEl?.textContent).toContain("Cached for offline use");
+    expect(showSuccess).toHaveBeenCalledWith(
+      expect.stringContaining("offline"),
+      3000,
+    );
+
+    mockGetUnkernelAssetCacheStatus.mockResolvedValueOnce({
+      supported: true,
+      cached: false,
+      cachedCount: 0,
+      totalCount: 4,
+      totalBytes: 0,
+      releaseTag: "v0.3.0-261130-3ef745b",
+    });
+
+    clearBtn?.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(mockClearUnkernelAssetCache).toHaveBeenCalledTimes(1);
+    expect(cacheStatusEl?.textContent).toContain("Not cached");
+    expect(showSuccess).toHaveBeenCalledWith(
+      "Unkernel offline runtime cache cleared",
+      3000,
+    );
+
+    mockPrecacheUnkernelAssets.mockRejectedValueOnce(new Error("Offline"));
+    await (el as any).cacheVMUnkernelAssets();
+    expect(showError).toHaveBeenCalledWith(
+      expect.stringContaining("Offline"),
+      6000,
+    );
+
+    document.body.removeChild(el);
+    (getConfig as any).mockResolvedValue(undefined);
   });
 });

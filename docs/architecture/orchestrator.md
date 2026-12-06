@@ -125,32 +125,32 @@ Context compaction summarizes the conversation to free token budget:
 
 The orchestrator dispatches all worker messages through `handleWorkerMessage(db, msg)`:
 
-| Message Type              | Action                                                                                                       |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `response`                | Persist to DB, emit to router, set state `idle`                                                              |
-| `streaming-start`         | Set state `responding`, emit event                                                                           |
-| `streaming-chunk`         | Forward to UI (store accumulates chunks)                                                                     |
-| `intermediate-response`   | Persist text as permanent bubble (before tool calls)                                                         |
-| `streaming-end`           | Set state `thinking` (tool calls coming)                                                                     |
-| `streaming-done`          | Emit event, set state `idle`                                                                                 |
-| `streaming-error`         | Emit error event                                                                                             |
-| `error`                   | Deliver error response prefixed with "⚠️ Error:"; may emit `provider-help` for provider-specific remediation |
-| `typing`                  | Emit typing event to router                                                                                  |
-| `tool-activity`           | Emit event; trigger `file-change` on write_file/bash completion                                              |
-| `task-created`            | Check recursion guard → sync to server → save to DB                                                          |
-| `update-task`             | Check recursion guard → sync to server → update DB                                                           |
-| `delete-task`             | Check recursion guard → delete from server → delete from DB                                                  |
-| `token-usage`             | Emit for UI stats                                                                                            |
-| `thinking-log`            | Emit for debug sidebar                                                                                       |
-| `compact-done`            | Clear messages, save summary, set state `idle`                                                               |
-| `model-download-progress` | Emit for Transformers.js / Prompt API model download UI                                                      |
-| `vm-status`               | Update `vmStatus`, emit event                                                                                |
-| `vm-terminal-*`           | Forward to terminal component via events                                                                     |
-| `vm-x11-connection`       | Emit `vm-x11-connection` with transferred `MessagePort` for lazy `<shadow-claw-x11-window>` mounting         |
-| `vm-workspace-synced`     | Emit `file-change` event                                                                                     |
-| `open-file`               | Emit for file viewer                                                                                         |
-| `show-toast`              | Call `showToast()` helper                                                                                    |
-| `send-notification`       | Check recursion guard → POST `/push/broadcast`                                                               |
+| Message Type              | Action                                                                                                                                                                      |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `response`                | Persist to DB, emit to router, set state `idle`                                                                                                                             |
+| `streaming-start`         | Set state `responding`, emit event                                                                                                                                          |
+| `streaming-chunk`         | Forward to UI (store accumulates chunks)                                                                                                                                    |
+| `intermediate-response`   | Persist text as permanent bubble (before tool calls)                                                                                                                        |
+| `streaming-end`           | Set state `thinking` (tool calls coming)                                                                                                                                    |
+| `streaming-done`          | Emit event, set state `idle`                                                                                                                                                |
+| `streaming-error`         | Emit error event                                                                                                                                                            |
+| `error`                   | Deliver error response prefixed with "⚠️ Error:"; may emit `provider-help` for provider-specific remediation                                                                |
+| `typing`                  | Emit typing event to router                                                                                                                                                 |
+| `tool-activity`           | Emit event; trigger `file-change` on write_file/bash completion                                                                                                             |
+| `task-created`            | Check recursion guard → sync to server → save to DB                                                                                                                         |
+| `update-task`             | Check recursion guard → sync to server → update DB                                                                                                                          |
+| `delete-task`             | Check recursion guard → delete from server → delete from DB                                                                                                                 |
+| `token-usage`             | Emit for UI stats                                                                                                                                                           |
+| `thinking-log`            | Emit for debug sidebar                                                                                                                                                      |
+| `compact-done`            | Clear messages, save summary, set state `idle`                                                                                                                              |
+| `model-download-progress` | Emit for Transformers.js / Prompt API model download UI                                                                                                                     |
+| `vm-status`               | Update `vmStatus`, emit event                                                                                                                                               |
+| `vm-terminal-*`           | Forward to terminal component via events (and update `orchestrator.vmBootMode` on `vm-terminal-closed` when `payload.bootMode` is present, e.g. `"disabled"` on shell exit) |
+| `vm-x11-connection`       | Emit `vm-x11-connection` with transferred `MessagePort` for lazy `<shadow-claw-x11-window>` mounting                                                                        |
+| `vm-workspace-synced`     | Emit `file-change` event                                                                                                                                                    |
+| `open-file`               | Emit for file viewer                                                                                                                                                        |
+| `show-toast`              | Call `showToast()` helper                                                                                                                                                   |
+| `send-notification`       | Check recursion guard → POST `/push/broadcast`                                                                                                                              |
 
 ## EventBus
 

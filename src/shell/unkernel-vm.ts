@@ -5,6 +5,12 @@ import { getGroupDir } from "../storage/get-group-dir.js";
 import { createUnkernelGatewayBackend } from "./unkernel-gateway-backend.js";
 import { resolveUnkernelAssetUrls } from "./unkernel-assets.js";
 import {
+  fetchCachedUnkernelResponse,
+  isUnkernelAssetCacheAvailable,
+  loadCachedUnkernelKernel,
+  loadCachedUnkernelSdk,
+} from "./unkernel-asset-cache.js";
+import {
   DEFAULT_X11_VSOCK_PORT,
   attachUnkernelX11Bridge,
   type UnkernelVsockHost,
@@ -170,7 +176,7 @@ export interface UnkernelWebSdk {
     opts?: { log?: (msg: string) => void },
   ) => unknown;
   createKernel(opts: {
-    kernel: string;
+    kernel: string | Response | Uint8Array | WebAssembly.Module;
     distro: string | UnkernelBlockDevice;
     disks?: unknown[];
     mounts?: Record<string, UnkernelMemoryFs>;
@@ -218,6 +224,9 @@ export interface UnkernelAdapterOptions {
   x11Port?: number;
   onX11Connection?: (port: MessagePort, meta: VMX11ConnectionMeta) => void;
   loadSdk?: (url: string) => Promise<UnkernelWebSdk>;
+  loadKernel?: (
+    url: string,
+  ) => Promise<string | Response | Uint8Array | WebAssembly.Module>;
   loadDistro?: (
     url: string,
   ) => Promise<Uint8Array | UnkernelBlockDevice | string>;
@@ -1639,7 +1648,10 @@ export async function fetchDistroBlockDevice(
   url: string,
   fetchImpl: typeof fetch = globalThis.fetch,
 ): Promise<UnkernelBlockDevice> {
-  const response = await fetchImpl(url);
+  const response =
+    fetchImpl === globalThis.fetch && isUnkernelAssetCacheAvailable()
+      ? await fetchCachedUnkernelResponse(url, { fetchImpl })
+      : await fetchImpl(url);
   if (!response.ok) {
     throw new Error(
       `Failed to fetch distro image from ${url}: HTTP ${response.status}`,
@@ -1651,7 +1663,7 @@ export async function fetchDistroBlockDevice(
 }
 
 async function defaultLoadSdk(url: string): Promise<UnkernelWebSdk> {
-  return (await import(/* @vite-ignore */ url)) as UnkernelWebSdk;
+  return loadCachedUnkernelSdk<UnkernelWebSdk>(url);
 }
 
 /**
@@ -1732,10 +1744,16 @@ export async function createUnkernelVM(
   };
 
   let rawDistro: Uint8Array | UnkernelBlockDevice | string;
+  let kernelSource: string | Response | Uint8Array | WebAssembly.Module;
   try {
-    rawDistro = options.loadDistro
-      ? await options.loadDistro(urls.distro)
-      : await fetchDistroBlockDevice(urls.distro);
+    [rawDistro, kernelSource] = await Promise.all([
+      options.loadDistro
+        ? options.loadDistro(urls.distro)
+        : fetchDistroBlockDevice(urls.distro),
+      options.loadKernel
+        ? options.loadKernel(urls.kernel)
+        : loadCachedUnkernelKernel(urls.kernel),
+    ]);
   } catch (err) {
     releaseDiskLock();
     throw err;
@@ -1755,7 +1773,7 @@ export async function createUnkernelVM(
   let x11Bridge: UnkernelX11BridgeHandle | null = null;
   try {
     kernel = await sdk.createKernel({
-      kernel: urls.kernel,
+      kernel: kernelSource,
       distro,
       ...(resolvedDisk.disks ? { disks: resolvedDisk.disks } : {}),
       mounts: { [WORKSPACE_MOUNT_PATH]: memoryFs },
@@ -2045,12 +2063,14 @@ export async function createUnkernelVM(
 
   const createTerminalSession = (
     onOutput: (chunk: string) => void,
+    onExit?: () => void,
   ): VMTerminalSession => {
     if (!isReady()) {
       throw new Error("Unkernel VM is not ready.");
     }
 
     let closed = false;
+    let exitNotified = false;
     let pty: UnkernelPty | null = null;
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     const pendingWrites: string[] = [];
@@ -2068,6 +2088,15 @@ export async function createUnkernelVM(
       }
       void reader?.cancel().catch(() => {});
       void pty?.close().catch(() => {});
+    };
+
+    const notifyProcessExit = () => {
+      if (closed || destroyed || exitNotified) {
+        return;
+      }
+      exitNotified = true;
+      closeSession();
+      onExit?.();
     };
 
     activePtyClose = closeSession;
@@ -2094,6 +2123,7 @@ export async function createUnkernelVM(
                 onOutput(trailing);
               }
             }
+            notifyProcessExit();
             break;
           }
 
@@ -2138,7 +2168,29 @@ export async function createUnkernelVM(
           const data = pendingWrites.shift()!;
           void spawned.write(data).catch(() => {});
         }
-        void pump(spawned);
+        const pumpPromise = pump(spawned);
+        if (spawned.ended) {
+          const waitForPumpThenNotify = async () => {
+            let timer: ReturnType<typeof setTimeout> | null = null;
+            try {
+              await Promise.race([
+                pumpPromise,
+                new Promise<void>((resolve) => {
+                  timer = setTimeout(resolve, 25);
+                }),
+              ]);
+            } finally {
+              if (timer !== null) {
+                clearTimeout(timer);
+              }
+            }
+            notifyProcessExit();
+          };
+          void Promise.resolve(spawned.ended).then(
+            () => waitForPumpThenNotify(),
+            () => waitForPumpThenNotify(),
+          );
+        }
       })
       .catch((err) => {
         console.error("[WebVM:unkernel] Failed to spawn terminal PTY:", err);

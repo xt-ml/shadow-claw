@@ -782,4 +782,62 @@ describe("RootlessX11Presenter", () => {
       delete (globalThis as any).setImmediate;
     }
   });
+
+  it("injects keysyms, text with Shift handling, and key combos programmatically", () => {
+    const keycodeMap = new Map<number, number>([
+      [0xffe1, 50], // Shift_L
+      [0xffe3, 37], // Control_L
+      [0x48, 43], // H
+      [0x69, 31], // i
+      [0x63, 54], // c
+    ]);
+    const injectKey = jest.fn();
+    const server: XServerLike = {
+      width: 800,
+      height: 600,
+      root: { id: 1, x: 0, y: 0, width: 800, height: 600, mapped: true },
+      keymap: {
+        keycodeForKeysym: (sym: number) => keycodeMap.get(sym) ?? 0,
+      },
+      on: jest.fn(),
+      injectPointerMove: jest.fn(),
+      injectButton: jest.fn(),
+      injectKey,
+    };
+
+    const presenter = new RootlessX11Presenter(server, {
+      onWindowOpen: jest.fn(),
+      onWindowUpdate: jest.fn(),
+      onWindowClose: jest.fn(),
+      getCanvasContext: () => null,
+    });
+
+    expect(presenter.injectKeysym(0x69, true)).toBe(true);
+    expect(presenter.injectKeysym(0x69, false)).toBe(true);
+    expect(injectKey).toHaveBeenNthCalledWith(1, 31, true);
+    expect(injectKey).toHaveBeenNthCalledWith(2, 31, false);
+
+    injectKey.mockClear();
+    expect(presenter.injectText("Hi")).toBe(2);
+    expect(injectKey.mock.calls).toEqual([
+      [50, true],
+      [43, true],
+      [43, false],
+      [50, false],
+      [31, true],
+      [31, false],
+    ]);
+
+    injectKey.mockClear();
+    expect(presenter.injectKeyCombo("Ctrl+c")).toBe(true);
+    expect(injectKey.mock.calls).toEqual([
+      [37, true],
+      [54, true],
+      [54, false],
+      [37, false],
+    ]);
+
+    expect(presenter.injectKeyCombo("InvalidKeyName")).toBe(false);
+    presenter.dispose();
+  });
 });

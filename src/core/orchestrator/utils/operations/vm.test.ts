@@ -15,6 +15,7 @@ const {
   syncTerminalWorkspace,
   flushTerminalWorkspace,
   answerUserPrompt,
+  respondX11Request,
   setVMBootMode,
   setVMBootHost,
   setVMEngine,
@@ -461,6 +462,23 @@ describe("vm operations", () => {
     expect(mockSetConfig).toHaveBeenCalledWith({}, "vm_x11_backdrop", "false");
     expect(emit).toHaveBeenCalledWith("vm-x11-backdrop-change", {
       enabled: false,
+    });
+  });
+
+  it("respondX11Request posts vm-x11-response with result or error", () => {
+    const postMessage = jest.fn();
+    const state = { agentWorker: { postMessage } } as any;
+
+    respondX11Request(state, "req-1", { windows: [] });
+    expect(postMessage).toHaveBeenCalledWith({
+      type: "vm-x11-response",
+      payload: { id: "req-1", result: { windows: [] } },
+    });
+
+    respondX11Request(state, "req-2", undefined, "Window missing");
+    expect(postMessage).toHaveBeenCalledWith({
+      type: "vm-x11-response",
+      payload: { id: "req-2", error: "Window missing" },
     });
   });
 });

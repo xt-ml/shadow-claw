@@ -112,6 +112,7 @@ const {
   collectNetBridgeProbeOrigins,
   createAlpinePackagesBackend,
   createMemoryBlockDevice,
+  createUnkernelBootOutputForwarder,
   createUnkernelVM,
   fetchDistroBlockDevice,
   isPrivateOrLoopbackHost,
@@ -185,9 +186,54 @@ class FakeMemoryFs {
       } else {
         this.dirs.delete(norm);
       }
+      for (const l of this.listeners) l({ type: "remove", path: norm });
       return;
     }
     if (!opts.force) throw new Error(`ENOENT: ${norm}`);
+  }
+
+  rename(fromPath: string, toPath: string) {
+    const fromNorm = fromPath.startsWith("/") ? fromPath : `/${fromPath}`;
+    const toNorm = toPath.startsWith("/") ? toPath : `/${toPath}`;
+    const fileData = this.files.get(fromNorm);
+    if (fileData !== undefined) {
+      const parts = toNorm.split("/").filter(Boolean);
+      let cur = "";
+      for (let i = 0; i < parts.length - 1; i++) {
+        cur += `/${parts[i]}`;
+        this.dirs.add(cur);
+      }
+      this.files.delete(fromNorm);
+      this.files.set(toNorm, fileData);
+      for (const l of this.listeners) {
+        l({ type: "rename", path: fromNorm, to: toNorm });
+      }
+      return;
+    }
+    if (this.dirs.has(fromNorm)) {
+      this.dirs.delete(fromNorm);
+      this.dirs.add(toNorm);
+      for (const k of [...this.files.keys()]) {
+        if (k.startsWith(`${fromNorm}/`)) {
+          const suffix = k.slice(fromNorm.length);
+          const data = this.files.get(k)!;
+          this.files.delete(k);
+          this.files.set(`${toNorm}${suffix}`, data);
+        }
+      }
+      for (const d of [...this.dirs]) {
+        if (d.startsWith(`${fromNorm}/`)) {
+          const suffix = d.slice(fromNorm.length);
+          this.dirs.delete(d);
+          this.dirs.add(`${toNorm}${suffix}`);
+        }
+      }
+      for (const l of this.listeners) {
+        l({ type: "rename", path: fromNorm, to: toNorm });
+      }
+      return;
+    }
+    throw new Error(`ENOENT: ${fromNorm}`);
   }
 
   list(path = "/"): string[] {
@@ -1502,6 +1548,185 @@ describe("unkernel-vm", () => {
 
       bridge.dispose();
     });
+
+    it("does not clobber host edits when unrelated guest activity (e.g. .ash_history) triggers auto-sync", async () => {
+      const memfs = new FakeMemoryFs();
+      const bridge = new UnkernelWorkspaceBridge(memfs as any);
+      const context = { db: {} as any, groupId: "repro-group" };
+      const onFlushed = jest.fn();
+
+      bridge.attachAutoSync(context, onFlushed);
+
+      // 1. Guest runs `echo > MYFILE.md`
+      memfs.writeFile("/MYFILE.md", "\n");
+      await new Promise((resolve) => setTimeout(resolve, 260));
+
+      expect(
+        new TextDecoder().decode(
+          getOrCreateGroupTree("repro-group").get("MYFILE.md"),
+        ),
+      ).toBe("\n");
+      expect(onFlushed).toHaveBeenCalledTimes(1);
+
+      // 2. Host edits MYFILE.md before Host -> VM sync has arrived
+      getOrCreateGroupTree("repro-group").set(
+        "MYFILE.md",
+        new TextEncoder().encode("WOW IT WORKS!"),
+      );
+
+      // 3. Guest runs `cat MYFILE.md`, which updates .ash_history in /home/user
+      memfs.writeFile("/.ash_history", "echo > MYFILE.md\ncat MYFILE.md\n");
+      await new Promise((resolve) => setTimeout(resolve, 260));
+
+      // .ash_history synced to OPFS, AND MYFILE.md in OPFS was NOT clobbered
+      expect(
+        new TextDecoder().decode(
+          getOrCreateGroupTree("repro-group").get(".ash_history"),
+        ),
+      ).toBe("echo > MYFILE.md\ncat MYFILE.md\n");
+      expect(
+        new TextDecoder().decode(
+          getOrCreateGroupTree("repro-group").get("MYFILE.md"),
+        ),
+      ).toBe("WOW IT WORKS!");
+
+      bridge.dispose();
+    });
+
+    it("suppresses auto-sync echo when syncHostToGuest writes to MemoryFs", async () => {
+      const memfs = new FakeMemoryFs();
+      const bridge = new UnkernelWorkspaceBridge(memfs as any);
+      const context = { db: {} as any, groupId: "echo-group" };
+      const onFlushed = jest.fn();
+
+      bridge.attachAutoSync(context, onFlushed);
+
+      getOrCreateGroupTree("echo-group").set(
+        "MYFILE.md",
+        new TextEncoder().encode("WOW IT WORKS!"),
+      );
+
+      await bridge.syncHostToGuest(context);
+      expect(new TextDecoder().decode(memfs.readFile("/MYFILE.md"))).toBe(
+        "WOW IT WORKS!",
+      );
+
+      await new Promise((resolve) => setTimeout(resolve, 260));
+      expect(onFlushed).not.toHaveBeenCalled();
+
+      bridge.dispose();
+    });
+
+    it("preserves host-ahead edits during full syncGuestToHost while flushing genuine guest edits", async () => {
+      const memfs = new FakeMemoryFs();
+      const bridge = new UnkernelWorkspaceBridge(memfs as any);
+      const context = { db: {} as any, groupId: "baseline-group" };
+
+      getOrCreateGroupTree("baseline-group").set(
+        "MYFILE.md",
+        new TextEncoder().encode("\n"),
+      );
+      await bridge.syncHostToGuest(context);
+
+      // Host updates MYFILE.md; guest leaves /MYFILE.md untouched and creates /other.txt
+      getOrCreateGroupTree("baseline-group").set(
+        "MYFILE.md",
+        new TextEncoder().encode("WOW IT WORKS!"),
+      );
+      memfs.writeFile("/other.txt", "from-vm");
+
+      await bridge.syncGuestToHost(context);
+      expect(
+        new TextDecoder().decode(
+          getOrCreateGroupTree("baseline-group").get("other.txt"),
+        ),
+      ).toBe("from-vm");
+      expect(
+        new TextDecoder().decode(
+          getOrCreateGroupTree("baseline-group").get("MYFILE.md"),
+        ),
+      ).toBe("WOW IT WORKS!");
+
+      // Now guest genuinely modifies /MYFILE.md -> full flush writes guest-v2 to OPFS
+      memfs.writeFile("/MYFILE.md", "guest-v2");
+      await bridge.syncGuestToHost(context);
+      expect(
+        new TextDecoder().decode(
+          getOrCreateGroupTree("baseline-group").get("MYFILE.md"),
+        ),
+      ).toBe("guest-v2");
+
+      bridge.dispose();
+    });
+
+    it("does not wipe pending dirty guest files when syncHostToGuest runs before auto-sync debounce", async () => {
+      const memfs = new FakeMemoryFs();
+      const bridge = new UnkernelWorkspaceBridge(memfs as any);
+      const context = { db: {} as any, groupId: "pending-group" };
+      const onFlushed = jest.fn();
+
+      bridge.attachAutoSync(context, onFlushed);
+
+      // Guest creates /new-from-vm.txt; before 200ms debounce fires, Host writes host-file.txt and syncs
+      memfs.writeFile("/new-from-vm.txt", "hi");
+      getOrCreateGroupTree("pending-group").set(
+        "host-file.txt",
+        new TextEncoder().encode("from-host"),
+      );
+
+      await bridge.syncHostToGuest(context);
+
+      expect(new TextDecoder().decode(memfs.readFile("/host-file.txt"))).toBe(
+        "from-host",
+      );
+      expect(new TextDecoder().decode(memfs.readFile("/new-from-vm.txt"))).toBe(
+        "hi",
+      );
+
+      await new Promise((resolve) => setTimeout(resolve, 260));
+      expect(
+        new TextDecoder().decode(
+          getOrCreateGroupTree("pending-group").get("new-from-vm.txt"),
+        ),
+      ).toBe("hi");
+
+      bridge.dispose();
+    });
+
+    it("handles guest remove and rename via dirty-path auto-sync without clobbering untouched host files", async () => {
+      const memfs = new FakeMemoryFs();
+      const bridge = new UnkernelWorkspaceBridge(memfs as any);
+      const context = { db: {} as any, groupId: "ops-group" };
+      const tree = getOrCreateGroupTree("ops-group");
+
+      tree.set("delete-me.txt", new TextEncoder().encode("bye"));
+      tree.set("old-name.txt", new TextEncoder().encode("moved"));
+      tree.set("dir/a.txt", new TextEncoder().encode("in-dir"));
+      tree.set("untouched.txt", new TextEncoder().encode("v1"));
+
+      await bridge.syncHostToGuest(context);
+      bridge.attachAutoSync(context);
+
+      // Host moves untouched.txt ahead without syncing to VM yet
+      tree.set("untouched.txt", new TextEncoder().encode("v2-from-host"));
+
+      // Guest deletes a file, renames a file, and removes a directory
+      memfs.rm("/delete-me.txt");
+      memfs.rename("/old-name.txt", "/new-name.txt");
+      memfs.rm("/dir", { recursive: true });
+
+      await new Promise((resolve) => setTimeout(resolve, 260));
+
+      expect(tree.has("delete-me.txt")).toBe(false);
+      expect(tree.has("old-name.txt")).toBe(false);
+      expect(new TextDecoder().decode(tree.get("new-name.txt"))).toBe("moved");
+      expect(tree.has("dir/a.txt")).toBe(false);
+      expect(new TextDecoder().decode(tree.get("untouched.txt"))).toBe(
+        "v2-from-host",
+      );
+
+      bridge.dispose();
+    });
   });
 
   describe("X11 vsock bridge integration", () => {
@@ -1876,6 +2101,130 @@ describe("unkernel-vm", () => {
       } finally {
         (globalThis as any).caches = originalCaches;
         globalThis.fetch = originalFetch;
+      }
+    });
+  });
+
+  describe("createUnkernelBootOutputForwarder", () => {
+    it("line-buffers boot output across chunks and suppresses hvc0 console prompts", () => {
+      const chunks: string[] = [];
+      const forwarder = createUnkernelBootOutputForwarder((chunk) =>
+        chunks.push(chunk),
+      );
+      const enc = new TextEncoder();
+
+      forwarder.push(enc.encode("[    0.330700] erofs: mounted\r\n"));
+      forwarder.push(enc.encode("Welcome to Alpine Linux v3.24 "));
+      expect(chunks).toEqual(["[    0.330700] erofs: mounted\r\n"]);
+
+      forwarder.push(
+        enc.encode(
+          "on unkernel (aarch64)\r\n\x1b[36m~\x1b[0m \x1b[35m⇒\x1b[0m ",
+        ),
+      );
+      expect(chunks).toEqual([
+        "[    0.330700] erofs: mounted\r\n",
+        "Welcome to Alpine Linux v3.24 on unkernel (aarch64)\r\n",
+      ]);
+
+      // Subsequent hvc0 output after the hvc0 prompt is ignored
+      forwarder.push(enc.encode("late console noise\n"));
+      expect(chunks).toEqual([
+        "[    0.330700] erofs: mounted\r\n",
+        "Welcome to Alpine Linux v3.24 on unkernel (aarch64)\r\n",
+      ]);
+    });
+
+    it("suppresses plain or split hvc0 prompts and stops after prompt", () => {
+      const chunks: string[] = [];
+      const forwarder = createUnkernelBootOutputForwarder((chunk) =>
+        chunks.push(chunk),
+      );
+      const enc = new TextEncoder();
+
+      forwarder.push(enc.encode("Booting...\n~ "));
+      expect(chunks).toEqual(["Booting...\n"]);
+
+      forwarder.push(enc.encode("⇒ "));
+      expect(chunks).toEqual(["Booting...\n"]);
+
+      forwarder.push(enc.encode("should not forward\n"));
+      expect(chunks).toEqual(["Booting...\n"]);
+    });
+
+    it("discards buffered unterminated partial lines on close and ignores later pushes", () => {
+      const chunks: string[] = [];
+      const forwarder = createUnkernelBootOutputForwarder((chunk) =>
+        chunks.push(chunk),
+      );
+      const enc = new TextEncoder();
+
+      forwarder.push(enc.encode("Boot line\n/ # "));
+      expect(chunks).toEqual(["Boot line\n"]);
+
+      forwarder.close();
+      forwarder.push(enc.encode("after close\n"));
+      expect(chunks).toEqual(["Boot line\n"]);
+    });
+
+    it("filters hvc0 prompt and post-boot hvc0 output in createUnkernelVM", async () => {
+      const originalSuspending = (WebAssembly as any).Suspending;
+      const originalPromising = (WebAssembly as any).promising;
+      (WebAssembly as any).Suspending = function () {};
+      (WebAssembly as any).promising = function () {};
+
+      let emitKernelOutput: ((chunk: Uint8Array) => void) | undefined;
+      const enc = new TextEncoder();
+      const bootChunks: string[] = [];
+
+      try {
+        const vm = await createUnkernelVM({
+          onBootOutput: (chunk) => bootChunks.push(chunk),
+          loadDistro: async () => new Uint8Array(64),
+          loadKernel: async () => "https://static.example/unkernel.wasm",
+          loadSdk: async () => ({
+            checkSupport: async () => ({
+              ok: true,
+              wasm: true,
+              bigint: true,
+              jspi: true,
+              problems: [],
+            }),
+            MemoryFs: FakeMemoryFs as any,
+            createKernel: async (opts: any) => {
+              emitKernelOutput = opts.onOutput;
+              opts.onOutput?.(enc.encode("[    0.100000] kernel init\r\n"));
+              opts.onOutput?.(
+                enc.encode(
+                  "Welcome to Alpine Linux v3.24 on unkernel (aarch64)\r\n\x1b[36m~\x1b[0m \x1b[35m⇒\x1b[0m ",
+                ),
+              );
+              return {
+                exited: new Promise(() => {}),
+                distro: { name: "alpine" },
+                exec: async () => ({
+                  stdout: "",
+                  stderr: "",
+                  exitCode: 0,
+                  signal: null,
+                }),
+                spawn: jest.fn(),
+                stop: jest.fn(),
+              };
+            },
+          }),
+        });
+
+        emitKernelOutput?.(enc.encode("post-boot hvc0 output\r\n"));
+
+        expect(bootChunks.join("")).toBe(
+          "[    0.100000] kernel init\r\nWelcome to Alpine Linux v3.24 on unkernel (aarch64)\r\n",
+        );
+
+        await vm.destroy();
+      } finally {
+        (WebAssembly as any).Suspending = originalSuspending;
+        (WebAssembly as any).promising = originalPromising;
       }
     });
   });

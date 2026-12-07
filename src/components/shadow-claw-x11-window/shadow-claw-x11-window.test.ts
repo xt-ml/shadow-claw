@@ -1,4 +1,6 @@
 import { jest } from "@jest/globals";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import type { XServerLike } from "./utils/rootless-x11-presenter.js";
 
 const { ShadowClawX11Window } = await import("./shadow-claw-x11-window.js");
@@ -138,19 +140,63 @@ describe("shadow-claw-x11-window", () => {
           bottom: 150,
         }) as DOMRect;
 
+      const makePointerEv = (
+        type: string,
+        opts: {
+          clientX?: number;
+          clientY?: number;
+          button?: number;
+          pointerId?: number;
+          pointerType?: string;
+          isPrimary?: boolean;
+        } = {},
+      ) => {
+        const Ctor =
+          typeof PointerEvent === "function" ? PointerEvent : MouseEvent;
+        const ev = new Ctor(type, {
+          bubbles: true,
+          cancelable: true,
+          clientX: opts.clientX ?? 0,
+          clientY: opts.clientY ?? 0,
+          button: opts.button ?? 0,
+        }) as any;
+        Object.defineProperty(ev, "pointerId", {
+          configurable: true,
+          value: opts.pointerId ?? 1,
+        });
+        Object.defineProperty(ev, "pointerType", {
+          configurable: true,
+          value: opts.pointerType ?? "mouse",
+        });
+        Object.defineProperty(ev, "isPrimary", {
+          configurable: true,
+          value: opts.isPrimary ?? true,
+        });
+        return ev;
+      };
+
       canvas.dispatchEvent(
-        new MouseEvent("mousemove", { clientX: 120, clientY: 75 }),
+        makePointerEv("pointermove", { clientX: 120, clientY: 75 }),
       );
       expect(server.injectPointerMove).toHaveBeenCalledWith(30, 45);
 
       canvas.dispatchEvent(
-        new MouseEvent("mousedown", {
+        makePointerEv("pointerdown", {
           clientX: 120,
           clientY: 75,
           button: 0,
         }),
       );
       expect(server.injectButton).toHaveBeenCalledWith(1, true);
+
+      canvas.dispatchEvent(
+        makePointerEv("pointerup", {
+          clientX: 120,
+          clientY: 75,
+          button: 0,
+        }),
+      );
+      expect(server.injectButton).toHaveBeenCalledWith(1, false);
 
       canvas.dispatchEvent(
         new KeyboardEvent("keydown", { code: "KeyA", key: "a" }),
@@ -714,5 +760,511 @@ describe("shadow-claw-x11-window", () => {
     expect(el.hasAttribute("backdrop")).toBe(false);
 
     el.remove();
+  });
+
+  it("lists open windows and captures PNG/JPEG screenshots with optional downscaling", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as InstanceType<
+      typeof ShadowClawX11Window
+    > & {
+      listWindows: () => any[];
+      captureWindowScreenshot: (opts?: any) => any;
+    };
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(el.listWindows()).toEqual([]);
+    expect(() => el.captureWindowScreenshot()).toThrow(
+      /No X11 windows are currently open/i,
+    );
+
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+      drawImage: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origToDataUrl = HTMLCanvasElement.prototype.toDataURL;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+    const pngBase64 = btoa("small-png");
+    const jpegBase64 = btoa("small-jpg");
+    HTMLCanvasElement.prototype.toDataURL = jest.fn(function (
+      this: HTMLCanvasElement,
+      type?: string,
+    ) {
+      if (type === "image/jpeg") {
+        return `data:image/jpeg;base64,${jpegBase64}`;
+      }
+      return `data:image/png;base64,${pngBase64}`;
+    }) as any;
+
+    try {
+      const server = createFakeServer();
+      el.attachServer(server);
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(el.listWindows()).toEqual([
+        {
+          windowId: 101,
+          title: "xeyes",
+          width: 150,
+          height: 100,
+          mode: "normal",
+          active: true,
+        },
+      ]);
+
+      const shot = el.captureWindowScreenshot({ windowId: 101 });
+      expect(shot).toEqual({
+        windowId: 101,
+        title: "xeyes",
+        width: 150,
+        height: 100,
+        capturedWidth: 150,
+        capturedHeight: 100,
+        mediaType: "image/png",
+        data: pngBase64,
+      });
+
+      const scaled = el.captureWindowScreenshot({
+        windowId: 101,
+        maxWidth: 75,
+        maxHeight: 100,
+      });
+      expect(scaled.capturedWidth).toBe(75);
+      expect(scaled.capturedHeight).toBe(50);
+      expect(fakeCtx.drawImage).toHaveBeenCalled();
+
+      // Auto-fallback to JPEG when PNG exceeds maxBytes
+      const hugePng = btoa("x".repeat(64));
+      HTMLCanvasElement.prototype.toDataURL = jest.fn((type?: string) =>
+        type === "image/jpeg"
+          ? `data:image/jpeg;base64,${jpegBase64}`
+          : `data:image/png;base64,${hugePng}`,
+      ) as any;
+
+      const fallbackShot = el.captureWindowScreenshot({
+        windowId: 101,
+        maxBytes: 20,
+      });
+      expect(fallbackShot.mediaType).toBe("image/jpeg");
+      expect(fallbackShot.data).toBe(jpegBase64);
+
+      expect(() => el.captureWindowScreenshot({ windowId: 999 })).toThrow(
+        /999/,
+      );
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      HTMLCanvasElement.prototype.toDataURL = origToDataUrl;
+      el.remove();
+    }
+  });
+
+  it("interacts with X11 windows, emits window-change events, and updates ARIA status", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as InstanceType<
+      typeof ShadowClawX11Window
+    > & {
+      interactWithWindow: (params: any) => any;
+    };
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 10));
+
+    const statusEl = el.shadowRoot?.querySelector(
+      '[data-role="a11y-status"]',
+    ) as HTMLElement | null;
+    expect(statusEl).not.toBeNull();
+    expect(statusEl?.getAttribute("role")).toBe("status");
+    expect(statusEl?.getAttribute("aria-live")).toBe("polite");
+    expect(statusEl?.getAttribute("aria-atomic")).toBe("true");
+
+    const changeEvents: Event[] = [];
+    el.addEventListener("shadow-claw-x11-windows-change", (ev) =>
+      changeEvents.push(ev),
+    );
+
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    try {
+      const server = createFakeServer();
+      const keycodeMap = new Map<number, number>([
+        [0xffe3, 37],
+        [0x61, 38],
+        [0x62, 56],
+        [0x63, 54],
+      ]);
+      server.keymap = {
+        keycodeForKeysym: (sym: number) => keycodeMap.get(sym) ?? 0,
+      };
+      el.attachServer(server);
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(changeEvents.length).toBeGreaterThanOrEqual(1);
+      expect(statusEl?.textContent).toContain("xeyes");
+
+      const clickRes = el.interactWithWindow({
+        action: "click",
+        windowId: 101,
+        x: 75,
+        y: 50,
+        button: "left",
+      });
+      expect(clickRes).toEqual({
+        ok: true,
+        windowId: 101,
+        title: "xeyes",
+        action: "click",
+        detail: expect.stringContaining("75, 50"),
+      });
+      expect(server.injectPointerMove).toHaveBeenCalledWith(85, 70);
+      expect(server.injectButton).toHaveBeenNthCalledWith(1, 1, true);
+      expect(server.injectButton).toHaveBeenNthCalledWith(2, 1, false);
+      expect(statusEl?.textContent).toContain("click");
+
+      (server.injectButton as jest.Mock).mockClear();
+      el.interactWithWindow({
+        action: "double_click",
+        windowId: 101,
+        x: 20,
+        y: 30,
+      });
+      expect(server.injectButton).toHaveBeenCalledTimes(4);
+
+      (server.injectPointerMove as jest.Mock).mockClear();
+      el.interactWithWindow({ action: "move", windowId: 101, x: 40, y: 45 });
+      expect(server.injectPointerMove).toHaveBeenCalledWith(50, 65);
+
+      (server.injectButton as jest.Mock).mockClear();
+      el.interactWithWindow({
+        action: "scroll",
+        windowId: 101,
+        x: 40,
+        y: 45,
+        deltaY: 120,
+      });
+      expect(server.injectButton).toHaveBeenNthCalledWith(1, 5, true);
+      expect(server.injectButton).toHaveBeenNthCalledWith(2, 5, false);
+
+      (server.injectKey as jest.Mock).mockClear();
+      el.interactWithWindow({
+        action: "type_text",
+        windowId: 101,
+        text: "ab",
+      });
+      expect((server.injectKey as jest.Mock).mock.calls).toEqual([
+        [38, true],
+        [38, false],
+        [56, true],
+        [56, false],
+      ]);
+
+      (server.injectKey as jest.Mock).mockClear();
+      el.interactWithWindow({
+        action: "key_combo",
+        windowId: 101,
+        keys: "Ctrl+c",
+      });
+      expect((server.injectKey as jest.Mock).mock.calls).toEqual([
+        [37, true],
+        [54, true],
+        [54, false],
+        [37, false],
+      ]);
+
+      expect(() =>
+        el.interactWithWindow({ action: "click", windowId: 999, x: 1, y: 1 }),
+      ).toThrow(/999/);
+      expect(() =>
+        el.interactWithWindow({
+          action: "click",
+          windowId: 101,
+          x: 500,
+          y: 10,
+        }),
+      ).toThrow(/out of bounds/i);
+
+      el.interactWithWindow({ action: "close", windowId: 101 });
+      expect(server.win.owner.destroy).toHaveBeenCalled();
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("supports touch Pointer Events, pointer capture, pointercancel release, and canvas ARIA labels", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as InstanceType<
+      typeof ShadowClawX11Window
+    >;
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 10));
+
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    const makePointerEv = (
+      type: string,
+      opts: {
+        clientX?: number;
+        clientY?: number;
+        button?: number;
+        pointerId?: number;
+        pointerType?: string;
+        isPrimary?: boolean;
+      } = {},
+    ) => {
+      const Ctor =
+        typeof PointerEvent === "function" ? PointerEvent : MouseEvent;
+      const ev = new Ctor(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: opts.clientX ?? 0,
+        clientY: opts.clientY ?? 0,
+        button: opts.button ?? 0,
+      }) as any;
+      Object.defineProperty(ev, "pointerId", {
+        configurable: true,
+        value: opts.pointerId ?? 1,
+      });
+      Object.defineProperty(ev, "pointerType", {
+        configurable: true,
+        value: opts.pointerType ?? "touch",
+      });
+      Object.defineProperty(ev, "isPrimary", {
+        configurable: true,
+        value: opts.isPrimary ?? true,
+      });
+      return ev;
+    };
+
+    try {
+      const server = createFakeServer();
+      el.attachServer(server);
+      await new Promise((r) => setTimeout(r, 30));
+
+      const dialog = el.shadowRoot?.querySelector(
+        "dialog.x11-dialog",
+      ) as HTMLDialogElement;
+      const canvas = dialog.querySelector(
+        "canvas.x11-dialog__canvas",
+      ) as HTMLCanvasElement;
+
+      expect(canvas.getAttribute("role")).toBe("application");
+      expect(canvas.getAttribute("aria-label")).toContain("xeyes");
+
+      canvas.getBoundingClientRect = () =>
+        ({
+          left: 100,
+          top: 50,
+          width: 150,
+          height: 100,
+          right: 250,
+          bottom: 150,
+        }) as DOMRect;
+      const setCaptureSpy = jest.fn();
+      const releaseCaptureSpy = jest.fn();
+      (canvas as any).setPointerCapture = setCaptureSpy;
+      (canvas as any).releasePointerCapture = releaseCaptureSpy;
+      const focusSpy = jest.spyOn(canvas, "focus");
+
+      // Touch pointerdown captures pointer and presses left button
+      canvas.dispatchEvent(
+        makePointerEv("pointerdown", {
+          clientX: 125,
+          clientY: 70,
+          button: 0,
+          pointerId: 7,
+          pointerType: "touch",
+          isPrimary: true,
+        }),
+      );
+      expect(focusSpy).toHaveBeenCalled();
+      expect(setCaptureSpy).toHaveBeenCalledWith(7);
+      expect(server.injectPointerMove).toHaveBeenCalledWith(35, 40);
+      expect(server.injectButton).toHaveBeenCalledWith(1, true);
+
+      // Active touch pointermove updates coordinates
+      (server.injectPointerMove as jest.Mock).mockClear();
+      canvas.dispatchEvent(
+        makePointerEv("pointermove", {
+          clientX: 140,
+          clientY: 85,
+          pointerId: 7,
+          pointerType: "touch",
+          isPrimary: true,
+        }),
+      );
+      expect(server.injectPointerMove).toHaveBeenCalledWith(50, 55);
+
+      // Secondary non-primary finger does not clobber active pointer
+      (server.injectPointerMove as jest.Mock).mockClear();
+      (server.injectButton as jest.Mock).mockClear();
+      canvas.dispatchEvent(
+        makePointerEv("pointerdown", {
+          clientX: 190,
+          clientY: 90,
+          button: 0,
+          pointerId: 8,
+          pointerType: "touch",
+          isPrimary: false,
+        }),
+      );
+      canvas.dispatchEvent(
+        makePointerEv("pointermove", {
+          clientX: 195,
+          clientY: 95,
+          pointerId: 8,
+          pointerType: "touch",
+          isPrimary: false,
+        }),
+      );
+      expect(server.injectButton).not.toHaveBeenCalled();
+      expect(server.injectPointerMove).not.toHaveBeenCalled();
+
+      // pointercancel releases capture and tracked button even with button=-1
+      canvas.dispatchEvent(
+        makePointerEv("pointercancel", {
+          clientX: 140,
+          clientY: 85,
+          button: -1,
+          pointerId: 7,
+          pointerType: "touch",
+          isPrimary: true,
+        }),
+      );
+      expect(releaseCaptureSpy).toHaveBeenCalledWith(7);
+      expect(server.injectButton).toHaveBeenCalledWith(1, false);
+
+      // Updating WM_NAME updates canvas aria-label
+      server.win.properties.set(39, {
+        type: 31,
+        format: 8,
+        data: new TextEncoder().encode("xclock"),
+      });
+      server.emitEvent("damage", { x: 0, y: 0, width: 150, height: 100 });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(canvas.getAttribute("aria-label")).toContain("xclock");
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("clamps initial and resized window bounds on narrow mobile viewports", async () => {
+    const origInnerW = window.innerWidth;
+    const origInnerH = window.innerHeight;
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 360,
+    });
+    Object.defineProperty(window, "innerHeight", {
+      configurable: true,
+      value: 640,
+    });
+
+    const el = document.createElement("shadow-claw-x11-window") as InstanceType<
+      typeof ShadowClawX11Window
+    >;
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 10));
+
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    try {
+      const server = createFakeServer();
+      server.win.width = 320;
+      server.win.height = 480;
+      const win2 = {
+        ...server.win,
+        id: 102,
+        width: 320,
+        height: 480,
+      };
+      server.root.children = [server.win, win2];
+      el.attachServer(server);
+      await new Promise((r) => setTimeout(r, 30));
+
+      const dialogs = Array.from(
+        el.shadowRoot?.querySelectorAll("dialog.x11-dialog") ?? [],
+      ) as HTMLDialogElement[];
+      expect(dialogs).toHaveLength(2);
+      for (const dialog of dialogs) {
+        const left = parseFloat(dialog.style.left);
+        const top = parseFloat(dialog.style.top);
+        expect(left).toBeGreaterThanOrEqual(8);
+        expect(top).toBeGreaterThanOrEqual(8);
+        expect(left).toBeLessThanOrEqual(360 - 320 - 8 + 1);
+      }
+
+      // Move a normal dialog out to (240, 500), shrink viewport, and fire resize
+      dialogs[0].style.left = "240px";
+      dialogs[0].style.top = "500px";
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: 320,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        value: 480,
+      });
+      window.dispatchEvent(new Event("resize"));
+      expect(parseFloat(dialogs[0].style.left)).toBeLessThanOrEqual(16);
+      expect(parseFloat(dialogs[0].style.top)).toBeLessThanOrEqual(8);
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: origInnerW,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        value: origInnerH,
+      });
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("defines touch-action, focus-visible, coarse-pointer target sizes, and safe-area CSS", async () => {
+    const css = await readFile(
+      path.resolve(
+        process.cwd(),
+        "src/components/shadow-claw-x11-window/shadow-claw-x11-window.css",
+      ),
+      "utf8",
+    );
+
+    expect(css).toContain(".x11-dialog__canvas");
+    expect(css).toMatch(/\.x11-dialog__canvas[\s\S]*touch-action:\s*none/);
+    expect(css).toContain(".x11-dialog__canvas:focus-visible");
+    expect(css).toContain("@media (pointer: coarse)");
+    expect(css).toContain("2.75rem");
+    expect(css).toContain("env(safe-area-inset-");
   });
 });

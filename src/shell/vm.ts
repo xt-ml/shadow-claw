@@ -32,6 +32,7 @@ import {
   DEFAULT_UNKERNEL_DATA_DISK_SIZE_GIB,
   checkUnkernelRuntimeSupport,
   createUnkernelVM,
+  fingerprintWorkspaceBytes,
   normalizeUnkernelDataDiskMode,
   normalizeUnkernelDataDiskSizeGiB,
   normalizeUnkernelMemoryMiB,
@@ -160,17 +161,25 @@ const hostSeededFilePruneProtection: Map<string, number> = new Map();
 const missingFileDeleteRetryAt: Map<string, number> = new Map();
 const missingFileSeenCount: Map<string, number> = new Map();
 const vmObservedWorkspaceFilesByGroup: Map<string, Set<string>> = new Map();
+const vmSyncedFileDigestsByGroup: Map<string, Map<string, string>> = new Map();
+const vmWorkspaceSyncQueues: Map<string, Promise<void>> = new Map();
 const workspaceFlushInFlight: Set<string> = new Set();
 const workspaceFlushTimers: Map<
   string,
   ReturnType<typeof setTimeout>
 > = new Map();
+let vmHostSyncInProgress = 0;
+
+const VM_MAX_TERMINAL_BUFFER_LENGTH = 64_000;
+const TERMINAL_ANSI_ESCAPE_RE =
+  /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][A-Za-z0-9])/g;
 
 let activeEmulator: any = null; // Track emulator for cleanup on failure
 let activeEngine: VMEngine | null = null;
 let activeInstanceSession: VMTerminalSession | null = null;
 let activeMode: "ext2" | "9p" | null = null;
 let activeUsage: "command" | "terminal" | null = null;
+let terminalOutputBuffer = "";
 let bootAttempted = false;
 let bootGeneration = 0;
 let booting = false;
@@ -436,12 +445,16 @@ export function __setVMInstanceForTests(nextInstance: VMInstance | null) {
   terminalOutputListener = null;
   terminalOutputAttached = false;
   terminalSuspended = false;
+  terminalOutputBuffer = "";
   pendingBootTranscript = "";
   liveBootTranscript = "";
   bootOutputListeners.clear();
   suppressBootTranscriptReplay = false;
   terminalAutoSyncState = null;
   vmObservedWorkspaceFilesByGroup.clear();
+  vmSyncedFileDigestsByGroup.clear();
+  vmWorkspaceSyncQueues.clear();
+  vmHostSyncInProgress = 0;
 }
 
 export function __getVMInstanceForTests(): VMInstance | null {
@@ -470,6 +483,7 @@ export async function shutdownVM(): Promise<void> {
   terminalOutputListener = null;
   terminalOutputAttached = false;
   terminalSuspended = false;
+  terminalOutputBuffer = "";
   pendingBootTranscript = "";
   liveBootTranscript = "";
   bootOutputListeners.clear();
@@ -501,6 +515,9 @@ export async function shutdownVM(): Promise<void> {
   groupDeletionTimestamps.clear();
   hostSeededFilePruneProtection.clear();
   vmObservedWorkspaceFilesByGroup.clear();
+  vmSyncedFileDigestsByGroup.clear();
+  vmWorkspaceSyncQueues.clear();
+  vmHostSyncInProgress = 0;
 
   activeEmulator = null;
   if (!destroyedViaInstance) {
@@ -519,6 +536,89 @@ export function isVMReady(): boolean {
 
 export function isVMBusy(): boolean {
   return activeUsage !== null;
+}
+
+function appendTerminalOutputBuffer(chunk: string): void {
+  if (!chunk) {
+    return;
+  }
+  terminalOutputBuffer += chunk;
+  if (terminalOutputBuffer.length > VM_MAX_TERMINAL_BUFFER_LENGTH) {
+    terminalOutputBuffer = terminalOutputBuffer.slice(
+      -VM_MAX_TERMINAL_BUFFER_LENGTH,
+    );
+  }
+}
+
+export function isTerminalSessionActive(): boolean {
+  return Boolean(
+    activeInstanceSession || (terminalOutputListener && activeEmulator),
+  );
+}
+
+export function readTerminalSessionOutput(
+  options: { maxLines?: number; stripAnsi?: boolean } = {},
+): {
+  active: boolean;
+  output: string;
+  lines: number;
+  totalLines: number;
+  truncated: boolean;
+} {
+  const active = isTerminalSessionActive();
+  if (!active || !terminalOutputBuffer) {
+    return {
+      active,
+      output: "",
+      lines: 0,
+      totalLines: 0,
+      truncated: false,
+    };
+  }
+
+  const rawMaxLines = Number(options.maxLines);
+  const maxLines = Number.isFinite(rawMaxLines)
+    ? Math.min(500, Math.max(1, Math.floor(rawMaxLines)))
+    : 100;
+  const stripAnsi = options.stripAnsi !== false;
+
+  let text = terminalOutputBuffer.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  if (stripAnsi && text.includes("\x1b")) {
+    text = text.replace(TERMINAL_ANSI_ESCAPE_RE, "");
+  }
+
+  const allLines = text.split("\n");
+  if (allLines.length > 1 && allLines[allLines.length - 1] === "") {
+    allLines.pop();
+  }
+
+  const totalLines = allLines.length;
+  const truncated = totalLines > maxLines;
+  const sliced = truncated ? allLines.slice(-maxLines) : allLines;
+
+  return {
+    active: true,
+    output: sliced.join("\n"),
+    lines: sliced.length,
+    totalLines,
+    truncated,
+  };
+}
+
+export function sendToActiveTerminalSession(data: string): boolean {
+  if (typeof data !== "string" || data.length === 0) {
+    return false;
+  }
+  if (activeInstanceSession) {
+    activeInstanceSession.send(data);
+    return true;
+  }
+  if (terminalOutputListener && activeEmulator && !terminalSuspended) {
+    recordTerminalAutoSyncInput(data);
+    activeEmulator.serial0_send(data);
+    return true;
+  }
+  return false;
 }
 
 export function getVMStatus(): VMStatus {
@@ -891,6 +991,7 @@ export function createTerminalSession(
   }
 
   if (instance.createTerminalSession) {
+    terminalOutputBuffer = "";
     const priorBootText = stripTerminalQuerySequences(
       liveBootTranscript || pendingBootTranscript,
     );
@@ -915,6 +1016,7 @@ export function createTerminalSession(
         return;
       }
       sessionClosed = true;
+      terminalOutputBuffer = "";
       if (activeInstanceSession === wrappedSession) {
         activeInstanceSession = null;
       }
@@ -923,13 +1025,18 @@ export function createTerminalSession(
       }
       onExit?.();
     };
+    const emitTerminalOutput = (chunk: string) => {
+      appendTerminalOutputBuffer(chunk);
+      onOutput(chunk);
+    };
     const backendSession = instance.createTerminalSession(
-      onOutput,
+      emitTerminalOutput,
       handleBackendExit,
     );
     wrappedSession = {
       close() {
         sessionClosed = true;
+        terminalOutputBuffer = "";
         backendSession.close();
         if (activeInstanceSession === wrappedSession) {
           activeInstanceSession = null;
@@ -959,12 +1066,14 @@ export function createTerminalSession(
     throw new Error("WebVM serial interface is unavailable.");
   }
 
+  terminalOutputBuffer = "";
   const listener = (byte) => {
     if (terminalSuspended) {
       return;
     }
 
     const chunk = String.fromCharCode(byte);
+    appendTerminalOutputBuffer(chunk);
     onOutput(chunk);
     recordTerminalAutoSyncOutput(chunk);
   };
@@ -991,6 +1100,7 @@ export function createTerminalSession(
         terminalOutputListener = null;
         terminalOutputAttached = false;
         terminalSuspended = false;
+        terminalOutputBuffer = "";
       }
 
       if (activeUsage === "terminal") {
@@ -1043,6 +1153,34 @@ export function __setBootTranscriptForTests(
   suppressBootTranscriptReplay = !!suppressReplay;
 }
 
+function getOrCreateVMSyncedFileDigests(groupId: string): Map<string, string> {
+  let digests = vmSyncedFileDigestsByGroup.get(groupId);
+  if (!digests) {
+    digests = new Map();
+    vmSyncedFileDigestsByGroup.set(groupId, digests);
+  }
+  return digests;
+}
+
+function enqueueGroupWorkspaceSync(
+  groupId: string,
+  task: () => Promise<void>,
+): Promise<void> {
+  const previous = vmWorkspaceSyncQueues.get(groupId) ?? Promise.resolve();
+  const next = previous.then(task, task);
+  const tail = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  vmWorkspaceSyncQueues.set(groupId, tail);
+  tail.finally(() => {
+    if (vmWorkspaceSyncQueues.get(groupId) === tail) {
+      vmWorkspaceSyncQueues.delete(groupId);
+    }
+  });
+  return next;
+}
+
 /**
  * Ensure /home/user in the running 9p VM reflects host storage contents.
  */
@@ -1051,16 +1189,22 @@ export async function syncVMWorkspaceFromHost(context: VMExecuteContext) {
     return;
   }
 
-  if (instance.syncWorkspaceFromHost) {
-    await instance.syncWorkspaceFromHost(context);
-    return;
-  }
+  return enqueueGroupWorkspaceSync(context.groupId, async () => {
+    if (!instance?.isReady()) {
+      return;
+    }
 
-  if (instance.getMode() !== "9p") {
-    return;
-  }
+    if (instance.syncWorkspaceFromHost) {
+      await instance.syncWorkspaceFromHost(context);
+      return;
+    }
 
-  await syncHostWorkspaceToVM(instance.getEmulator(), context);
+    if (instance.getMode() !== "9p") {
+      return;
+    }
+
+    await syncHostWorkspaceToVM(instance.getEmulator(), context);
+  });
 }
 
 /**
@@ -1107,6 +1251,10 @@ export function attachTerminalWorkspaceAutoSync(
       return;
     }
 
+    if (vmHostSyncInProgress > 0) {
+      return;
+    }
+
     if (!state.commandPending || !state.commandTouchesWorkspace) {
       return;
     }
@@ -1150,24 +1298,30 @@ export async function flushVMWorkspaceToHost(
     return;
   }
 
-  if (instance.flushWorkspaceToHost) {
+  return enqueueGroupWorkspaceSync(context.groupId, async () => {
+    if (!instance?.isReady()) {
+      return;
+    }
+
+    if (instance.flushWorkspaceToHost) {
+      try {
+        await instance.flushWorkspaceToHost(context);
+      } catch (err) {
+        console.warn("[WebVM] Failed to flush VM workspace to host:", err);
+      }
+      return;
+    }
+
+    if (instance.getMode() !== "9p") {
+      return;
+    }
+
     try {
-      await instance.flushWorkspaceToHost(context);
+      await syncVMWorkspaceToHost(instance.getEmulator(), context);
     } catch (err) {
       console.warn("[WebVM] Failed to flush VM workspace to host:", err);
     }
-    return;
-  }
-
-  if (instance.getMode() !== "9p") {
-    return;
-  }
-
-  try {
-    await syncVMWorkspaceToHost(instance.getEmulator(), context);
-  } catch (err) {
-    console.warn("[WebVM] Failed to flush VM workspace to host:", err);
-  }
+  });
 }
 
 const TERMINAL_QUERY_SEQUENCE_RE =
@@ -1850,152 +2004,163 @@ async function assetsExist(urls: string[]): Promise<boolean> {
 
 async function syncHostWorkspaceToVM(emulator: any, context: VMExecuteContext) {
   const { db, groupId } = context;
+  const digests = getOrCreateVMSyncedFileDigests(groupId);
+  vmHostSyncInProgress += 1;
 
-  // Diagnostic: check what storage root the worker is using
-  const storageRoot = await getStorageRoot(db);
-  const storageStatus = await getStorageStatus(db);
-  console.log(
-    `${getVMLogPrefix()} syncHostWorkspaceToVM: storage root name="${storageRoot?.name}", ` +
-      `type=${storageStatus.type}, permission=${storageStatus.permission}`,
-  );
-
-  const workspaceDir = await getGroupDir(db, groupId);
-  const fs9p = emulator?.fs9p;
-
-  // Diagnostic: enumerate what's actually in the workspace dir
-  const debugEntries: string[] = [];
   try {
-    for await (const [name, handle] of (workspaceDir as any).entries()) {
-      debugEntries.push(`${name}(${handle.kind})`);
-    }
-  } catch (e) {
-    debugEntries.push(`[error: ${e}]`);
-  }
-
-  console.log(
-    `${getVMLogPrefix()} syncHostWorkspaceToVM: groupId=${groupId}, ` +
-      `workspaceDir.name=${workspaceDir?.name}, fs9p=${!!fs9p}, ` +
-      `entries=[${debugEntries.join(", ")}]`,
-  );
-
-  // Ensure the mountpoint exists even if a previous boot did not finish setup.
-  if (!vmPathExists(fs9p, "/home/user")) {
-    await runInternalVMCommand(emulator, "mkdir -p /home/user", 20).catch(
-      (err) => {
-        console.warn("[WebVM] Failed to create /home/user in VM:", err);
-      },
+    // Diagnostic: check what storage root the worker is using
+    const storageRoot = await getStorageRoot(db);
+    const storageStatus = await getStorageStatus(db);
+    console.log(
+      `${getVMLogPrefix()} syncHostWorkspaceToVM: storage root name="${storageRoot?.name}", ` +
+        `type=${storageStatus.type}, permission=${storageStatus.permission}`,
     );
-  }
 
-  const hostFiles: string[] = [];
-  await collectWorkspaceFiles(workspaceDir, "", hostFiles);
-  recordObservedVMWorkspaceFiles(groupId, hostFiles);
+    const workspaceDir = await getGroupDir(db, groupId);
+    const fs9p = emulator?.fs9p;
 
-  const hostFileSet = new Set(hostFiles);
-
-  const ensuredDirs = new Set();
-
-  if (fs9p?.read_dir) {
-    const vmFiles: string[] = [];
+    // Diagnostic: enumerate what's actually in the workspace dir
+    const debugEntries: string[] = [];
     try {
-      collectVMFiles(fs9p, "/home/user", "", vmFiles);
-      recordObservedVMWorkspaceFiles(groupId, vmFiles);
-    } catch {
-      // If /home/user cannot be enumerated yet, skip pruning for this pass.
+      for await (const [name, handle] of (workspaceDir as any).entries()) {
+        debugEntries.push(`${name}(${handle.kind})`);
+      }
+    } catch (e) {
+      debugEntries.push(`[error: ${e}]`);
     }
 
-    for (const relPath of vmFiles) {
-      const missingFileKey = `${groupId}:${relPath}`;
+    console.log(
+      `${getVMLogPrefix()} syncHostWorkspaceToVM: groupId=${groupId}, ` +
+        `workspaceDir.name=${workspaceDir?.name}, fs9p=${!!fs9p}, ` +
+        `entries=[${debugEntries.join(", ")}]`,
+    );
 
-      if (hostFileSet.has(relPath)) {
-        missingFileDeleteRetryAt.delete(missingFileKey);
-        missingFileSeenCount.delete(missingFileKey);
+    // Ensure the mountpoint exists even if a previous boot did not finish setup.
+    if (!vmPathExists(fs9p, "/home/user")) {
+      await runInternalVMCommand(emulator, "mkdir -p /home/user", 20).catch(
+        (err) => {
+          console.warn("[WebVM] Failed to create /home/user in VM:", err);
+        },
+      );
+    }
 
-        continue;
+    const hostFiles: string[] = [];
+    await collectWorkspaceFiles(workspaceDir, "", hostFiles);
+    recordObservedVMWorkspaceFiles(groupId, hostFiles);
+
+    const hostFileSet = new Set(hostFiles);
+
+    const ensuredDirs = new Set();
+
+    if (fs9p?.read_dir) {
+      const vmFiles: string[] = [];
+      try {
+        collectVMFiles(fs9p, "/home/user", "", vmFiles);
+        recordObservedVMWorkspaceFiles(groupId, vmFiles);
+      } catch {
+        // If /home/user cannot be enumerated yet, skip pruning for this pass.
       }
 
+      for (const relPath of vmFiles) {
+        const missingFileKey = `${groupId}:${relPath}`;
+
+        if (hostFileSet.has(relPath)) {
+          missingFileDeleteRetryAt.delete(missingFileKey);
+          missingFileSeenCount.delete(missingFileKey);
+
+          continue;
+        }
+
+        if (shouldIgnoreWorkspaceSyncPath(relPath)) {
+          continue;
+        }
+
+        const now = Date.now();
+        const retryAt = missingFileDeleteRetryAt.get(missingFileKey) || 0;
+        if (retryAt > now) {
+          continue;
+        }
+
+        const missingCount =
+          (missingFileSeenCount.get(missingFileKey) || 0) + 1;
+        missingFileSeenCount.set(missingFileKey, missingCount);
+        if (missingCount < VM_MISSING_FILE_REQUIRED_PASSES) {
+          continue;
+        }
+
+        if (!canAttemptAutoDeletion(groupId, now)) {
+          continue;
+        }
+
+        await runInternalVMCommand(
+          emulator,
+          `rm -f ${quoteShellPath(`/home/user/${relPath}`)}`,
+          20,
+        ).catch((err) => {
+          console.warn("[WebVM] Failed to delete file in VM:", err);
+        });
+        digests.delete(relPath);
+
+        registerAutoDeletion(groupId, now);
+
+        missingFileDeleteRetryAt.set(
+          missingFileKey,
+          now + VM_MISSING_FILE_DELETE_COOLDOWN_MS,
+        );
+      }
+    }
+
+    for (const relPath of hostFiles) {
       if (shouldIgnoreWorkspaceSyncPath(relPath)) {
         continue;
       }
 
-      const now = Date.now();
-      const retryAt = missingFileDeleteRetryAt.get(missingFileKey) || 0;
-      if (retryAt > now) {
+      const dirPath = relPath.includes("/")
+        ? relPath.slice(0, relPath.lastIndexOf("/"))
+        : "";
+
+      if (dirPath && !ensuredDirs.has(dirPath)) {
+        ensuredDirs.add(dirPath);
+        await runInternalVMCommand(
+          emulator,
+          `mkdir -p ${quoteShellPath(`/home/user/${dirPath}`)}`,
+          20,
+        ).catch((err) => {
+          console.warn("[WebVM] Failed to create directory in VM:", err);
+        });
+      }
+
+      let bytes: Uint8Array | null = null;
+      try {
+        bytes = await readWorkspaceFileBytes(workspaceDir, relPath);
+      } catch (err) {
+        if (isMissingFileError(err)) {
+          continue;
+        }
+
+        throw err;
+      }
+
+      if (!bytes) {
         continue;
       }
 
-      const missingCount = (missingFileSeenCount.get(missingFileKey) || 0) + 1;
-      missingFileSeenCount.set(missingFileKey, missingCount);
-      if (missingCount < VM_MISSING_FILE_REQUIRED_PASSES) {
+      const hostDigest = fingerprintWorkspaceBytes(bytes);
+      const vmPath = `/home/user/${relPath}`;
+      const existingBytes = await readVMFileBytes(emulator, vmPath);
+      if (existingBytes && byteArraysEqual(existingBytes, bytes)) {
+        digests.set(relPath, hostDigest);
         continue;
       }
 
-      if (!canAttemptAutoDeletion(groupId, now)) {
-        continue;
-      }
+      protectHostSeededFileFromPrune(groupId, relPath);
 
-      await runInternalVMCommand(
-        emulator,
-        `rm -f ${quoteShellPath(`/home/user/${relPath}`)}`,
-        20,
-      ).catch((err) => {
-        console.warn("[WebVM] Failed to delete file in VM:", err);
-      });
-
-      registerAutoDeletion(groupId, now);
-
-      missingFileDeleteRetryAt.set(
-        missingFileKey,
-        now + VM_MISSING_FILE_DELETE_COOLDOWN_MS,
-      );
+      // create_file writes directly into fs9p without serial/base64 overhead.
+      await emulator.create_file(vmPath, bytes);
+      digests.set(relPath, hostDigest);
     }
-  }
-
-  for (const relPath of hostFiles) {
-    if (shouldIgnoreWorkspaceSyncPath(relPath)) {
-      continue;
-    }
-
-    const dirPath = relPath.includes("/")
-      ? relPath.slice(0, relPath.lastIndexOf("/"))
-      : "";
-
-    if (dirPath && !ensuredDirs.has(dirPath)) {
-      ensuredDirs.add(dirPath);
-      await runInternalVMCommand(
-        emulator,
-        `mkdir -p ${quoteShellPath(`/home/user/${dirPath}`)}`,
-        20,
-      ).catch((err) => {
-        console.warn("[WebVM] Failed to create directory in VM:", err);
-      });
-    }
-
-    let bytes: Uint8Array | null = null;
-    try {
-      bytes = await readWorkspaceFileBytes(workspaceDir, relPath);
-    } catch (err) {
-      if (isMissingFileError(err)) {
-        continue;
-      }
-
-      throw err;
-    }
-
-    if (!bytes) {
-      continue;
-    }
-
-    const vmPath = `/home/user/${relPath}`;
-    const existingBytes = await readVMFileBytes(emulator, vmPath);
-    if (existingBytes && byteArraysEqual(existingBytes, bytes)) {
-      continue;
-    }
-
-    protectHostSeededFileFromPrune(groupId, relPath);
-
-    // create_file writes directly into fs9p without serial/base64 overhead.
-    await emulator.create_file(vmPath, bytes);
+  } finally {
+    vmHostSyncInProgress = Math.max(0, vmHostSyncInProgress - 1);
   }
 }
 
@@ -2019,6 +2184,7 @@ async function syncVMWorkspaceToHost(emulator: any, context: VMExecuteContext) {
   }
 
   const workspaceDir = await getGroupDir(context.db, context.groupId);
+  const digests = getOrCreateVMSyncedFileDigests(context.groupId);
 
   const vmFiles = [];
   collectVMFiles(fs9p, "/home/user", "", vmFiles);
@@ -2052,6 +2218,7 @@ async function syncVMWorkspaceToHost(emulator: any, context: VMExecuteContext) {
     }
 
     await deleteWorkspaceFile(workspaceDir, relPath);
+    digests.delete(relPath);
   }
 
   for (const relPath of vmFiles) {
@@ -2065,6 +2232,7 @@ async function syncVMWorkspaceToHost(emulator: any, context: VMExecuteContext) {
     }
 
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+    const guestDigest = fingerprintWorkspaceBytes(bytes);
 
     let currentBytes: Uint8Array | null = null;
     try {
@@ -2076,10 +2244,21 @@ async function syncVMWorkspaceToHost(emulator: any, context: VMExecuteContext) {
     }
 
     if (currentBytes && byteArraysEqual(currentBytes, bytes)) {
+      digests.set(relPath, guestDigest);
+      continue;
+    }
+
+    const lastSyncedDigest = digests.get(relPath);
+    if (
+      currentBytes !== null &&
+      lastSyncedDigest !== undefined &&
+      guestDigest === lastSyncedDigest
+    ) {
       continue;
     }
 
     await writeWorkspaceFileBytes(workspaceDir, relPath, bytes);
+    digests.set(relPath, guestDigest);
   }
 }
 

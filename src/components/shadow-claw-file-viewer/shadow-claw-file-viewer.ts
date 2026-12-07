@@ -1675,6 +1675,7 @@ export class ShadowClawFileViewer extends ShadowClawElement {
       const groupId = file.groupId || orchestratorStore.activeGroupId;
 
       await writeGroupFile(this.db, groupId, filePath, newContent);
+      orchestratorStore.syncHostWorkspaceToVM?.(groupId);
 
       showSuccess(`Saved ${file.name}`);
 

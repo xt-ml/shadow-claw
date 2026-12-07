@@ -244,7 +244,21 @@ describe("executeTool.js", () => {
       getVMBootModePreference: mockGetVMBootModePreference,
       getVMEnginePreference: jest.fn(() => "unkernel"),
       getVMStatus: mockGetVMStatus,
+      getVMUnkernelDataDiskModePreference: jest.fn(() => "persistent"),
+      getVMUnkernelNetModePreference: jest.fn(() => "auto"),
+      getVMX11EnabledPreference: jest.fn(() => true),
+      getVMX11TransportPreference: jest.fn(() => "tcp"),
+      isTerminalSessionActive: jest.fn(() => false),
+      isVMBusy: jest.fn(() => false),
       isVMReady: mockIsVMReady,
+      readTerminalSessionOutput: jest.fn(() => ({
+        active: false,
+        output: "",
+        lines: 0,
+        totalLines: 0,
+        truncated: false,
+      })),
+      sendToActiveTerminalSession: jest.fn(() => false),
     }));
 
     jest.unstable_mockModule("../../shell/shell.js", () => ({
@@ -3316,6 +3330,19 @@ describe("executeTool.js", () => {
     it("should handle get_current_time", async () => {
       const result = await executeTool({}, "get_current_time", {}, "group1");
       expect(result).toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+    });
+
+    it("should handle vm_status", async () => {
+      const result = await executeTool({}, "vm_status", {}, "group1");
+      const parsed = JSON.parse(String(result));
+      expect(typeof parsed.runtime).toBe("string");
+      expect(parsed.x11).toEqual(
+        expect.objectContaining({
+          enabled: true,
+          transport: "tcp",
+          display: "127.0.0.1:0",
+        }),
+      );
     });
 
     it("should handle search_files", async () => {

@@ -25,6 +25,8 @@ An Agent Skill is a directory containing a `SKILL.md` file located inside your w
 │       ├── frontmatter-spec.md
 │       ├── declarative-pipelines.md
 │       └── declarative-tools.md
+├── webvm-alpine/
+│   └── SKILL.md
 └── toast-random-number/
     └── SKILL.md
 ```

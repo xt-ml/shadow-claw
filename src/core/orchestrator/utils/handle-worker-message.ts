@@ -489,6 +489,10 @@ WORKER_MESSAGE_HANDLERS.set("vm-x11-connection", (o, _db, payload) => {
   o.events.emit("vm-x11-connection", payload);
 });
 
+WORKER_MESSAGE_HANDLERS.set("vm-x11-request", (o, _db, payload) => {
+  o.events.emit("vm-x11-request", payload);
+});
+
 // ── UI, Surfaces & Files ────────────────────────────────────────────────────
 
 WORKER_MESSAGE_HANDLERS.set("open-file", (o, _db, payload) => {

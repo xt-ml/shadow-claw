@@ -1210,6 +1210,19 @@ function byteArraysEqual(left: Uint8Array, right: Uint8Array): boolean {
   return true;
 }
 
+export function fingerprintWorkspaceBytes(bytes: Uint8Array): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < bytes.length; i += 1) {
+    const b = bytes[i];
+    h1 ^= b;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 = Math.imul(h2 ^ (b + 1), 0x85ebca6b);
+    h2 ^= h2 >>> 13;
+  }
+  return `${bytes.length}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`;
+}
+
 function toGuestPath(relPath: string): string {
   return `/${relPath}`;
 }
@@ -1223,6 +1236,11 @@ export class UnkernelWorkspaceBridge {
   readonly metadataCacheWindowMs: number;
   #activeGroupId: string | null = null;
   #observedFilesByGroup = new Map<string, Set<string>>();
+  #syncedDigestsByGroup = new Map<string, Map<string, string>>();
+  #dirtyGuestPaths = new Set<string>();
+  #removedGuestPaths = new Set<string>();
+  #suppressAutoSyncDepth = 0;
+  #syncChain: Promise<void> = Promise.resolve();
   #lastHostMutationAt = 0;
   #autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
   #autoSyncInFlight = false;
@@ -1247,93 +1265,248 @@ export class UnkernelWorkspaceBridge {
     return this.#lastHostMutationAt;
   }
 
+  #enqueueSync<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.#syncChain.then(task, task);
+    this.#syncChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  #withSuppressedAutoSync<T>(fn: () => T): T {
+    this.#suppressAutoSyncDepth += 1;
+    try {
+      return fn();
+    } finally {
+      this.#suppressAutoSyncDepth -= 1;
+    }
+  }
+
+  #getOrCreateDigests(groupId: string): Map<string, string> {
+    let digests = this.#syncedDigestsByGroup.get(groupId);
+    if (!digests) {
+      digests = new Map();
+      this.#syncedDigestsByGroup.set(groupId, digests);
+    }
+    return digests;
+  }
+
   /**
    * Ensure the 9p mount holds only files from `context.groupId`.
    */
   resetForGroup(groupId: string): void {
     if (this.#activeGroupId !== null && this.#activeGroupId !== groupId) {
-      this.#clearMemoryFs();
+      this.#withSuppressedAutoSync(() => {
+        this.#clearMemoryFs();
+      });
+      this.#dirtyGuestPaths.clear();
+      this.#removedGuestPaths.clear();
     }
     this.#activeGroupId = groupId;
   }
 
   async syncHostToGuest(context: VMExecuteContext): Promise<void> {
-    this.resetForGroup(context.groupId);
-    const workspaceDir = await getGroupDir(context.db, context.groupId);
+    return this.#enqueueSync(async () => {
+      this.resetForGroup(context.groupId);
+      const workspaceDir = await getGroupDir(context.db, context.groupId);
+      const digests = this.#getOrCreateDigests(context.groupId);
 
-    const hostFiles: string[] = [];
-    await this.#collectHostFiles(workspaceDir, "", hostFiles);
-    const hostSet = new Set(hostFiles);
+      const hostFiles: string[] = [];
+      await this.#collectHostFiles(workspaceDir, "", hostFiles);
+      const hostSet = new Set(hostFiles);
 
-    const guestFiles: string[] = [];
-    this.#collectGuestFiles("/", "", guestFiles);
+      const guestFiles: string[] = [];
+      this.#collectGuestFiles("/", "", guestFiles);
 
-    let mutatedExistingGuestFile = false;
+      let mutatedExistingGuestFile = false;
+      const preservedDirtyPaths: string[] = [];
 
-    // Remove files in MemoryFs that no longer exist in OPFS.
-    for (const relPath of guestFiles) {
-      if (hostSet.has(relPath)) {
-        continue;
-      }
-      this.memoryFs.rm(toGuestPath(relPath), { force: true });
-    }
-
-    // Copy new or modified OPFS files into MemoryFs.
-    for (const relPath of hostFiles) {
-      let hostBytes: Uint8Array | null = null;
-      try {
-        hostBytes = await this.#readHostFileBytes(workspaceDir, relPath);
-      } catch (err) {
-        if (isMissingFileError(err)) {
+      // Remove files in MemoryFs that no longer exist in OPFS, unless they are
+      // pending guest mutations that have not flushed to OPFS yet.
+      for (const relPath of guestFiles) {
+        if (hostSet.has(relPath)) {
           continue;
         }
-        throw err;
-      }
-      if (!hostBytes) {
-        continue;
-      }
-
-      const guestPath = toGuestPath(relPath);
-      const existingStat = this.memoryFs.stat(guestPath);
-      if (existingStat?.type === "file") {
-        const existingBytes = this.memoryFs.readFile(guestPath);
-        if (byteArraysEqual(existingBytes, hostBytes)) {
+        if (this.#dirtyGuestPaths.has(relPath)) {
+          preservedDirtyPaths.push(relPath);
           continue;
         }
-        mutatedExistingGuestFile = true;
+        this.#withSuppressedAutoSync(() => {
+          this.memoryFs.rm(toGuestPath(relPath), { force: true });
+        });
+        digests.delete(relPath);
+        this.#removedGuestPaths.delete(relPath);
       }
 
-      this.memoryFs.writeFile(guestPath, hostBytes);
-      this.#lastHostMutationAt = Date.now();
-    }
+      // Copy new or modified OPFS files into MemoryFs.
+      for (const relPath of hostFiles) {
+        let hostBytes: Uint8Array | null = null;
+        try {
+          hostBytes = await this.#readHostFileBytes(workspaceDir, relPath);
+        } catch (err) {
+          if (isMissingFileError(err)) {
+            continue;
+          }
+          throw err;
+        }
+        if (!hostBytes) {
+          continue;
+        }
 
-    this.#recordObservedFiles(context.groupId, hostFiles);
+        const hostDigest = fingerprintWorkspaceBytes(hostBytes);
+        const guestPath = toGuestPath(relPath);
+        const existingStat = this.memoryFs.stat(guestPath);
+        if (existingStat?.type === "file") {
+          const existingBytes = this.memoryFs.readFile(guestPath);
+          if (byteArraysEqual(existingBytes, hostBytes)) {
+            digests.set(relPath, hostDigest);
+            this.#dirtyGuestPaths.delete(relPath);
+            this.#removedGuestPaths.delete(relPath);
+            continue;
+          }
+          mutatedExistingGuestFile = true;
+        }
 
-    if (mutatedExistingGuestFile && this.metadataCacheWindowMs > 0) {
-      await new Promise((resolve) =>
-        setTimeout(resolve, this.metadataCacheWindowMs),
-      );
-    }
+        this.#withSuppressedAutoSync(() => {
+          this.memoryFs.writeFile(guestPath, hostBytes);
+        });
+        digests.set(relPath, hostDigest);
+        this.#dirtyGuestPaths.delete(relPath);
+        this.#removedGuestPaths.delete(relPath);
+        this.#lastHostMutationAt = Date.now();
+      }
+
+      this.#recordObservedFiles(context.groupId, [
+        ...hostFiles,
+        ...preservedDirtyPaths,
+      ]);
+
+      if (mutatedExistingGuestFile && this.metadataCacheWindowMs > 0) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, this.metadataCacheWindowMs),
+        );
+      }
+    });
   }
 
   async syncGuestToHost(context: VMExecuteContext): Promise<void> {
+    return this.#enqueueSync(() =>
+      this.#syncGuestToHostImpl(context, false),
+    ).then(() => undefined);
+  }
+
+  async #syncGuestToHostImpl(
+    context: VMExecuteContext,
+    dirtyOnly: boolean,
+  ): Promise<boolean> {
     if (
       this.#activeGroupId !== null &&
       this.#activeGroupId !== context.groupId
     ) {
-      return;
+      return false;
     }
     this.#activeGroupId = context.groupId;
 
+    const dirtySnapshot = new Set(this.#dirtyGuestPaths);
+    this.#dirtyGuestPaths.clear();
+    const removedSnapshot = new Set(this.#removedGuestPaths);
+    this.#removedGuestPaths.clear();
+
+    if (dirtyOnly && dirtySnapshot.size === 0 && removedSnapshot.size === 0) {
+      return false;
+    }
+
     const workspaceDir = await getGroupDir(context.db, context.groupId);
+    const digests = this.#getOrCreateDigests(context.groupId);
+    let observed = this.#observedFilesByGroup.get(context.groupId);
+    let didMutate = false;
+
+    if (dirtyOnly) {
+      const removedFilePaths = new Set<string>();
+      const dirtyFilePaths = new Set<string>();
+
+      for (const removedRel of removedSnapshot) {
+        if (observed) {
+          for (const obsPath of observed) {
+            if (
+              obsPath === removedRel ||
+              obsPath.startsWith(`${removedRel}/`)
+            ) {
+              if (this.memoryFs.stat(toGuestPath(obsPath))?.type !== "file") {
+                removedFilePaths.add(obsPath);
+              }
+            }
+          }
+        }
+      }
+
+      for (const dirtyRel of dirtySnapshot) {
+        const st = this.memoryFs.stat(toGuestPath(dirtyRel));
+        if (st?.type === "dir") {
+          const nested: string[] = [];
+          this.#collectGuestFiles(toGuestPath(dirtyRel), dirtyRel, nested);
+          for (const item of nested) {
+            dirtyFilePaths.add(item);
+          }
+        } else if (st?.type === "file") {
+          dirtyFilePaths.add(dirtyRel);
+        } else if (observed) {
+          for (const obsPath of observed) {
+            if (obsPath === dirtyRel || obsPath.startsWith(`${dirtyRel}/`)) {
+              removedFilePaths.add(obsPath);
+            }
+          }
+        }
+      }
+
+      for (const relPath of removedFilePaths) {
+        await this.#deleteHostFile(workspaceDir, relPath);
+        observed?.delete(relPath);
+        digests.delete(relPath);
+        didMutate = true;
+      }
+
+      for (const relPath of dirtyFilePaths) {
+        if (this.memoryFs.stat(toGuestPath(relPath))?.type !== "file") {
+          continue;
+        }
+        const guestBytes = this.memoryFs.readFile(toGuestPath(relPath));
+        const guestDigest = fingerprintWorkspaceBytes(guestBytes);
+
+        let hostBytes: Uint8Array | null = null;
+        try {
+          hostBytes = await this.#readHostFileBytes(workspaceDir, relPath);
+        } catch (err) {
+          if (!isMissingFileError(err)) {
+            throw err;
+          }
+        }
+
+        if (hostBytes && byteArraysEqual(hostBytes, guestBytes)) {
+          digests.set(relPath, guestDigest);
+        } else {
+          await this.#writeHostFileBytes(workspaceDir, relPath, guestBytes);
+          digests.set(relPath, guestDigest);
+          didMutate = true;
+        }
+
+        if (!observed) {
+          observed = new Set();
+          this.#observedFilesByGroup.set(context.groupId, observed);
+        }
+        observed.add(relPath);
+      }
+
+      return didMutate;
+    }
+
     const guestFiles: string[] = [];
     this.#collectGuestFiles("/", "", guestFiles);
     const guestSet = new Set(guestFiles);
 
     const hostFiles: string[] = [];
     await this.#collectHostFiles(workspaceDir, "", hostFiles);
-
-    const observed = this.#observedFilesByGroup.get(context.groupId);
 
     // Mirror deletions of previously observed files back to OPFS.
     for (const relPath of hostFiles) {
@@ -1344,11 +1517,15 @@ export class UnkernelWorkspaceBridge {
         continue;
       }
       await this.#deleteHostFile(workspaceDir, relPath);
+      digests.delete(relPath);
+      didMutate = true;
     }
 
-    // Write new or updated guest files to OPFS.
+    // Write new or updated guest files to OPFS, skipping files whose guest
+    // bytes still match the last synced baseline while the host moved ahead.
     for (const relPath of guestFiles) {
       const guestBytes = this.memoryFs.readFile(toGuestPath(relPath));
+      const guestDigest = fingerprintWorkspaceBytes(guestBytes);
       let hostBytes: Uint8Array | null = null;
       try {
         hostBytes = await this.#readHostFileBytes(workspaceDir, relPath);
@@ -1359,13 +1536,27 @@ export class UnkernelWorkspaceBridge {
       }
 
       if (hostBytes && byteArraysEqual(hostBytes, guestBytes)) {
+        digests.set(relPath, guestDigest);
+        continue;
+      }
+
+      const lastSyncedDigest = digests.get(relPath);
+      if (
+        hostBytes !== null &&
+        lastSyncedDigest !== undefined &&
+        guestDigest === lastSyncedDigest &&
+        !dirtySnapshot.has(relPath)
+      ) {
         continue;
       }
 
       await this.#writeHostFileBytes(workspaceDir, relPath, guestBytes);
+      digests.set(relPath, guestDigest);
+      didMutate = true;
     }
 
     this.#recordObservedFiles(context.groupId, guestFiles);
+    return didMutate;
   }
 
   attachAutoSync(
@@ -1390,9 +1581,9 @@ export class UnkernelWorkspaceBridge {
           return;
         }
         this.#autoSyncInFlight = true;
-        this.syncGuestToHost(context)
-          .then(() => {
-            if (!disposed) {
+        this.#enqueueSync(() => this.#syncGuestToHostImpl(context, true))
+          .then((didMutate) => {
+            if (!disposed && didMutate) {
               try {
                 onFlushed?.();
               } catch {
@@ -1405,21 +1596,56 @@ export class UnkernelWorkspaceBridge {
           })
           .finally(() => {
             this.#autoSyncInFlight = false;
+            if (
+              !disposed &&
+              (this.#dirtyGuestPaths.size > 0 ||
+                this.#removedGuestPaths.size > 0)
+            ) {
+              scheduleFlush();
+            }
           });
       }, WORKSPACE_AUTO_SYNC_DEBOUNCE_MS);
     };
 
     const unsub = this.memoryFs.onChange((change) => {
-      if (disposed) {
+      if (disposed || this.#suppressAutoSyncDepth > 0) {
         return;
       }
       const normalized = normalizeWorkspaceRelPath(
         change.path.replace(/^\/+/, ""),
       );
-      if (!normalized) {
-        return;
+      let recorded = false;
+      if (change.type === "remove") {
+        if (normalized) {
+          this.#dirtyGuestPaths.delete(normalized);
+          this.#removedGuestPaths.add(normalized);
+          recorded = true;
+        }
+      } else if (change.type === "rename") {
+        if (normalized) {
+          this.#dirtyGuestPaths.delete(normalized);
+          this.#removedGuestPaths.add(normalized);
+          recorded = true;
+        }
+        if (change.to) {
+          const normalizedTo = normalizeWorkspaceRelPath(
+            change.to.replace(/^\/+/, ""),
+          );
+          if (normalizedTo) {
+            this.#removedGuestPaths.delete(normalizedTo);
+            this.#dirtyGuestPaths.add(normalizedTo);
+            recorded = true;
+          }
+        }
+      } else if (normalized) {
+        this.#removedGuestPaths.delete(normalized);
+        this.#dirtyGuestPaths.add(normalized);
+        recorded = true;
       }
-      scheduleFlush();
+
+      if (recorded) {
+        scheduleFlush();
+      }
     });
 
     const detach = () => {
@@ -1449,6 +1675,9 @@ export class UnkernelWorkspaceBridge {
   dispose(): void {
     this.detachAutoSync();
     this.#observedFilesByGroup.clear();
+    this.#syncedDigestsByGroup.clear();
+    this.#dirtyGuestPaths.clear();
+    this.#removedGuestPaths.clear();
     this.#activeGroupId = null;
   }
 
@@ -1666,6 +1895,56 @@ async function defaultLoadSdk(url: string): Promise<UnkernelWebSdk> {
   return loadCachedUnkernelSdk<UnkernelWebSdk>(url);
 }
 
+const ANSI_ESCAPE_RE =
+  // eslint-disable-next-line no-control-regex
+  /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
+const UNKERNEL_HVC0_PROMPT_RE = /^[^\r\n]*⇒\s*$/;
+
+/**
+ * Line-buffers Unkernel's `hvc0` console output during boot and suppresses the
+ * background `kwbox tty login` prompt (`~ ⇒ `) before the interactive vsock PTY
+ * attaches.
+ */
+export function createUnkernelBootOutputForwarder(
+  onBootOutput: (chunk: string) => void,
+): { push(chunk: Uint8Array): void; close(): void } {
+  const decoder = new TextDecoder();
+  let pendingLine = "";
+  let closed = false;
+
+  return {
+    push(chunk: Uint8Array) {
+      if (closed) {
+        return;
+      }
+
+      const text = decoder.decode(chunk, { stream: true });
+      if (!text) {
+        return;
+      }
+
+      pendingLine += text;
+      const lastNl = pendingLine.lastIndexOf("\n");
+      if (lastNl !== -1) {
+        onBootOutput(pendingLine.slice(0, lastNl + 1));
+        pendingLine = pendingLine.slice(lastNl + 1);
+      }
+
+      if (pendingLine.length > 0) {
+        const stripped = pendingLine.replace(ANSI_ESCAPE_RE, "");
+        if (UNKERNEL_HVC0_PROMPT_RE.test(stripped)) {
+          pendingLine = "";
+          closed = true;
+        }
+      }
+    },
+    close() {
+      closed = true;
+      pendingLine = "";
+    },
+  };
+}
+
 /**
  * Boot an isolated Alpine aarch64 unkernel instance using the hosted MIT SDK
  * entry (`web.mjs`) and return a ShadowClaw `VMInstance`.
@@ -1767,7 +2046,9 @@ export async function createUnkernelVM(
   const bridge = new UnkernelWorkspaceBridge(memoryFs, {
     metadataCacheWindowMs: options.metadataCacheWindowMs,
   });
-  const bootDecoder = new TextDecoder();
+  const bootOutputForwarder = options.onBootOutput
+    ? createUnkernelBootOutputForwarder(options.onBootOutput)
+    : null;
 
   let kernel: UnkernelKernelInstance;
   let x11Bridge: UnkernelX11BridgeHandle | null = null;
@@ -1779,16 +2060,12 @@ export async function createUnkernelVM(
       mounts: { [WORKSPACE_MOUNT_PATH]: memoryFs },
       ...(net !== undefined ? { net } : {}),
       memoryMiB: resolvedMemoryMiB,
-      onOutput: options.onBootOutput
-        ? (chunk) => {
-            const text = bootDecoder.decode(chunk, { stream: true });
-            if (text) {
-              options.onBootOutput?.(text);
-            }
-          }
+      onOutput: bootOutputForwarder
+        ? (chunk) => bootOutputForwarder.push(chunk)
         : undefined,
     });
   } catch (err) {
+    bootOutputForwarder?.close();
     bridge.dispose();
     releaseDiskLock();
     throw err;
@@ -1907,6 +2184,7 @@ export async function createUnkernelVM(
       throw err instanceof Error ? err : new Error(String(err));
     } finally {
       clearTimeout(readyTimer);
+      bootOutputForwarder?.close();
     }
   }
 
@@ -2236,6 +2514,7 @@ export async function createUnkernelVM(
 
     destroyPromise = (async () => {
       destroyed = true;
+      bootOutputForwarder?.close();
       setTerminalSuspended(false);
 
       for (const controller of activeExecControllers) {

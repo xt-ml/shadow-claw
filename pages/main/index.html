@@ -83,11 +83,19 @@ slug: "shadow-claw-pages"
       <code>CacheStorage</code> after first boot (or pre-downloaded via
       <strong>Offline Runtime Cache</strong> in <strong>Settings</strong> &rarr;
       <strong>WebVM</strong>) so WebVM works offline alongside persistent
-      <code>kwdata</code> packages and OPFS files. Minimizing or closing the
-      Alpine Console window keeps WebVM running in the background and preserves
-      its window state across views; typing <code>exit</code> (or
-      <code>Ctrl+D</code>) flushes workspace changes, shuts down WebVM, and
-      returns Boot Mode to <strong>Disabled</strong>.
+      <code>kwdata</code> packages and OPFS files. File edits in
+      <a href="/files/main">Files</a> sync automatically with WebVM, X11 windows
+      support touch/mobile Pointer Events and viewport clamping, and agents can
+      inspect or automate WebVM, X11 windows, the interactive terminal, and
+      guest localhost HTTP ports via built-in tools (<code>vm_status</code>,
+      <code>x11_list_windows</code>, <code>x11_screenshot</code>,
+      <code>x11_interact</code>, <code>x11_wait_for_window</code>,
+      <code>terminal_read</code>, <code>terminal_send</code>,
+      <code>vm_preview_port</code>) and the bundled <code>webvm-alpine</code>
+      skill. Minimizing or closing the Alpine Console window keeps WebVM running
+      in the background and preserves its window state across views; typing
+      <code>exit</code> (or <code>Ctrl+D</code>) flushes workspace changes,
+      shuts down WebVM, and returns Boot Mode to <strong>Disabled</strong>.
     </li>
   </ul>
   <h2 id="further-information">Further information</h2>

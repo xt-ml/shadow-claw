@@ -24,6 +24,18 @@ import { post } from "./post.js";
 import { stripHtml } from "../../utils/html.js";
 
 import { executeBash } from "../tools/bash/bash.js";
+import {
+  executeTerminalRead,
+  executeTerminalSend,
+} from "../tools/vm/terminal-tools.js";
+import { executeVmPreviewPort } from "../tools/vm/vm-preview-port.js";
+import { executeVmStatus } from "../tools/vm/vm-status.js";
+import {
+  executeX11Interact,
+  executeX11ListWindows,
+  executeX11Screenshot,
+  executeX11WaitForWindow,
+} from "../tools/vm/x11-tools.js";
 import { executeManageEmailTool } from "../tools/email/email.js";
 import { executeFetchFileTool } from "../tools/fetch-file/fetch-file.js";
 import { executeFetchUrlTool } from "../tools/fetch-url/fetch-url.js";
@@ -182,6 +194,20 @@ const TOOL_HANDLERS = new Map<string, ToolHandler>();
 // Basic filesystem / execution tools
 TOOL_HANDLERS.set("bash", (db, input, groupId) =>
   executeBash(db, input, groupId),
+);
+TOOL_HANDLERS.set("terminal_read", (_db, input) => executeTerminalRead(input));
+TOOL_HANDLERS.set("terminal_send", (_db, input) => executeTerminalSend(input));
+TOOL_HANDLERS.set("vm_preview_port", (db, input, groupId) =>
+  executeVmPreviewPort(db, input, groupId),
+);
+TOOL_HANDLERS.set("vm_status", (db) => executeVmStatus(db));
+TOOL_HANDLERS.set("x11_interact", (_db, input) => executeX11Interact(input));
+TOOL_HANDLERS.set("x11_list_windows", () => executeX11ListWindows());
+TOOL_HANDLERS.set("x11_screenshot", (db, input, groupId) =>
+  executeX11Screenshot(db, input, groupId),
+);
+TOOL_HANDLERS.set("x11_wait_for_window", (_db, input) =>
+  executeX11WaitForWindow(input),
 );
 TOOL_HANDLERS.set("read_file", (db, input, groupId) =>
   executeReadFile(db, input, groupId),

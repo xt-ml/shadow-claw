@@ -2,6 +2,11 @@
 // Copyright (C) 2026 ShadowClaw contributors
 
 import domkeys from "x11/browser/domkeys";
+import {
+  SHIFT_LEFT_KEYSYM,
+  parseKeyComboSpec,
+  textToKeysymSequence,
+} from "./x11-key-spec.js";
 
 const { keyboardEventToKeysym } = domkeys as {
   keyboardEventToKeysym: (ev: KeyboardEvent) => number;
@@ -510,6 +515,11 @@ export class RootlessX11Presenter {
     if (this.disposed) return false;
     const keysym = keyboardEventToKeysym(ev);
     if (!keysym) return false;
+    return this.injectKeysym(keysym, isPress);
+  }
+
+  injectKeysym(keysym: number, isPress: boolean): boolean {
+    if (this.disposed || !keysym) return false;
 
     let keycode = this.keycodeCache.get(keysym);
     if (keycode === undefined) {
@@ -520,6 +530,49 @@ export class RootlessX11Presenter {
 
     this.server.injectKey(keycode, isPress);
     return true;
+  }
+
+  injectText(text: string): number {
+    if (this.disposed || !text) return 0;
+    let count = 0;
+    for (const step of textToKeysymSequence(text)) {
+      if (step.shift) {
+        this.injectKeysym(SHIFT_LEFT_KEYSYM, true);
+      }
+      const ok = this.injectKeysym(step.keysym, true);
+      this.injectKeysym(step.keysym, false);
+      if (step.shift) {
+        this.injectKeysym(SHIFT_LEFT_KEYSYM, false);
+      }
+      if (ok) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  injectKeyCombo(spec: string): boolean {
+    if (this.disposed) return false;
+    const parsed = parseKeyComboSpec(spec);
+    if (!parsed) return false;
+
+    const pressedModifiers: number[] = [];
+    for (const modSym of parsed.modifiers) {
+      if (this.injectKeysym(modSym, true)) {
+        pressedModifiers.push(modSym);
+      }
+    }
+
+    const ok = this.injectKeysym(parsed.key, true);
+    if (ok) {
+      this.injectKeysym(parsed.key, false);
+    }
+
+    for (let i = pressedModifiers.length - 1; i >= 0; i--) {
+      this.injectKeysym(pressedModifiers[i], false);
+    }
+
+    return ok;
   }
 
   closeWindow(windowId: number): void {

@@ -807,6 +807,8 @@ export const CONSEQUENTIAL_TOOL_NAMES: ReadonlySet<string> = new Set([
   "git_delete_repo",
   "git_push",
   "git_reset",
+  "terminal_send",
+  "x11_interact",
 ]);
 
 /**
@@ -837,10 +839,66 @@ export const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "rewrite_text",
   "search_files",
   "summarize_text",
+  "terminal_read",
   "translate_text",
+  "vm_status",
   "web_search",
   "write_text",
+  "x11_list_windows",
+  "x11_screenshot",
+  "x11_wait_for_window",
 ]);
+
+/**
+ * Normalize multimodal tool results (e.g. ToolResultContentBlock[] returned by
+ * read_file or x11_screenshot) into MCP-compatible `{ content: [...] }` shape
+ * for external WebMCP callers while leaving strings and plain objects intact.
+ */
+export function normalizeWebMcpToolResult(result: unknown): unknown {
+  if (!Array.isArray(result) || result.length === 0) {
+    return result;
+  }
+
+  const isToolContentBlockArray = result.every((item) => {
+    if (!item || typeof item !== "object") {
+      return false;
+    }
+    const block = item as Record<string, unknown>;
+    if (block.type === "text" && typeof block.text === "string") {
+      return true;
+    }
+    if (
+      block.type === "image" &&
+      typeof block.data === "string" &&
+      (typeof block.media_type === "string" ||
+        typeof block.mimeType === "string")
+    ) {
+      return true;
+    }
+    return false;
+  });
+
+  if (!isToolContentBlockArray) {
+    return result;
+  }
+
+  return {
+    content: result.map((item) => {
+      const block = item as Record<string, unknown>;
+      if (block.type === "image") {
+        return {
+          type: "image",
+          data: block.data as string,
+          mimeType: (block.mimeType ?? block.media_type) as string,
+        };
+      }
+      return {
+        type: "text",
+        text: block.text as string,
+      };
+    }),
+  };
+}
 
 export interface WebMcpToolAnnotations {
   readOnlyHint?: boolean;
@@ -997,6 +1055,8 @@ export async function registerWebMcpTools(
                       try {
                         result = JSON.parse(result);
                       } catch {}
+                    } else if (def.output_schema === undefined) {
+                      result = normalizeWebMcpToolResult(result);
                     }
                     resolve(result);
                   } catch (error) {

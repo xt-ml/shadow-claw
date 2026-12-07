@@ -1007,6 +1007,23 @@ describe("handleWorkerMessage", () => {
         port: fakePort,
       },
     );
+
+    await send({
+      type: "vm-x11-request",
+      payload: {
+        id: "req-1",
+        action: "list_windows",
+        params: {},
+      },
+    });
+    expect(mockOrchestrator.events.emit).toHaveBeenCalledWith(
+      "vm-x11-request",
+      {
+        id: "req-1",
+        action: "list_windows",
+        params: {},
+      },
+    );
   });
 
   it("handles mcp-reauth-required success, retry action, and popup success/failure", async () => {

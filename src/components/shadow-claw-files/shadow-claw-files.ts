@@ -1011,6 +1011,9 @@ export class ShadowClawFiles extends ShadowClawElement {
               );
             }
 
+            orchestratorStore.syncHostWorkspaceToVM?.(
+              orchestratorStore.activeGroupId,
+            );
             await orchestratorStore.loadFiles(db);
 
             showSuccess(
@@ -1169,6 +1172,7 @@ export class ShadowClawFiles extends ShadowClawElement {
       }
 
       await deleteAllGroupFiles(db, groupId);
+      orchestratorStore.syncHostWorkspaceToVM?.(groupId);
 
       await orchestratorStore.resetToRootFolder(db);
       await orchestratorStore.loadFiles(db);
@@ -1242,6 +1246,9 @@ export class ShadowClawFiles extends ShadowClawElement {
         await writeGroupFile(db, orchestratorStore.activeGroupId, filePath, "");
       }
 
+      orchestratorStore.syncHostWorkspaceToVM?.(
+        orchestratorStore.activeGroupId,
+      );
       await orchestratorStore.loadFiles(db);
 
       showSuccess(`Created ${itemType}: ${fileName}`, 3000);
@@ -1395,6 +1402,10 @@ export class ShadowClawFiles extends ShadowClawElement {
         filesUiStore.clearClipboard(); // Clear clipboard after successful move
       }
 
+      orchestratorStore.syncHostWorkspaceToVM?.(targetGroupId);
+      if (clipboard.type === "cut" && sourceGroupId !== targetGroupId) {
+        orchestratorStore.syncHostWorkspaceToVM?.(sourceGroupId);
+      }
       await orchestratorStore.loadFiles(db);
 
       if (dialog instanceof HTMLDialogElement) {
@@ -1459,6 +1470,9 @@ export class ShadowClawFiles extends ShadowClawElement {
         nextName,
       );
 
+      orchestratorStore.syncHostWorkspaceToVM?.(
+        orchestratorStore.activeGroupId,
+      );
       await orchestratorStore.loadFiles(db);
 
       showSuccess(
@@ -1521,6 +1535,7 @@ export class ShadowClawFiles extends ShadowClawElement {
       }
 
       await restoreAllGroupFilesFromZip(db, groupId, zipFile);
+      orchestratorStore.syncHostWorkspaceToVM?.(groupId);
 
       input.value = "";
 
@@ -1792,6 +1807,9 @@ export class ShadowClawFiles extends ShadowClawElement {
       }
 
       // Reload files
+      if (uploadedCount > 0) {
+        orchestratorStore.syncHostWorkspaceToVM?.(groupId);
+      }
       await orchestratorStore.loadFiles(db);
 
       if (uploadedCount > 0) {

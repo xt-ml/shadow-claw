@@ -33,6 +33,7 @@ import {
 import { setStorageRoot } from "../../storage/storage.js";
 import { executeTool } from "./execute-tool.js";
 import { executeToolChain } from "./tool-chain.js";
+import { resolveX11Request } from "../tools/vm/x11-rpc.js";
 import { handleCompact } from "./handle-compact.js";
 import { handleInvoke } from "./handle-invoke.js";
 import { pendingTasks } from "./pending-tasks.js";
@@ -819,6 +820,10 @@ INCOMING_MESSAGE_HANDLERS.set("ask-user-response", (_db, payload) => {
     resolvers[id](response ?? "");
     delete resolvers[id];
   }
+});
+
+INCOMING_MESSAGE_HANDLERS.set("vm-x11-response", (_db, payload) => {
+  resolveX11Request(payload);
 });
 
 INCOMING_MESSAGE_HANDLERS.set("native-ai-task-response", (_db, payload) => {

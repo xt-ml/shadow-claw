@@ -48,6 +48,10 @@
   display: flex;
   flex-direction: column;
   height: 100dvh !important;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-top: env(safe-area-inset-top, 0px);
   width: 100vw !important;
 }
 
@@ -79,6 +83,10 @@
   left: 0;
   max-height: none;
   max-width: none;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-top: env(safe-area-inset-top, 0px);
   top: 0;
   width: 100vw;
 }
@@ -104,7 +112,7 @@
 
 .x11-dialog--minimized {
   border-radius: var(--shadow-claw-radius-m, 0.75rem);
-  bottom: 0.5rem;
+  bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
   height: auto !important;
   top: auto !important;
   width: 13.75rem !important;
@@ -190,11 +198,11 @@
   display: inline-flex;
   flex: 0 0 auto;
   font-size: 0.875rem;
-  height: 1.75rem;
   justify-content: center;
   line-height: 1;
+  min-block-size: 1.75rem;
+  min-inline-size: 1.75rem;
   padding: 0;
-  width: 1.75rem;
 }
 
 .x11-dialog__btn svg,
@@ -247,6 +255,12 @@
   display: block;
   image-rendering: pixelated;
   outline: none;
+  touch-action: none;
+}
+
+.x11-dialog__canvas:focus-visible {
+  outline: 2px solid var(--shadow-claw-accent-color, #6b9eff);
+  outline-offset: -2px;
 }
 
 .x11-dialog__resize {
@@ -317,4 +331,46 @@
   bottom: 0;
   cursor: nwse-resize;
   right: 0;
+}
+
+.x11-a11y-status {
+  border: 0;
+  clip-path: inset(50%);
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  padding: 0;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
+@media (pointer: coarse) {
+  .x11-dialog__btn,
+  .x11-dialog__close {
+    min-block-size: 2.75rem;
+    min-inline-size: 2.75rem;
+  }
+
+  .x11-dialog__resize--n,
+  .x11-dialog__resize--s {
+    height: 12px;
+    left: 16px;
+    right: 16px;
+  }
+
+  .x11-dialog__resize--e,
+  .x11-dialog__resize--w {
+    bottom: 16px;
+    top: 16px;
+    width: 12px;
+  }
+
+  .x11-dialog__resize--nw,
+  .x11-dialog__resize--ne,
+  .x11-dialog__resize--sw,
+  .x11-dialog__resize--se {
+    height: 20px;
+    width: 20px;
+  }
 }

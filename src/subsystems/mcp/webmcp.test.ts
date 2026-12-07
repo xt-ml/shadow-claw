@@ -624,6 +624,63 @@ describe("webmcp integration", () => {
     expect(mockWorker.removeEventListener).toHaveBeenCalled();
   });
 
+  it("normalizes multimodal image ToolResultContentBlock arrays for WebMCP callers", async () => {
+    const { normalizeWebMcpToolResult } = await import("./webmcp.js");
+
+    expect(
+      normalizeWebMcpToolResult([
+        { type: "text", text: "Captured X11 window 101" },
+        { type: "image", media_type: "image/png", data: "abc=" },
+      ]),
+    ).toEqual({
+      content: [
+        { type: "text", text: "Captured X11 window 101" },
+        { type: "image", data: "abc=", mimeType: "image/png" },
+      ],
+    });
+    expect(normalizeWebMcpToolResult("plain string")).toBe("plain string");
+    expect(normalizeWebMcpToolResult({ ok: true })).toEqual({ ok: true });
+
+    const emit = jest.fn();
+    const mockWorker: any = {
+      postMessage: jest.fn(),
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+    };
+
+    await registerWebMcpTools(mockWorker, emit, "group-webmcp", [
+      {
+        name: "x11_screenshot",
+        description: "Capture X11 screenshot",
+        input_schema: { type: "object", properties: {} },
+      },
+    ]);
+
+    const shotReg = mockRegisterTool.mock.calls
+      .map((args: any[]) => args[0])
+      .find((r: any) => r.name === "x11_screenshot");
+    const execPromise = shotReg.execute({});
+    const handler = mockWorker.addEventListener.mock.calls[0][1];
+    const callId = mockWorker.postMessage.mock.calls[0][0].callId;
+    (handler as any)({
+      data: {
+        type: "execute-tool-result",
+        callId,
+        result: [
+          { type: "text", text: "Captured" },
+          { type: "image", media_type: "image/png", data: "pngdata==" },
+        ],
+      },
+    });
+
+    await expect(execPromise).resolves.toEqual({
+      content: [
+        { type: "text", text: "Captured" },
+        { type: "image", data: "pngdata==", mimeType: "image/png" },
+      ],
+    });
+  });
+
   it("aborts immediately when execute is called with an already-aborted signal", async () => {
     const emit = jest.fn();
     const mockWorker: any = {
@@ -1189,6 +1246,20 @@ describe("webmcp integration", () => {
         expect(annotations.readOnlyHint).toBe(false);
         expect(annotations.untrustedContentHint).toBe(true);
       }
+
+      expect(CONSEQUENTIAL_TOOL_NAMES.has("x11_interact")).toBe(true);
+      expect(resolveWebMcpToolAnnotations("x11_interact")).toEqual({
+        readOnlyHint: false,
+        consequentialHint: true,
+        untrustedContentHint: true,
+      });
+
+      expect(CONSEQUENTIAL_TOOL_NAMES.has("terminal_send")).toBe(true);
+      expect(resolveWebMcpToolAnnotations("terminal_send")).toEqual({
+        readOnlyHint: false,
+        consequentialHint: true,
+        untrustedContentHint: true,
+      });
     });
 
     it("marks read-only query tools with readOnlyHint: true and consequentialHint: false", async () => {
@@ -1201,6 +1272,33 @@ describe("webmcp integration", () => {
         expect(annotations.consequentialHint).toBe(false);
         expect(annotations.untrustedContentHint).toBe(true);
       }
+
+      expect(READ_ONLY_TOOL_NAMES.has("vm_status")).toBe(true);
+      expect(resolveWebMcpToolAnnotations("vm_status")).toEqual({
+        readOnlyHint: true,
+        consequentialHint: false,
+        untrustedContentHint: true,
+      });
+
+      for (const x11Tool of [
+        "terminal_read",
+        "x11_list_windows",
+        "x11_screenshot",
+        "x11_wait_for_window",
+      ]) {
+        expect(READ_ONLY_TOOL_NAMES.has(x11Tool)).toBe(true);
+        expect(resolveWebMcpToolAnnotations(x11Tool)).toEqual({
+          readOnlyHint: true,
+          consequentialHint: false,
+          untrustedContentHint: true,
+        });
+      }
+
+      expect(resolveWebMcpToolAnnotations("vm_preview_port")).toEqual({
+        readOnlyHint: false,
+        consequentialHint: false,
+        untrustedContentHint: true,
+      });
     });
 
     it("marks regular state-mutating tools with readOnlyHint: false and consequentialHint: false", async () => {

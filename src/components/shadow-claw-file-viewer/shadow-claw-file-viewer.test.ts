@@ -40,6 +40,7 @@ jest.unstable_mockModule("../../stores/orchestrator.js", () => ({
     setCurrentPath: jest.fn(),
     loadFiles: jest.fn(),
     sendFileToPeer: jest.fn<any>().mockResolvedValue(undefined),
+    syncHostWorkspaceToVM: jest.fn(),
   },
 }));
 
@@ -1425,6 +1426,43 @@ describe("shadow-claw-file-viewer", () => {
       "~/docs/example/article.html",
       "# updated article",
     );
+  });
+
+  it("auto-syncs host workspace to WebVM after handleSave succeeds and skips on error", async () => {
+    const component = new ShadowClawFileViewer();
+    component.db = {} as any;
+
+    const editor = document.createElement("textarea");
+    editor.className = "file-editor";
+    editor.value = "WOW IT WORKS!";
+
+    const saveBtn = document.createElement("button");
+    saveBtn.className = "modal-save-btn";
+
+    component.shadowRoot?.replaceChildren(editor, saveBtn);
+
+    (fileViewerStore as any).file = {
+      name: "MYFILE.md",
+      path: "MYFILE.md",
+      groupId: "group-save",
+      kind: "text",
+      content: "",
+    };
+
+    await component.handleSave();
+
+    expect(orchestratorStore.syncHostWorkspaceToVM).toHaveBeenCalledWith(
+      "group-save",
+    );
+
+    (orchestratorStore.syncHostWorkspaceToVM as jest.Mock).mockClear();
+    (writeGroupFile as jest.Mock<any>).mockRejectedValueOnce(
+      new Error("Write failed"),
+    );
+
+    await component.handleSave();
+
+    expect(orchestratorStore.syncHostWorkspaceToVM).not.toHaveBeenCalled();
   });
 
   describe("workspace link resolution", () => {

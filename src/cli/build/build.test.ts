@@ -124,11 +124,15 @@ describe("build without and with pages", () => {
           displayPath: "skill-creator/SKILL.md",
           content: expect.stringContaining("name: skill-creator"),
         },
+        {
+          displayPath: "webvm-alpine/SKILL.md",
+          content: expect.stringContaining("name: webvm-alpine"),
+        },
       ]),
     );
     expect(
       manifest.skills.filter((s: any) => s.displayPath.endsWith("SKILL.md")),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
     expect(manifest.skillsPurgeId).toBe("skills-build-001");
 
     const wellKnownIndexPath = path.join(
@@ -143,7 +147,7 @@ describe("build without and with pages", () => {
       "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
     );
     expect(wellKnownIndex.skills.map((s: any) => s.name)).toEqual(
-      expect.arrayContaining(["skill-creator", "example"]),
+      expect.arrayContaining(["skill-creator", "webvm-alpine", "example"]),
     );
     expect(wellKnownIndex.tools.map((t: any) => t.name)).toContain("echo");
 

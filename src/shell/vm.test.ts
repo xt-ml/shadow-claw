@@ -29,11 +29,14 @@ import {
   getVMUnkernelWispUrlPreference,
   getVMX11EnabledPreference,
   getVMX11TransportPreference,
+  isTerminalSessionActive,
   isVMBusy,
   isVMReady,
   normalizeVMEngine,
+  readTerminalSessionOutput,
   resetUnkernelVMDataDisk,
   resolveV86NetworkConfig,
+  sendToActiveTerminalSession,
   setVMAllowFullInternetAccessPreference,
   setVMBootHostPreference,
   setVMBootModePreference,
@@ -938,6 +941,186 @@ describe("vm wrapper", () => {
       await new Promise((r) => setTimeout(r, 250));
 
       expect(onFlushed).toHaveBeenCalled();
+
+      session.close();
+      cleanup?.();
+    });
+
+    it("preserves host-ahead edits on flushVMWorkspaceToHost when v86 VM file matches last synced baseline", async () => {
+      const emulator: any = createMockEmulator();
+      const filesInVM = new Map<string, Uint8Array>();
+      emulator.fs9p = {
+        read_dir: jest.fn((path: string) => {
+          if (path !== "/home/user") return [];
+          return [...filesInVM.keys()]
+            .filter((k) => k.startsWith("/home/user/"))
+            .map((k) => k.slice("/home/user/".length));
+        }),
+        SearchPath: jest.fn((path: string) => {
+          if (path === "/home/user") return { id: 1 };
+          if (filesInVM.has(path)) return { id: 2 };
+          return { id: -1 };
+        }),
+        IsDirectory: jest.fn((id: number) => id === 1),
+      };
+      emulator.create_file = jest.fn(
+        async (path: string, bytes: Uint8Array) => {
+          filesInVM.set(path, new Uint8Array(bytes));
+        },
+      );
+      emulator.read_file = jest.fn(async (path: string) => {
+        return filesInVM.get(path) ?? null;
+      });
+
+      __setVMInstanceForTests(createReadyVM(jest.fn(), emulator, "9p") as any);
+
+      const db = await openDatabase();
+      const context = { db, groupId: "v86-baseline-group" };
+      const { getGroupDir } = await import("../storage/get-group-dir.js");
+      const { writeGroupFile } = await import("../storage/write-group-file.js");
+      const { readGroupFile } = await import("../storage/read-group-file.js");
+
+      // 1. Seed MYFILE.md ("\n") into host and sync to VM
+      await writeGroupFile(db, context.groupId, "MYFILE.md", "\n");
+      await syncVMWorkspaceFromHost(context);
+      expect(
+        new TextDecoder().decode(filesInVM.get("/home/user/MYFILE.md")),
+      ).toBe("\n");
+
+      // 2. Host edits MYFILE.md ahead to "WOW IT WORKS!", while VM keeps stale "\n"
+      // and creates a new file from-vm.txt
+      await writeGroupFile(db, context.groupId, "MYFILE.md", "WOW IT WORKS!");
+      filesInVM.set(
+        "/home/user/from-vm.txt",
+        new TextEncoder().encode("created-in-vm"),
+      );
+
+      await flushVMWorkspaceToHost(context);
+
+      // from-vm.txt flushed to host, and MYFILE.md in host storage was NOT clobbered
+      const dir = await getGroupDir(db, context.groupId);
+      const fromVmHandle = await dir.getFileHandle("from-vm.txt");
+      expect(fromVmHandle).toBeDefined();
+      expect(await readGroupFile(db, context.groupId, "MYFILE.md")).toBe(
+        "WOW IT WORKS!",
+      );
+    });
+
+    it("flushes genuine v86 VM edits back to host storage", async () => {
+      const emulator: any = createMockEmulator();
+      const filesInVM = new Map<string, Uint8Array>();
+      emulator.fs9p = {
+        read_dir: jest.fn((path: string) => {
+          if (path !== "/home/user") return [];
+          return [...filesInVM.keys()]
+            .filter((k) => k.startsWith("/home/user/"))
+            .map((k) => k.slice("/home/user/".length));
+        }),
+        SearchPath: jest.fn((path: string) => {
+          if (path === "/home/user") return { id: 1 };
+          if (filesInVM.has(path)) return { id: 2 };
+          return { id: -1 };
+        }),
+        IsDirectory: jest.fn((id: number) => id === 1),
+      };
+      emulator.create_file = jest.fn(
+        async (path: string, bytes: Uint8Array) => {
+          filesInVM.set(path, new Uint8Array(bytes));
+        },
+      );
+      emulator.read_file = jest.fn(async (path: string) => {
+        return filesInVM.get(path) ?? null;
+      });
+
+      __setVMInstanceForTests(createReadyVM(jest.fn(), emulator, "9p") as any);
+
+      const db = await openDatabase();
+      const context = { db, groupId: "v86-genuine-edit-group" };
+      const { writeGroupFile } = await import("../storage/write-group-file.js");
+      const { readGroupFile } = await import("../storage/read-group-file.js");
+
+      await writeGroupFile(db, context.groupId, "MYFILE.md", "v1");
+      await syncVMWorkspaceFromHost(context);
+
+      // VM genuinely edits MYFILE.md to "v2"
+      filesInVM.set("/home/user/MYFILE.md", new TextEncoder().encode("v2"));
+      await flushVMWorkspaceToHost(context);
+
+      expect(await readGroupFile(db, context.groupId, "MYFILE.md")).toBe("v2");
+    });
+
+    it("serializes concurrent syncVMWorkspaceFromHost and flushVMWorkspaceToHost per group and suppresses 9p-write-end echo", async () => {
+      const emulator: any = createMockEmulator();
+      const order: string[] = [];
+      let releaseFirstCreate: () => void = () => {};
+      let ninePWriteEndListener: (() => void) | null = null;
+      const origAddListener = emulator.add_listener;
+      emulator.add_listener = jest.fn((event: string, cb: any) => {
+        if (event === "9p-write-end") {
+          ninePWriteEndListener = cb;
+        }
+        origAddListener(event, cb);
+      });
+
+      emulator.fs9p = {
+        read_dir: jest.fn(() => []),
+        SearchPath: jest.fn((path: string) => ({
+          id: path === "/home/user" ? 1 : -1,
+        })),
+        IsDirectory: jest.fn(() => true),
+      };
+      emulator.create_file = jest.fn(async () => {
+        order.push("host-to-vm:start");
+        // Emit 9p-write-end while host->vm sync is in progress
+        ninePWriteEndListener?.();
+        await new Promise<void>((resolve) => {
+          releaseFirstCreate = resolve;
+        });
+        order.push("host-to-vm:end");
+      });
+      emulator.read_file = jest.fn(async () => {
+        return null;
+      });
+
+      __setVMInstanceForTests(createReadyVM(jest.fn(), emulator, "9p") as any);
+
+      const db = await openDatabase();
+      const context = { db, groupId: "v86-serialize-group" };
+      const { writeGroupFile } = await import("../storage/write-group-file.js");
+      await writeGroupFile(db, context.groupId, "hello.txt", "abc");
+
+      const onFlushed = jest.fn();
+      const cleanup = attachTerminalWorkspaceAutoSync(context, onFlushed);
+      const session = createTerminalSession(jest.fn());
+      session.send("echo hi > /home/user/hello.txt\n");
+
+      const hostSyncPromise = syncVMWorkspaceFromHost(context);
+      // Wait for create_file to begin and pause on releaseFirstCreate
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Trigger concurrent flush while hostSyncPromise is mid-flight
+      emulator.fs9p.read_dir.mockImplementation(() => {
+        order.push("vm-to-host:start");
+        return [];
+      });
+      const flushPromise = flushVMWorkspaceToHost(context);
+
+      // vm-to-host must not start before host-to-vm finishes
+      await new Promise((r) => setTimeout(r, 20));
+      expect(order).toEqual(["host-to-vm:start"]);
+
+      releaseFirstCreate();
+      await Promise.all([hostSyncPromise, flushPromise]);
+
+      expect(order).toEqual([
+        "host-to-vm:start",
+        "host-to-vm:end",
+        "vm-to-host:start",
+      ]);
+
+      // Wait past 200ms debounce to confirm suppressed 9p-write-end didn't schedule an echo flush
+      await new Promise((r) => setTimeout(r, 260));
+      expect(onFlushed).not.toHaveBeenCalled();
 
       session.close();
       cleanup?.();
@@ -2042,6 +2225,91 @@ describe("vm wrapper", () => {
         (WebAssembly as any).Suspending = originalSuspending;
         (WebAssembly as any).promising = originalPromising;
       }
+    });
+  });
+
+  describe("interactive terminal rolling buffer and agent PTY helpers", () => {
+    it("reports inactive state cleanly when no terminal session is open", () => {
+      __setVMInstanceForTests(null);
+      expect(isTerminalSessionActive()).toBe(false);
+      expect(readTerminalSessionOutput()).toEqual({
+        active: false,
+        output: "",
+        lines: 0,
+        totalLines: 0,
+        truncated: false,
+      });
+      expect(sendToActiveTerminalSession("ls\n")).toBe(false);
+    });
+
+    it("buffers Unkernel terminal output, strips ANSI on read, sends input, and clears on close", () => {
+      const sendSpy = jest.fn();
+      let emitOut: ((chunk: string) => void) | undefined;
+      __setVMInstanceForTests({
+        isReady: () => true,
+        execute: jest.fn<any>(),
+        getEmulator: () => null,
+        getEngine: () => "unkernel",
+        getMode: () => "9p",
+        createTerminalSession: (onOut: (c: string) => void) => {
+          emitOut = onOut;
+          return { close: jest.fn(), send: sendSpy };
+        },
+        destroy: jest.fn<any>(async () => {}),
+      } as any);
+
+      const session = createTerminalSession(jest.fn());
+      expect(isTerminalSessionActive()).toBe(true);
+
+      emitOut?.("\x1b[32mline 1\x1b[0m\r\n");
+      emitOut?.("line 2\r\nline 3");
+
+      expect(
+        readTerminalSessionOutput({ maxLines: 2, stripAnsi: true }),
+      ).toEqual({
+        active: true,
+        output: "line 2\nline 3",
+        lines: 2,
+        totalLines: 3,
+        truncated: true,
+      });
+
+      const rawRead = readTerminalSessionOutput({
+        maxLines: 10,
+        stripAnsi: false,
+      });
+      expect(rawRead.output).toContain("\x1b[32mline 1\x1b[0m");
+      expect(rawRead.truncated).toBe(false);
+
+      expect(sendToActiveTerminalSession("q")).toBe(true);
+      expect(sendSpy).toHaveBeenCalledWith("q");
+
+      session.close();
+      expect(isTerminalSessionActive()).toBe(false);
+      expect(readTerminalSessionOutput().output).toBe("");
+    });
+
+    it("supports v86 serial terminal buffer and sendToActiveTerminalSession", () => {
+      const emulator = createMockEmulator();
+      __setVMInstanceForTests(createReadyVM(jest.fn(), emulator) as any);
+
+      const session = createTerminalSession(jest.fn());
+      expect(isTerminalSessionActive()).toBe(true);
+
+      emulator.emitSerial("v86 line 1\r\nv86 line 2");
+      expect(readTerminalSessionOutput({ maxLines: 10 })).toEqual({
+        active: true,
+        output: "v86 line 1\nv86 line 2",
+        lines: 2,
+        totalLines: 2,
+        truncated: false,
+      });
+
+      expect(sendToActiveTerminalSession("pwd\n")).toBe(true);
+      expect(emulator.serial0_send).toHaveBeenCalledWith("pwd\n");
+
+      session.close();
+      expect(isTerminalSessionActive()).toBe(false);
     });
   });
 });

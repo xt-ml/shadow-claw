@@ -109,6 +109,39 @@ describe("executeTool headless-safe tools work with SQLite + NodeFs", () => {
     expect(result as string).toMatch(/202\d/);
   });
 
+  it("blocks browser-only X11 tools cleanly in headless mode", async () => {
+    const { executeTool } = await import("../../worker/utils/execute-tool.js");
+    const listRes = await executeTool(db, "x11_list_windows", {}, "br:main");
+    expect(listRes).toContain("headless CLI mode");
+    const shotRes = await executeTool(db, "x11_screenshot", {}, "br:main");
+    expect(shotRes).toContain("headless CLI mode");
+    const interactRes = await executeTool(
+      db,
+      "x11_interact",
+      { action: "close" },
+      "br:main",
+    );
+    expect(interactRes).toContain("headless CLI mode");
+    const waitRes = await executeTool(db, "x11_wait_for_window", {}, "br:main");
+    expect(waitRes).toContain("headless CLI mode");
+    const termReadRes = await executeTool(db, "terminal_read", {}, "br:main");
+    expect(termReadRes).toContain("headless CLI mode");
+    const termSendRes = await executeTool(
+      db,
+      "terminal_send",
+      { data: "ls\n" },
+      "br:main",
+    );
+    expect(termSendRes).toContain("headless CLI mode");
+    const previewRes = await executeTool(
+      db,
+      "vm_preview_port",
+      { port: 8000 },
+      "br:main",
+    );
+    expect(previewRes).toContain("headless CLI mode");
+  });
+
   it("list_tasks returns empty task list when no tasks saved", async () => {
     const { executeTool } = await import("../../worker/utils/execute-tool.js");
     const result = await executeTool(db, "list_tasks", {}, "br:main");

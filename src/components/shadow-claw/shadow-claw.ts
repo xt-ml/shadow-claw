@@ -28,6 +28,7 @@ import { handleOrchestratorOpenFile } from "./utils/handle-orchestrator-open-fil
 import { handleOrchestratorProviderHelp } from "./utils/handle-orchestrator-provider-help.js";
 import { handleOrchestratorRoomInvite } from "./utils/handle-orchestrator-room-invite.js";
 import { handleOrchestratorX11Connection } from "./utils/handle-orchestrator-x11-connection.js";
+import { handleOrchestratorX11Request } from "./utils/handle-orchestrator-x11-request.js";
 import { handleShadowClawNavigate } from "./utils/handle-shadow-claw-navigate.js";
 import { historyState } from "./utils/history-state.js";
 import { loadPagesSidebarVisibilityPreference } from "./utils/load-pages-sidebar-visibility-preference.js";
@@ -585,11 +586,16 @@ export class ShadowClaw extends ShadowClawElement {
       x11Host?.setBackdropEnabled?.(Boolean(payload?.enabled));
     };
 
+    const vmX11RequestListener = (payload?: any) => {
+      handleOrchestratorX11Request(this.shadowRoot, this.orchestrator, payload);
+    };
+
     this.orchestrator.events.on?.("vm-x11-connection", vmX11Listener);
     this.orchestrator.events.on?.(
       "vm-x11-backdrop-change",
       vmX11BackdropListener,
     );
+    this.orchestrator.events.on?.("vm-x11-request", vmX11RequestListener);
 
     this.vmX11Cleanup = () => {
       this.orchestrator.events.off?.("vm-x11-connection", vmX11Listener);
@@ -597,6 +603,7 @@ export class ShadowClaw extends ShadowClawElement {
         "vm-x11-backdrop-change",
         vmX11BackdropListener,
       );
+      this.orchestrator.events.off?.("vm-x11-request", vmX11RequestListener);
     };
 
     // Bridge worker tool events to UI actions.

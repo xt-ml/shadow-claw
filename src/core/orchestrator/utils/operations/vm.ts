@@ -417,3 +417,20 @@ export async function resetVMUnkernelDataDisk(
     type: "vm-unkernel-reset-data-disk",
   });
 }
+
+export function respondX11Request(
+  state: {
+    agentWorker?: { postMessage: (msg: any) => void } | null;
+  },
+  id: string,
+  result?: unknown,
+  error?: string,
+): void {
+  state.agentWorker?.postMessage({
+    type: "vm-x11-response",
+    payload:
+      typeof error === "string" && error.length > 0
+        ? { id, error }
+        : { id, result },
+  });
+}

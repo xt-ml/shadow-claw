@@ -22,6 +22,16 @@ import { send_notification, show_toast } from "./notifications.js";
 import { list_components, render_component } from "./a2ui.js";
 import { spawn_subagent } from "./subagent.js";
 import { get_current_time } from "./time.js";
+import {
+  terminal_read,
+  terminal_send,
+  vm_preview_port,
+  vm_status,
+  x11_interact,
+  x11_list_windows,
+  x11_screenshot,
+  x11_wait_for_window,
+} from "./vm.js";
 
 import {
   attach_file_to_chat,
@@ -169,10 +179,18 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   show_toast,
   spawn_subagent,
   summarize_text,
+  terminal_read,
+  terminal_send,
   translate_text,
   update_memory,
   update_task,
+  vm_preview_port,
+  vm_status,
   web_search,
   write_file,
   write_text,
+  x11_interact,
+  x11_list_windows,
+  x11_screenshot,
+  x11_wait_for_window,
 ];

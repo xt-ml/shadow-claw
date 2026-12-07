@@ -1,4 +1,6 @@
 import { describe, expect, it } from "@jest/globals";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 
 import { parseSkill } from "./parse-skill.js";
 
@@ -193,5 +195,24 @@ Fallback Content`;
     expect(result.name).toBe("attempt-two-skill");
     expect(result.description).toBe("Resilient description");
     expect(result.body).toBe("Fallback Content");
+  });
+
+  it("parses the bundled webvm-alpine SKILL.md cleanly", async () => {
+    const skillPath = path.resolve(
+      process.cwd(),
+      ".agents/skills/webvm-alpine/SKILL.md",
+    );
+    const raw = await readFile(skillPath, "utf8");
+    const result = parseSkill(".agents/skills/webvm-alpine/SKILL.md", raw);
+
+    expect(result.name).toBe("webvm-alpine");
+    expect(result.userInvocable).toBe(true);
+    expect(result.allowedTools).toContain("vm_status");
+    expect(result.allowedTools).toContain("bash");
+    expect(result.body).toContain("aarch64");
+    expect(result.body).toContain("apk add");
+    expect(result.body).toContain("/home/user");
+    expect(result.body).toContain("nohup");
+    expect(result.body).toContain("just-bash");
   });
 });

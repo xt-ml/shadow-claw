@@ -105,7 +105,8 @@ export type WorkerOutbound =
   | { type: "vm-terminal-opened"; payload: { ok: true } }
   | { type: "vm-terminal-output"; payload: VMTerminalOutputPayload }
   | { type: "vm-workspace-synced"; payload: { groupId: string } }
-  | { type: "vm-x11-connection"; payload: VMX11ConnectionPayload };
+  | { type: "vm-x11-connection"; payload: VMX11ConnectionPayload }
+  | { type: "vm-x11-request"; payload: VMX11RequestPayload };
 
 export interface CompactDonePayload {
   groupId: string;
@@ -293,4 +294,59 @@ export interface VMX11ConnectionPayload {
   display: number;
   vsockPort: number;
   port: MessagePort;
+}
+
+export interface X11WindowSnapshot {
+  windowId: number;
+  title: string;
+  width: number;
+  height: number;
+  mode: string;
+  active: boolean;
+}
+
+export interface X11WindowScreenshotData {
+  windowId: number;
+  title: string;
+  width: number;
+  height: number;
+  capturedWidth: number;
+  capturedHeight: number;
+  mediaType: "image/png" | "image/jpeg";
+  data: string;
+}
+
+export interface VMX11RequestPayload {
+  id: string;
+  action: string;
+  params?: Record<string, unknown>;
+}
+
+export interface VMX11ResponsePayload {
+  id: string;
+  result?: unknown;
+  error?: string;
+}
+
+export type X11InteractAction =
+  | "click"
+  | "double_click"
+  | "move"
+  | "scroll"
+  | "type_text"
+  | "key_combo"
+  | "close";
+
+export interface X11InteractResult {
+  ok: boolean;
+  windowId: number;
+  title: string;
+  action: X11InteractAction;
+  detail: string;
+}
+
+export interface X11WaitForWindowResult {
+  matched: boolean;
+  window: X11WindowSnapshot | null;
+  windows: X11WindowSnapshot[];
 }

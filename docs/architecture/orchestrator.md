@@ -147,6 +147,7 @@ The orchestrator dispatches all worker messages through `handleWorkerMessage(db,
 | `vm-status`               | Update `vmStatus`, emit event                                                                                                                                               |
 | `vm-terminal-*`           | Forward to terminal component via events (and update `orchestrator.vmBootMode` on `vm-terminal-closed` when `payload.bootMode` is present, e.g. `"disabled"` on shell exit) |
 | `vm-x11-connection`       | Emit `vm-x11-connection` with transferred `MessagePort` for lazy `<shadow-claw-x11-window>` mounting                                                                        |
+| `vm-x11-request`          | Emit `vm-x11-request` for `handleOrchestratorX11Request` (`<shadow-claw-x11-window>`), replying via `respondX11Request`                                                     |
 | `vm-workspace-synced`     | Emit `file-change` event                                                                                                                                                    |
 | `open-file`               | Emit for file viewer                                                                                                                                                        |
 | `show-toast`              | Call `showToast()` helper                                                                                                                                                   |
@@ -168,6 +169,7 @@ Simple event emitter for orchestrator-to-UI communication:
 | `vm-status`                              | VM status changed                                                   |
 | `vm-terminal-opened/closed/output/error` | Terminal session events                                             |
 | `vm-x11-connection`                      | Guest X11 `MessagePort` stream ready for `<shadow-claw-x11-window>` |
+| `vm-x11-request`                         | Worker X11 RPC request (`list`, `screenshot`, `interact`, `wait`)   |
 | `vm-x11-backdrop-change`                 | X11 desktop backdrop toggle updated in Settings → WebVM             |
 | `file-change`                            | Workspace file system changed                                       |
 | `context-compacted`                      | Context summarized                                                  |
@@ -236,7 +238,7 @@ Key operations include:
 - **Channels & Rooms:** `submitMessage`, `setChannelEnabled`, `createRoom`, `inviteToRoom` (`src/core/orchestrator/utils/operations/channel.ts`, `room.ts`)
 - **Settings:** `setMaxIterations`, `setStreamingEnabled`, `setProxyUrl`, `setVMBashFullInternetAccess` (`src/core/orchestrator/utils/settings.ts`)
 - **Pages & Static Site:** `reorderPages`, `setDefaultPinnedPage`, `effectiveDefaultPage`, `seedStaticMainSite`, `suppressPage`/`unsuppressPage` (`src/stores/orchestrator.ts`, `src/storage/static-main-site.ts`, `src/storage/suppressed-pages.ts`)
-- **VM/Terminal:** `setVMBootMode`, `setVMEngine`, `setVMUnkernelAssetBaseUrl`, `setVMUnkernelNetMode`, `setVMUnkernelWispUrl`, `setVMUnkernelGatewayUrl`, `setVMUnkernelMemoryMiB`, `setVMUnkernelDataDiskMode`, `setVMUnkernelDataDiskSizeGiB`, `setVMX11Enabled`, `setVMX11Backdrop`, `setVMX11Transport`, `resetVMUnkernelDataDisk`, `openTerminalSession`, `sendTerminalInput`, `resizeTerminalSession` (`src/core/orchestrator/utils/operations/vm.ts`)
+- **VM/Terminal:** `setVMBootMode`, `setVMEngine`, `setVMUnkernelAssetBaseUrl`, `setVMUnkernelNetMode`, `setVMUnkernelWispUrl`, `setVMUnkernelGatewayUrl`, `setVMUnkernelMemoryMiB`, `setVMUnkernelDataDiskMode`, `setVMUnkernelDataDiskSizeGiB`, `setVMX11Enabled`, `setVMX11Backdrop`, `setVMX11Transport`, `resetVMUnkernelDataDisk`, `respondX11Request`, `openTerminalSession`, `sendTerminalInput`, `resizeTerminalSession` (`src/core/orchestrator/utils/operations/vm.ts`)
 - **Tasks:** `syncTaskToServer`, `deleteTaskFromServer`, `shouldStartLocalScheduler` (`src/core/orchestrator/utils/operations/task.ts`)
 
 Initialization is handled by modular setup functions (`initCoreConfig`, `initChannelsAndRooms`, `initWorkerAndScheduler`) coordinated during app startup. Non-critical tasks (such as background model registry fetching and full static site manifest syncing) are deferred via `requestIdleCallback` during `initTasks` (`src/core/orchestrator/utils/init-tasks.ts`) to maintain immediate UI responsiveness.

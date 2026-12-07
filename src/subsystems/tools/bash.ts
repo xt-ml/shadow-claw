@@ -3,8 +3,10 @@ import type { ToolDefinition } from "./types.js";
 export const bash: ToolDefinition = {
   name: "bash",
   description:
-    "Execute a shell command. When WebVM is available, runs in a full Alpine Linux VM (x86) " +
-    "with all standard Linux commands. When WebVM is disabled or unavailable, " +
+    "Execute a shell command. When WebVM is available, runs in a full Alpine Linux VM " +
+    "(Unkernel aarch64 by default with workspace synced at /home/user and optional X11 DISPLAY forwarding, " +
+    "or v86 x86 in compatibility mode) with standard Linux commands and apk package management " +
+    "(when internet access is enabled). When WebVM is disabled or unavailable, " +
     "falls back to a lightweight JavaScript shell emulator with 83 commands: " +
     "alias, awk, base64, basename, bash, cat, cd, chmod, clear, column, comm, command, " +
     "cp, curl, cut, date, diff, dirname, du, echo, egrep, env, expand, export, expr, false, " +

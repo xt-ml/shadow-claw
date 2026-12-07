@@ -15,6 +15,13 @@
         "references/declarative-tools.md",
         "references/frontmatter-spec.md"
       ]
+    },
+    {
+      "name": "webvm-alpine",
+      "type": "skill-md",
+      "description": "Run Linux commands, install Alpine aarch64 packages, sync workspace files, and launch X11 GUI apps safely inside ShadowClaw's Unkernel WebVM (with graceful fallback to v86, just-bash, or headless mode).",
+      "url": "../../.agents/skills/webvm-alpine/SKILL.md",
+      "digest": "sha256:a0c92fe345d7ee625926da1494fd3884bedaebf32d10ba3a3656b86852b1b497"
     }
   ]
 }

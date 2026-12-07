@@ -1537,17 +1537,29 @@ describe("OrchestratorStore", () => {
     store.orchestrator = {} as any;
 
     store.syncHostWorkspaceToVM();
+    store.syncHostWorkspaceToVM("custom-group");
     store.syncVMWorkspaceToHost();
 
-    expect(mockSyncTerminalWorkspace).toHaveBeenCalledWith(
+    expect(mockSyncTerminalWorkspace).toHaveBeenNthCalledWith(
+      1,
       store.orchestrator,
       DEFAULT_GROUP_ID,
+    );
+    expect(mockSyncTerminalWorkspace).toHaveBeenNthCalledWith(
+      2,
+      store.orchestrator,
+      "custom-group",
     );
 
     expect(mockFlushTerminalWorkspace).toHaveBeenCalledWith(
       store.orchestrator,
       DEFAULT_GROUP_ID,
     );
+
+    mockSyncTerminalWorkspace.mockClear();
+    store.orchestrator = null;
+    expect(() => store.syncHostWorkspaceToVM()).not.toThrow();
+    expect(mockSyncTerminalWorkspace).not.toHaveBeenCalled();
   });
 
   it("supports folder navigation and reset", async () => {

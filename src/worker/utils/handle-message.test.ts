@@ -1255,5 +1255,24 @@ describe("handleMessage.js", () => {
       expect(mockSetConfig).not.toHaveBeenCalled();
       expect(mockShutdownVM).not.toHaveBeenCalled();
     });
+
+    it("resolves pending X11 requests on vm-x11-response", async () => {
+      const resolveFn = jest.fn();
+      (globalThis as any).pendingX11RequestResolvers = {
+        "req-1": { resolve: resolveFn, reject: jest.fn() },
+      };
+
+      await handleMessage({
+        data: {
+          type: "vm-x11-response",
+          payload: { id: "req-1", result: { windows: [] } },
+        },
+      });
+
+      expect(resolveFn).toHaveBeenCalledWith({ windows: [] });
+      expect(
+        (globalThis as any).pendingX11RequestResolvers["req-1"],
+      ).toBeUndefined();
+    });
   });
 });

@@ -883,10 +883,17 @@ export class OrchestratorStore {
   }
 
   /**
-   * Request a manual host -> VM workspace sync for the active group.
+   * Request a host -> VM workspace sync for `groupId` (defaults to the active group).
    */
-  syncHostWorkspaceToVM() {
-    syncTerminalWorkspace(this.orchestrator!, this._activeGroupId.get());
+  syncHostWorkspaceToVM(groupId?: string) {
+    if (!this.orchestrator) {
+      return;
+    }
+
+    syncTerminalWorkspace(
+      this.orchestrator,
+      groupId || this._activeGroupId.get(),
+    );
   }
 
   /**

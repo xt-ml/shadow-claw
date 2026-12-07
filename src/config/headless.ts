@@ -28,6 +28,13 @@ export const BROWSER_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "send_notification",
   "show_toast",
   "spawn_subagent",
+  "terminal_read",
+  "terminal_send",
+  "vm_preview_port",
+  "x11_interact",
+  "x11_list_windows",
+  "x11_screenshot",
+  "x11_wait_for_window",
 ]);
 
 /**

@@ -24,6 +24,12 @@ import {
   type X11WindowInfo,
   type XServerLike,
 } from "./utils/rootless-x11-presenter.js";
+import type {
+  X11InteractAction,
+  X11InteractResult,
+  X11WindowScreenshotData,
+  X11WindowSnapshot,
+} from "../../subsystems/worker/types.js";
 import shadowClawX11WindowStyles from "./shadow-claw-x11-window.css" with { type: "css" };
 import shadowClawX11WindowTemplate from "./shadow-claw-x11-window.html" with { type: "html" };
 
@@ -34,6 +40,8 @@ const elementName = "shadow-claw-x11-window";
 const DEFAULT_SERVER_WIDTH = 1280;
 const DEFAULT_SERVER_HEIGHT = 800;
 const FALLBACK_HEADER_HEIGHT = 40;
+const DEFAULT_X11_SCREENSHOT_MAX_BYTES = 10 * 1024 * 1024;
+const JPEG_FALLBACK_QUALITY = 0.85;
 
 type WindowMode = FloatingWindowMode;
 
@@ -135,6 +143,340 @@ export class ShadowClawX11Window extends ShadowClawElement {
       onWindowClose: (windowId) => this.handleWindowClose(windowId),
       getCanvasContext: (windowId) => this.dialogs.get(windowId)?.ctx ?? null,
     });
+  }
+
+  listWindows(): X11WindowSnapshot[] {
+    const snapshots: X11WindowSnapshot[] = [];
+    for (const entry of this.dialogs.values()) {
+      const info = this.presenter?.getWindowInfo(entry.windowId);
+      const title = info?.title ?? entry.titleEl.textContent ?? "";
+      const width = entry.canvas.width || info?.width || 0;
+      const height = entry.canvas.height || info?.height || 0;
+      snapshots.push({
+        windowId: entry.windowId,
+        title,
+        width,
+        height,
+        mode: entry.mode,
+        active: entry.windowId === this.activeWindowId,
+      });
+    }
+    return snapshots;
+  }
+
+  captureWindowScreenshot(
+    options: {
+      windowId?: number;
+      format?: "png" | "jpeg";
+      maxWidth?: number;
+      maxHeight?: number;
+      maxBytes?: number;
+    } = {},
+  ): X11WindowScreenshotData {
+    if (this.dialogs.size === 0) {
+      throw new Error("No X11 windows are currently open.");
+    }
+
+    let entry: DialogEntry | undefined;
+    if (options.windowId !== undefined) {
+      entry = this.dialogs.get(options.windowId);
+      if (!entry) {
+        throw new Error(`X11 window ${options.windowId} not found.`);
+      }
+    } else if (this.activeWindowId !== null) {
+      entry = this.dialogs.get(this.activeWindowId);
+    }
+    if (!entry) {
+      entry = this.dialogs.values().next().value;
+    }
+    if (!entry) {
+      throw new Error("No X11 windows are currently open.");
+    }
+
+    const srcCanvas = entry.canvas;
+    const srcWidth = srcCanvas.width;
+    const srcHeight = srcCanvas.height;
+    if (srcWidth <= 0 || srcHeight <= 0) {
+      throw new Error(`X11 window ${entry.windowId} has zero dimensions.`);
+    }
+
+    let targetWidth = srcWidth;
+    let targetHeight = srcHeight;
+    const maxW =
+      typeof options.maxWidth === "number" &&
+      Number.isFinite(options.maxWidth) &&
+      options.maxWidth > 0
+        ? Math.floor(options.maxWidth)
+        : null;
+    const maxH =
+      typeof options.maxHeight === "number" &&
+      Number.isFinite(options.maxHeight) &&
+      options.maxHeight > 0
+        ? Math.floor(options.maxHeight)
+        : null;
+
+    if (maxW !== null || maxH !== null) {
+      const scaleW = maxW !== null ? maxW / srcWidth : 1;
+      const scaleH = maxH !== null ? maxH / srcHeight : 1;
+      const scale = Math.min(1, scaleW, scaleH);
+      if (scale < 1) {
+        targetWidth = Math.max(1, Math.round(srcWidth * scale));
+        targetHeight = Math.max(1, Math.round(srcHeight * scale));
+      }
+    }
+
+    let captureCanvas: HTMLCanvasElement = srcCanvas;
+    if (targetWidth !== srcWidth || targetHeight !== srcHeight) {
+      const scaledCanvas = document.createElement("canvas");
+      scaledCanvas.width = targetWidth;
+      scaledCanvas.height = targetHeight;
+      const scaledCtx = scaledCanvas.getContext("2d");
+      if (!scaledCtx) {
+        throw new Error("Failed to acquire 2D context for X11 screenshot.");
+      }
+      scaledCtx.drawImage(srcCanvas, 0, 0, targetWidth, targetHeight);
+      captureCanvas = scaledCanvas;
+    }
+
+    const maxBytes =
+      typeof options.maxBytes === "number" &&
+      Number.isFinite(options.maxBytes) &&
+      options.maxBytes > 0
+        ? options.maxBytes
+        : DEFAULT_X11_SCREENSHOT_MAX_BYTES;
+
+    const extractBase64 = (dataUrl: string): string => {
+      const comma = dataUrl.indexOf(",");
+      return comma !== -1 ? dataUrl.slice(comma + 1) : dataUrl;
+    };
+
+    const estimateByteSize = (b64: string): number =>
+      Math.floor((b64.length * 3) / 4);
+
+    let mediaType: "image/png" | "image/jpeg" =
+      options.format === "jpeg" ? "image/jpeg" : "image/png";
+    let data = extractBase64(
+      mediaType === "image/jpeg"
+        ? captureCanvas.toDataURL("image/jpeg", JPEG_FALLBACK_QUALITY)
+        : captureCanvas.toDataURL("image/png"),
+    );
+
+    if (
+      options.format !== "jpeg" &&
+      mediaType === "image/png" &&
+      estimateByteSize(data) > maxBytes
+    ) {
+      mediaType = "image/jpeg";
+      data = extractBase64(
+        captureCanvas.toDataURL("image/jpeg", JPEG_FALLBACK_QUALITY),
+      );
+    }
+
+    const info = this.presenter?.getWindowInfo(entry.windowId);
+    const title = info?.title ?? entry.titleEl.textContent ?? "";
+
+    return {
+      windowId: entry.windowId,
+      title,
+      width: srcWidth,
+      height: srcHeight,
+      capturedWidth: targetWidth,
+      capturedHeight: targetHeight,
+      mediaType,
+      data,
+    };
+  }
+
+  interactWithWindow(params: {
+    action: X11InteractAction;
+    windowId?: number;
+    x?: number;
+    y?: number;
+    button?: "left" | "middle" | "right";
+    deltaY?: number;
+    text?: string;
+    keys?: string;
+  }): X11InteractResult {
+    if (!this.presenter || this.dialogs.size === 0) {
+      throw new Error("No X11 windows are currently open.");
+    }
+
+    let entry: DialogEntry | undefined;
+    if (params.windowId !== undefined) {
+      entry = this.dialogs.get(params.windowId);
+      if (!entry) {
+        throw new Error(`X11 window ${params.windowId} not found.`);
+      }
+    } else if (this.activeWindowId !== null) {
+      entry = this.dialogs.get(this.activeWindowId);
+    }
+    if (!entry) {
+      entry = this.dialogs.values().next().value;
+    }
+    if (!entry) {
+      throw new Error("No X11 windows are currently open.");
+    }
+
+    const info = this.presenter.getWindowInfo(entry.windowId);
+    const title = info?.title ?? entry.titleEl.textContent ?? "";
+
+    if (params.action !== "close") {
+      this.bringToFront(entry.dialog, entry.windowId);
+      entry.canvas.focus?.();
+    }
+
+    const validatePoint = (): { x: number; y: number } => {
+      if (
+        typeof params.x !== "number" ||
+        !Number.isFinite(params.x) ||
+        typeof params.y !== "number" ||
+        !Number.isFinite(params.y)
+      ) {
+        throw new Error(`Action "${params.action}" requires numeric x and y.`);
+      }
+      const x = Math.round(params.x);
+      const y = Math.round(params.y);
+      const w = entry!.canvas.width;
+      const h = entry!.canvas.height;
+      if (x < 0 || x >= w || y < 0 || y >= h) {
+        throw new Error(
+          `Coordinates (${x}, ${y}) are out of bounds for X11 window ${entry!.windowId} (${w}x${h}).`,
+        );
+      }
+      return { x, y };
+    };
+
+    const domButton =
+      params.button === "middle" ? 1 : params.button === "right" ? 2 : 0;
+    const buttonLabel = params.button ?? "left";
+    let detail = "";
+
+    switch (params.action) {
+      case "click": {
+        const { x, y } = validatePoint();
+        this.presenter.handlePointerButton(
+          entry.windowId,
+          x,
+          y,
+          domButton,
+          true,
+        );
+        this.presenter.handlePointerButton(
+          entry.windowId,
+          x,
+          y,
+          domButton,
+          false,
+        );
+        detail = `Clicked ${buttonLabel} button at (${x}, ${y})`;
+        break;
+      }
+      case "double_click": {
+        const { x, y } = validatePoint();
+        for (let i = 0; i < 2; i++) {
+          this.presenter.handlePointerButton(
+            entry.windowId,
+            x,
+            y,
+            domButton,
+            true,
+          );
+          this.presenter.handlePointerButton(
+            entry.windowId,
+            x,
+            y,
+            domButton,
+            false,
+          );
+        }
+        detail = `Double-clicked ${buttonLabel} button at (${x}, ${y})`;
+        break;
+      }
+      case "move": {
+        const { x, y } = validatePoint();
+        this.presenter.handlePointerMove(entry.windowId, x, y);
+        detail = `Moved pointer to (${x}, ${y})`;
+        break;
+      }
+      case "scroll": {
+        const { x, y } = validatePoint();
+        if (
+          typeof params.deltaY !== "number" ||
+          !Number.isFinite(params.deltaY) ||
+          params.deltaY === 0
+        ) {
+          throw new Error(
+            "Action 'scroll' requires a non-zero numeric deltaY.",
+          );
+        }
+        this.presenter.handleWheel(entry.windowId, x, y, params.deltaY);
+        detail = `Scrolled (${params.deltaY}) at (${x}, ${y})`;
+        break;
+      }
+      case "type_text": {
+        const text = typeof params.text === "string" ? params.text : "";
+        if (!text) {
+          throw new Error("Action 'type_text' requires non-empty text.");
+        }
+        const count = this.presenter.injectText(text);
+        if (count === 0) {
+          throw new Error(
+            `Failed to map any characters in text for X11 window ${entry.windowId}.`,
+          );
+        }
+        detail = `Typed ${count} character(s)`;
+        break;
+      }
+      case "key_combo": {
+        const keys = typeof params.keys === "string" ? params.keys : "";
+        if (!keys) {
+          throw new Error("Action 'key_combo' requires non-empty keys.");
+        }
+        const ok = this.presenter.injectKeyCombo(keys);
+        if (!ok) {
+          throw new Error(`Invalid or unmapped X11 key combo: "${keys}".`);
+        }
+        detail = `Pressed key combo "${keys}"`;
+        break;
+      }
+      case "close": {
+        this.presenter.closeWindow(entry.windowId);
+        detail = `Requested close of window ${entry.windowId}`;
+        break;
+      }
+      default:
+        throw new Error(`Unsupported X11 interaction action: ${params.action}`);
+    }
+
+    this.announceStatus(
+      `X11 window ${title || entry.windowId}: ${params.action} (${detail})`,
+    );
+
+    return {
+      ok: true,
+      windowId: entry.windowId,
+      title,
+      action: params.action,
+      detail,
+    };
+  }
+
+  private announceStatus(message: string): void {
+    const statusEl = this.shadowRoot?.querySelector(
+      '[data-role="a11y-status"]',
+    ) as HTMLElement | null;
+    if (statusEl) {
+      statusEl.textContent = message;
+    }
+  }
+
+  private notifyWindowsChanged(): void {
+    this.dispatchEvent(
+      new CustomEvent("shadow-claw-x11-windows-change", {
+        bubbles: true,
+        composed: true,
+      }),
+    );
   }
 
   private getContainer(): HTMLElement | null {
@@ -274,6 +616,50 @@ export class ShadowClawX11Window extends ShadowClawElement {
       width: Math.max(1, entry.canvas.width || MIN_X11_WINDOW_WIDTH),
       height: Math.max(1, entry.canvas.height || MIN_X11_WINDOW_HEIGHT),
     };
+  }
+
+  private clampDialogToViewport(
+    dialog: HTMLDialogElement,
+    width: number,
+    height: number,
+  ): { left: number; top: number } {
+    const vpW =
+      (typeof window !== "undefined" && window.innerWidth) ||
+      DEFAULT_SERVER_WIDTH;
+    const vpH =
+      (typeof window !== "undefined" && window.innerHeight) ||
+      DEFAULT_SERVER_HEIGHT;
+    const margin = vpW < 640 ? 8 : 16;
+
+    const effectiveW = Math.min(
+      Math.max(1, width),
+      Math.max(1, vpW - margin * 2),
+    );
+    const effectiveH = Math.min(
+      Math.max(1, height) + FALLBACK_HEADER_HEIGHT,
+      Math.max(1, vpH - margin * 2),
+    );
+    const maxLeft = Math.max(margin, vpW - effectiveW - margin);
+    const maxTop = Math.max(margin, vpH - effectiveH - margin);
+
+    const rawLeft = parseFloat(dialog.style.left);
+    const rawTop = parseFloat(dialog.style.top);
+    const left = Math.round(
+      Math.min(
+        maxLeft,
+        Math.max(margin, Number.isFinite(rawLeft) ? rawLeft : margin),
+      ),
+    );
+    const top = Math.round(
+      Math.min(
+        maxTop,
+        Math.max(margin, Number.isFinite(rawTop) ? rawTop : margin),
+      ),
+    );
+
+    dialog.style.left = `${left}px`;
+    dialog.style.top = `${top}px`;
+    return { left, top };
   }
 
   private applyNormalBounds(
@@ -472,11 +858,19 @@ export class ShadowClawX11Window extends ShadowClawElement {
     const titleId = `x11-title-${info.id}`;
     dialog.setAttribute("aria-labelledby", titleId);
 
+    const vpW =
+      (typeof window !== "undefined" && window.innerWidth) ||
+      DEFAULT_SERVER_WIDTH;
     const offset = (this.cascadeIndex++ * 28) % 220;
-    const initialLeft = 48 + offset;
-    const initialTop = 48 + offset;
-    dialog.style.left = `${initialLeft}px`;
-    dialog.style.top = `${initialTop}px`;
+    const rawLeft = (vpW < 640 ? 8 : 48) + offset;
+    const rawTop = (vpW < 640 ? 8 : 48) + offset;
+    dialog.style.left = `${rawLeft}px`;
+    dialog.style.top = `${rawTop}px`;
+    const { left: initialLeft, top: initialTop } = this.clampDialogToViewport(
+      dialog,
+      info.width,
+      info.height,
+    );
     dialog.style.zIndex = String(nextFloatingWindowZIndex());
 
     const header = document.createElement("header");
@@ -534,6 +928,11 @@ export class ShadowClawX11Window extends ShadowClawElement {
     const canvas = document.createElement("canvas");
     canvas.className = "x11-dialog__canvas";
     canvas.tabIndex = 0;
+    canvas.setAttribute("role", "application");
+    canvas.setAttribute(
+      "aria-label",
+      `${info.title || `X11 window ${info.id}`} interactive display`,
+    );
     canvas.width = info.width;
     canvas.height = info.height;
 
@@ -947,6 +1346,12 @@ export class ShadowClawX11Window extends ShadowClawElement {
         this.syncViewportSize(entry);
       } else if (entry.mode === "minimized") {
         layoutMinimizedFloatingWindows();
+      } else {
+        this.clampDialogToViewport(
+          dialog,
+          entry.canvas.width || info.width,
+          entry.canvas.height || info.height,
+        );
       }
     };
 
@@ -971,22 +1376,75 @@ export class ShadowClawX11Window extends ShadowClawElement {
       bodyResizeObserver.observe(body);
     }
 
-    const onMouseMove = (ev: MouseEvent) => {
+    let activeCanvasPointer: { pointerId: number; button: number } | null =
+      null;
+
+    const onCanvasPointerMove = (ev: PointerEvent) => {
+      const pointerId = typeof ev.pointerId === "number" ? ev.pointerId : 0;
+      if (
+        activeCanvasPointer
+          ? pointerId !== activeCanvasPointer.pointerId
+          : ev.isPrimary === false
+      ) {
+        return;
+      }
       const p = canvasPos(ev);
       this.presenter?.handlePointerMove(info.id, p.x, p.y);
     };
 
-    const onMouseDown = (ev: MouseEvent) => {
+    const onCanvasPointerDown = (ev: PointerEvent) => {
+      const pointerId = typeof ev.pointerId === "number" ? ev.pointerId : 0;
+      if (activeCanvasPointer && pointerId !== activeCanvasPointer.pointerId) {
+        return;
+      }
+      if (!activeCanvasPointer && ev.isPrimary === false) {
+        return;
+      }
       ev.preventDefault();
       canvas.focus();
       this.bringToFront(dialog, info.id);
+      const button =
+        typeof ev.button === "number" && ev.button >= 0 ? ev.button : 0;
+      activeCanvasPointer = { pointerId, button };
+      try {
+        canvas.setPointerCapture?.(pointerId);
+      } catch {
+        /* ignore pointer capture errors in synthetic events */
+      }
       const p = canvasPos(ev);
-      this.presenter?.handlePointerButton(info.id, p.x, p.y, ev.button, true);
+      this.presenter?.handlePointerButton(info.id, p.x, p.y, button, true);
     };
 
-    const onMouseUp = (ev: MouseEvent) => {
+    const releaseCanvasPointer = (ev: PointerEvent) => {
+      const pointerId = typeof ev.pointerId === "number" ? ev.pointerId : 0;
+      if (
+        activeCanvasPointer
+          ? pointerId !== activeCanvasPointer.pointerId
+          : ev.isPrimary === false
+      ) {
+        return;
+      }
+      const button = activeCanvasPointer
+        ? activeCanvasPointer.button
+        : typeof ev.button === "number" && ev.button >= 0
+          ? ev.button
+          : 0;
+      activeCanvasPointer = null;
+      try {
+        canvas.releasePointerCapture?.(pointerId);
+      } catch {
+        /* ignore pointer capture errors in synthetic events */
+      }
       const p = canvasPos(ev);
-      this.presenter?.handlePointerButton(info.id, p.x, p.y, ev.button, false);
+      this.presenter?.handlePointerButton(info.id, p.x, p.y, button, false);
+    };
+
+    const onCanvasPointerUp = (ev: PointerEvent) => {
+      releaseCanvasPointer(ev);
+    };
+
+    const onCanvasPointerCancel = (ev: PointerEvent) => {
+      releaseCanvasPointer(ev);
     };
 
     const onWheel = (ev: WheelEvent) => {
@@ -1043,9 +1501,10 @@ export class ShadowClawX11Window extends ShadowClawElement {
     document?.addEventListener("webkitfullscreenchange", onFullscreenChange);
     window?.addEventListener("resize", onWindowResize);
     window?.addEventListener("keydown", onWindowKeyDown);
-    canvas.addEventListener("mousemove", onMouseMove);
-    canvas.addEventListener("mousedown", onMouseDown);
-    canvas.addEventListener("mouseup", onMouseUp);
+    canvas.addEventListener("pointermove", onCanvasPointerMove);
+    canvas.addEventListener("pointerdown", onCanvasPointerDown);
+    canvas.addEventListener("pointerup", onCanvasPointerUp);
+    canvas.addEventListener("pointercancel", onCanvasPointerCancel);
     canvas.addEventListener("wheel", onWheel, { passive: false });
     canvas.addEventListener("contextmenu", onContextMenu);
     canvas.addEventListener("keydown", onKeyDown);
@@ -1099,9 +1558,10 @@ export class ShadowClawX11Window extends ShadowClawElement {
       for (const fn of handleCleanupFns) {
         fn();
       }
-      canvas.removeEventListener("mousemove", onMouseMove);
-      canvas.removeEventListener("mousedown", onMouseDown);
-      canvas.removeEventListener("mouseup", onMouseUp);
+      canvas.removeEventListener("pointermove", onCanvasPointerMove);
+      canvas.removeEventListener("pointerdown", onCanvasPointerDown);
+      canvas.removeEventListener("pointerup", onCanvasPointerUp);
+      canvas.removeEventListener("pointercancel", onCanvasPointerCancel);
       canvas.removeEventListener("wheel", onWheel);
       canvas.removeEventListener("contextmenu", onContextMenu);
       canvas.removeEventListener("keydown", onKeyDown);
@@ -1115,6 +1575,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
     this.activeWindowId = info.id;
     this.ensureDocumentPointerTracking();
     openNonModalPopoverDialog(dialog);
+    this.announceStatus(`Opened X11 window ${info.title || info.id}`);
+    this.notifyWindowsChanged();
   }
 
   private handleWindowUpdate(info: X11WindowInfo): void {
@@ -1124,6 +1586,10 @@ export class ShadowClawX11Window extends ShadowClawElement {
     }
     if (entry.titleEl.textContent !== info.title) {
       entry.titleEl.textContent = info.title;
+      entry.canvas.setAttribute(
+        "aria-label",
+        `${info.title || `X11 window ${info.id}`} interactive display`,
+      );
     }
     if (
       entry.canvas.width !== info.width ||
@@ -1132,6 +1598,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       entry.canvas.width = info.width;
       entry.canvas.height = info.height;
     }
+    this.notifyWindowsChanged();
   }
 
   private handleWindowClose(windowId: number): void {
@@ -1139,6 +1606,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     if (!entry) {
       return;
     }
+    const closedTitle = entry.titleEl.textContent ?? "";
     this.dialogs.delete(windowId);
     entry.cleanup();
     if (this.activeWindowId === windowId) {
@@ -1147,6 +1615,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
     if (this.dialogs.size === 0) {
       this.teardownDocumentPointerTracking();
     }
+    this.announceStatus(`Closed X11 window ${closedTitle || windowId}`);
+    this.notifyWindowsChanged();
   }
 
   private teardownPresenter(): void {

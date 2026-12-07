@@ -107,6 +107,7 @@ jest.unstable_mockModule("../../stores/orchestrator.js", () => ({
     removePage: mockRemovePage,
     sendFileToPeer: mockSendFileToPeer,
     loadFiles: jest.fn<any>().mockResolvedValue(undefined),
+    syncHostWorkspaceToVM: jest.fn(),
     db: {},
     triggerFilesRefresh: jest.fn(),
     orchestrator: {
@@ -160,6 +161,7 @@ describe("shadow-claw-files", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     filesUiStore.clearClipboard();
+    (orchestratorStore as any).syncHostWorkspaceToVM = jest.fn();
     (orchestratorStore as any).pages = [];
     (orchestratorStore as any).files = [];
     (mockAddPage as any).mockResolvedValue(undefined);
@@ -2870,6 +2872,133 @@ describe("shadow-claw-files", () => {
       component.openRenameDialog("file.txt", "file.txt", false);
       component.openPasteDialog();
       expect(component._pendingRenamePath).toBeNull();
+    });
+  });
+
+  describe("auto-sync host mutations to WebVM", () => {
+    it("syncs host workspace to VM after create, delete, rename, upload, paste, restore, and clear", async () => {
+      const component = new ShadowClawFiles() as any;
+      document.body.appendChild(component);
+      await component.render();
+      const db = {} as any;
+      (orchestratorStore as any).activeGroupId = "g-sync";
+      (orchestratorStore as any).currentPath = ".";
+
+      // 1. handleCreateNewFile (file)
+      component.openNewFileDialog();
+      const newInput = component.shadowRoot?.querySelector(
+        ".files__new-input",
+      ) as HTMLInputElement;
+      const isFolder = component.shadowRoot?.querySelector(
+        ".files__new-is-folder",
+      ) as HTMLInputElement;
+      newInput.value = "created.md";
+      isFolder.checked = false;
+      await component.handleCreateNewFile(db);
+      expect(orchestratorStore.syncHostWorkspaceToVM).toHaveBeenLastCalledWith(
+        "g-sync",
+      );
+
+      // 2. handleCreateNewFile (folder)
+      (orchestratorStore.syncHostWorkspaceToVM as jest.Mock).mockClear();
+      newInput.value = "subdir";
+      isFolder.checked = true;
+      await component.handleCreateNewFile(db);
+      expect(orchestratorStore.syncHostWorkspaceToVM).toHaveBeenLastCalledWith(
+        "g-sync",
+      );
+
+      // 3. Delete file & folder
+      (orchestratorStore.syncHostWorkspaceToVM as jest.Mock).mockClear();
+      (orchestratorStore as any).files = ["created.md", "subdir/"];
+      component.updateFileList(db);
+      component.requestConfirmation = jest.fn<any>().mockResolvedValue(true);
+      const items = component.shadowRoot?.querySelectorAll(".files__item");
+      (deleteGroupDirectory as any).mockResolvedValueOnce(undefined);
+      (
+        items?.[0]?.querySelector(".files__delete") as HTMLButtonElement
+      ).click();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(orchestratorStore.syncHostWorkspaceToVM).toHaveBeenLastCalledWith(
+        "g-sync",
+      );
+
+      (orchestratorStore.syncHostWorkspaceToVM as jest.Mock).mockClear();
+      (deleteGroupFile as any).mockResolvedValueOnce(undefined);
+      (
+        items?.[1]?.querySelector(".files__delete") as HTMLButtonElement
+      ).click();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(orchestratorStore.syncHostWorkspaceToVM).toHaveBeenLastCalledWith(
+        "g-sync",
+      );
+
+      // 4. handleRenameEntry
+      (orchestratorStore.syncHostWorkspaceToVM as jest.Mock).mockClear();
+      component.openRenameDialog("created.md", "created.md", false);
+      const renameInput = component.shadowRoot?.querySelector(
+        ".files__rename-input",
+      ) as HTMLInputElement;
+      renameInput.value = "renamed.md";
+      await component.handleRenameEntry(db);
+      expect(orchestratorStore.syncHostWorkspaceToVM).toHaveBeenLastCalledWith(
+        "g-sync",
+      );
+
+      // 5. uploadFileList (skips when 0 uploaded, syncs when >=1 uploaded)
+      (orchestratorStore.syncHostWorkspaceToVM as jest.Mock).mockClear();
+      await component.uploadFileList(db, []);
+      expect(orchestratorStore.syncHostWorkspaceToVM).not.toHaveBeenCalled();
+
+      await component.uploadFileList(db, [
+        new File(["hi"], "up.txt", { type: "text/plain" }),
+      ]);
+      expect(orchestratorStore.syncHostWorkspaceToVM).toHaveBeenLastCalledWith(
+        "g-sync",
+      );
+
+      // 6. handlePasteEntry (copy & cross-group move)
+      (orchestratorStore.syncHostWorkspaceToVM as jest.Mock).mockClear();
+      (orchestratorStore as any).files = [];
+      filesUiStore.setClipboard("src.txt", "copy", false, "g-source");
+      await component.handlePasteEntry(db, false);
+      expect(orchestratorStore.syncHostWorkspaceToVM).toHaveBeenCalledWith(
+        "g-sync",
+      );
+
+      (orchestratorStore.syncHostWorkspaceToVM as jest.Mock).mockClear();
+      filesUiStore.setClipboard("src.txt", "cut", false, "g-source");
+      await component.handlePasteEntry(db, false);
+      expect(orchestratorStore.syncHostWorkspaceToVM).toHaveBeenCalledWith(
+        "g-sync",
+      );
+      expect(orchestratorStore.syncHostWorkspaceToVM).toHaveBeenCalledWith(
+        "g-source",
+      );
+
+      // 7. handleRestore
+      (orchestratorStore.syncHostWorkspaceToVM as jest.Mock).mockClear();
+      (restoreAllGroupFilesFromZip as any).mockResolvedValueOnce(undefined);
+      const zipFile = new File(["zip"], "backup.zip", {
+        type: "application/zip",
+      });
+      await component.handleRestore(db, {
+        files: [zipFile],
+        value: "backup.zip",
+      } as any);
+      expect(orchestratorStore.syncHostWorkspaceToVM).toHaveBeenLastCalledWith(
+        "g-sync",
+      );
+
+      // 8. handleClearAll
+      (orchestratorStore.syncHostWorkspaceToVM as jest.Mock).mockClear();
+      (deleteAllGroupFiles as any).mockResolvedValueOnce(undefined);
+      await component.handleClearAll(db);
+      expect(orchestratorStore.syncHostWorkspaceToVM).toHaveBeenLastCalledWith(
+        "g-sync",
+      );
+
+      document.body.removeChild(component);
     });
   });
 });

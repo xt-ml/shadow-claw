@@ -246,6 +246,7 @@ describe("executeTool.js", () => {
       getVMStatus: mockGetVMStatus,
       getVMUnkernelDataDiskModePreference: jest.fn(() => "persistent"),
       getVMUnkernelNetModePreference: jest.fn(() => "auto"),
+      getVMSoundEnabledPreference: jest.fn(() => true),
       getVMX11EnabledPreference: jest.fn(() => true),
       getVMX11TransportPreference: jest.fn(() => "tcp"),
       isTerminalSessionActive: jest.fn(() => false),

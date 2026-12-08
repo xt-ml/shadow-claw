@@ -68,6 +68,7 @@ export function buildLocalLibImportMap(
     "shadow-claw/components/": `${libBase}components/`,
     "shadow-claw/utils": `${libBase}utils/index.js`,
     "shadow-claw/utils/": `${libBase}utils/`,
+    "shadow-claw/audio": `${libBase}utils/audio.js`,
     "shadow-claw/signals": `${libBase}utils/signals.js`,
   };
 
@@ -102,6 +103,7 @@ export function buildCdnLibImportMap(cdnBase: string): Record<string, string> {
     "shadow-claw/components/": `${libBase}components/`,
     "shadow-claw/utils": `${libBase}utils/index.js`,
     "shadow-claw/utils/": `${libBase}utils/`,
+    "shadow-claw/audio": `${libBase}utils/audio.js`,
     "shadow-claw/signals": `${libBase}utils/signals.js`,
   };
 }

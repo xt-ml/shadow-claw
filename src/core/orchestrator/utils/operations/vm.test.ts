@@ -27,6 +27,7 @@ const {
   setVMUnkernelMemoryMiB,
   setVMUnkernelNetMode,
   setVMUnkernelWispUrl,
+  setVMSoundEnabled,
   setVMX11Backdrop,
   setVMX11Enabled,
   setVMX11Transport,
@@ -368,6 +369,13 @@ describe("vm operations", () => {
     await resetVMUnkernelDataDisk(state);
     expect(state.agentWorker?.postMessage).toHaveBeenCalledWith({
       type: "vm-unkernel-reset-data-disk",
+    });
+
+    await setVMSoundEnabled(state, {} as any, false, mockSetConfig as any);
+    expect(mockSetConfig).toHaveBeenCalledWith({}, "vm_sound_enabled", "false");
+    expect(state.agentWorker?.postMessage).toHaveBeenCalledWith({
+      payload: { soundEnabled: false },
+      type: "set-vm-mode",
     });
 
     await setVMX11Enabled(state, {} as any, false, mockSetConfig as any);

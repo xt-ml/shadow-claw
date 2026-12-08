@@ -229,6 +229,9 @@ export const DEFAULT_VM_UNKERNEL_WISP_URL = "";
 /** Default Unkernel Gateway server URL (unconfigured by default) */
 export const DEFAULT_VM_UNKERNEL_GATEWAY_URL = "";
 
+/** Default Sound Output forwarding state for WebVM (Unkernel + v86) */
+export const DEFAULT_VM_SOUND_ENABLED = true;
+
 /** Default X11 display forwarding state for Unkernel WebVM */
 export const DEFAULT_VM_X11_ENABLED = true;
 
@@ -1200,6 +1203,7 @@ export const CONFIG_KEYS = {
   VM_BOOT_MODE: "vm_boot_mode",
   VM_ENGINE: "vm_engine",
   VM_NETWORK_RELAY_URL: "vm_network_relay_url",
+  VM_SOUND_ENABLED: "vm_sound_enabled",
   VM_UNKERNEL_ASSET_BASE_URL: "vm_unkernel_asset_base_url",
   VM_UNKERNEL_DATA_DISK_MODE: "vm_unkernel_data_disk_mode",
   VM_UNKERNEL_DATA_DISK_SIZE_GIB: "vm_unkernel_data_disk_size_gib",

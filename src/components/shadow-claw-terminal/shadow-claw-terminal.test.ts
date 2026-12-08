@@ -1303,4 +1303,58 @@ describe("shadow-claw-terminal", () => {
 
     document.body.removeChild(host);
   });
+
+  it("toggles WebVM audio mute and unlocks waiting audio via the header control button", async () => {
+    const { getSharedAudioHost, resetSharedAudioHost } =
+      await import("../../utils/audio.js");
+    await resetSharedAudioHost();
+
+    const host = getSharedAudioHost();
+    const vmBus = host.getBus("vm");
+
+    const element = new ShadowClawTerminal();
+    element.orchestrator = createOrchestratorStub({
+      ready: true,
+      booting: false,
+      bootAttempted: true,
+      error: null,
+    });
+    document.body.appendChild(element);
+
+    const audioBtn = element.shadowRoot?.querySelector(
+      '[data-action="toggle-audio"]',
+    ) as HTMLButtonElement;
+    expect(audioBtn).not.toBeNull();
+    expect(audioBtn.dataset.audioState).toBe("unmuted");
+
+    // Waiting state prompts user to unlock
+    host.markWaiting();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(audioBtn.dataset.audioState).toBe("waiting");
+    expect(audioBtn.getAttribute("aria-label")).toContain("unlock");
+
+    // Clicking while waiting resumes audio and keeps bus unmuted
+    const resumeSpy = jest.spyOn(host, "resume").mockResolvedValue(undefined);
+    audioBtn.click();
+    expect(resumeSpy).toHaveBeenCalledWith({ create: true });
+    expect(vmBus.muted.get()).toBe(false);
+
+    // Simulate running state and mute toggle
+    host.state.set("running");
+    element.updateAudioControlButton();
+    expect(audioBtn.dataset.audioState).toBe("unmuted");
+
+    audioBtn.click();
+    expect(vmBus.muted.get()).toBe(true);
+    expect(audioBtn.dataset.audioState).toBe("muted");
+    expect(audioBtn.getAttribute("aria-pressed")).toBe("true");
+
+    audioBtn.click();
+    expect(vmBus.muted.get()).toBe(false);
+    expect(audioBtn.dataset.audioState).toBe("unmuted");
+
+    document.body.removeChild(element);
+    await resetSharedAudioHost();
+  });
 });

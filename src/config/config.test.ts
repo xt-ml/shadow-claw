@@ -23,6 +23,7 @@ import {
   DEFAULT_TRANSFORMERS_JS_DTYPE_STRATEGY,
   DEFAULT_VM_BOOT_HOST,
   DEFAULT_VM_BOOT_MODE,
+  DEFAULT_VM_SOUND_ENABLED,
   DEFAULT_VM_X11_BACKDROP,
   DEFAULT_VM_X11_ENABLED,
   DEFAULT_VM_X11_TRANSPORT,
@@ -581,6 +582,8 @@ describe("config.js", () => {
       expect(CONFIG_KEYS.VM_UNKERNEL_MEMORY_MIB).toBe("vm_unkernel_memory_mib");
       expect(CONFIG_KEYS.VM_UNKERNEL_NET_MODE).toBe("vm_unkernel_net_mode");
       expect(CONFIG_KEYS.VM_UNKERNEL_WISP_URL).toBe("vm_unkernel_wisp_url");
+      expect(CONFIG_KEYS.VM_SOUND_ENABLED).toBe("vm_sound_enabled");
+      expect(DEFAULT_VM_SOUND_ENABLED).toBe(true);
       expect(CONFIG_KEYS.VM_X11_BACKDROP).toBe("vm_x11_backdrop");
       expect(DEFAULT_VM_X11_BACKDROP).toBe(false);
       expect(CONFIG_KEYS.VM_X11_ENABLED).toBe("vm_x11_enabled");

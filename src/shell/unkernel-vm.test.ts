@@ -2227,5 +2227,101 @@ describe("unkernel-vm", () => {
         (WebAssembly as any).promising = originalPromising;
       }
     });
+
+    it("passes sound sink to createKernel when soundEnabled and onAudioConnection are set, and omits when disabled", async () => {
+      const originalSuspending = (WebAssembly as any).Suspending;
+      const originalPromising = (WebAssembly as any).promising;
+      const originalMessageChannel = (globalThis as any).MessageChannel;
+      (WebAssembly as any).Suspending = function () {};
+      (WebAssembly as any).promising = function () {};
+      const fakePort1: any = {
+        onmessage: null,
+        postMessage: jest.fn(),
+        close: jest.fn(),
+        start: jest.fn(),
+      };
+      const fakePort2: any = {
+        postMessage: jest.fn(),
+        close: jest.fn(),
+      };
+      (globalThis as any).MessageChannel = class {
+        port1 = fakePort1;
+        port2 = fakePort2;
+      };
+
+      try {
+        const capturedCreateKernelOpts: any[] = [];
+        const audioPorts: Array<{ port: MessagePort; meta: any }> = [];
+
+        const vm = await createUnkernelVM({
+          soundEnabled: true,
+          onAudioConnection: (port, meta) => audioPorts.push({ port, meta }),
+          loadDistro: async () => new Uint8Array(64),
+          loadKernel: async () => "https://static.example/unkernel.wasm",
+          loadSdk: async () => ({
+            MemoryFs: FakeMemoryFs as any,
+            createKernel: async (opts: any) => {
+              capturedCreateKernelOpts.push(opts);
+              return {
+                exited: new Promise(() => {}),
+                exec: async () => ({
+                  stdout: "",
+                  stderr: "",
+                  exitCode: 0,
+                  signal: null,
+                }),
+                spawn: jest.fn(),
+                stop: jest.fn(),
+              };
+            },
+          }),
+        });
+
+        expect(capturedCreateKernelOpts[0].sound).toBeDefined();
+        expect(typeof capturedCreateKernelOpts[0].sound.onChunk).toBe(
+          "function",
+        );
+        expect(audioPorts).toHaveLength(1);
+        expect(audioPorts[0]!.meta.engine).toBe("unkernel");
+        await vm.destroy();
+        expect(fakePort1.postMessage).toHaveBeenCalledWith({
+          type: "audio-end",
+        });
+        expect(fakePort1.close).toHaveBeenCalled();
+
+        const vmDisabled = await createUnkernelVM({
+          soundEnabled: false,
+          onAudioConnection: () => {
+            throw new Error("Should not emit audio connection when disabled");
+          },
+          loadDistro: async () => new Uint8Array(64),
+          loadKernel: async () => "https://static.example/unkernel.wasm",
+          loadSdk: async () => ({
+            MemoryFs: FakeMemoryFs as any,
+            createKernel: async (opts: any) => {
+              capturedCreateKernelOpts.push(opts);
+              return {
+                exited: new Promise(() => {}),
+                exec: async () => ({
+                  stdout: "",
+                  stderr: "",
+                  exitCode: 0,
+                  signal: null,
+                }),
+                spawn: jest.fn(),
+                stop: jest.fn(),
+              };
+            },
+          }),
+        });
+
+        expect(capturedCreateKernelOpts[1].sound).toBeUndefined();
+        await vmDisabled.destroy();
+      } finally {
+        (globalThis as any).MessageChannel = originalMessageChannel;
+        (WebAssembly as any).Suspending = originalSuspending;
+        (WebAssembly as any).promising = originalPromising;
+      }
+    });
   });
 });

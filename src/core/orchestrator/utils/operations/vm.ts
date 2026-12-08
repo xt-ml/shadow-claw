@@ -364,6 +364,29 @@ export async function setVMX11Backdrop(
   state.events?.emit?.("vm-x11-backdrop-change", { enabled: normalized });
 }
 
+export async function setVMSoundEnabled(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+  db: ShadowClawDatabase,
+  enabled: boolean,
+  _setConfig: SetConfigFn = _defaultSetConfig,
+): Promise<void> {
+  const normalized = Boolean(enabled);
+  await _setConfig(
+    db,
+    CONFIG_KEYS.VM_SOUND_ENABLED,
+    normalized ? "true" : "false",
+  );
+
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+
+  state.agentWorker?.postMessage({
+    payload: { soundEnabled: normalized },
+    type: "set-vm-mode",
+  });
+}
+
 export async function setVMX11Enabled(
   state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
   db: ShadowClawDatabase,

@@ -17,6 +17,7 @@ const mockGetVMStatus = jest.fn<any>(() => ({
 }));
 const mockGetVMUnkernelDataDiskModePreference = jest.fn(() => "persistent");
 const mockGetVMUnkernelNetModePreference = jest.fn(() => "auto");
+const mockGetVMSoundEnabledPreference = jest.fn(() => true);
 const mockGetVMX11EnabledPreference = jest.fn(() => true);
 const mockGetVMX11TransportPreference = jest.fn(() => "tcp");
 const mockIsVMBusy = jest.fn(() => false);
@@ -36,6 +37,7 @@ jest.unstable_mockModule("../../../shell/vm.js", () => ({
   getVMStatus: mockGetVMStatus,
   getVMUnkernelDataDiskModePreference: mockGetVMUnkernelDataDiskModePreference,
   getVMUnkernelNetModePreference: mockGetVMUnkernelNetModePreference,
+  getVMSoundEnabledPreference: mockGetVMSoundEnabledPreference,
   getVMX11EnabledPreference: mockGetVMX11EnabledPreference,
   getVMX11TransportPreference: mockGetVMX11TransportPreference,
   isVMBusy: mockIsVMBusy,
@@ -74,6 +76,7 @@ describe("executeVmStatus", () => {
     });
     mockGetVMUnkernelDataDiskModePreference.mockReturnValue("persistent");
     mockGetVMUnkernelNetModePreference.mockReturnValue("auto");
+    mockGetVMSoundEnabledPreference.mockReturnValue(true);
     mockGetVMX11EnabledPreference.mockReturnValue(true);
     mockGetVMX11TransportPreference.mockReturnValue("tcp");
     mockIsVMBusy.mockReturnValue(false);
@@ -113,6 +116,11 @@ describe("executeVmStatus", () => {
         transport: "tcp",
         display: "127.0.0.1:0",
       },
+      sound: {
+        enabled: true,
+        driver: "kwsnd",
+        device: "hw:0,0 (/dev/snd/pcmC0D0p, /dev/dsp)",
+      },
       error: null,
     });
     expect(mockBootVM).not.toHaveBeenCalled();
@@ -143,6 +151,11 @@ describe("executeVmStatus", () => {
         transport: "unix",
         display: ":0",
       },
+      sound: {
+        enabled: true,
+        driver: "kwsnd",
+        device: "hw:0,0 (/dev/snd/pcmC0D0p, /dev/dsp)",
+      },
       error: null,
     });
     expect(mockBootVM).not.toHaveBeenCalled();
@@ -156,6 +169,17 @@ describe("executeVmStatus", () => {
       enabled: false,
       transport: null,
       display: null,
+    });
+  });
+
+  it("reports sound disabled cleanly when soundEnabled is false", async () => {
+    mockGetVMSoundEnabledPreference.mockReturnValue(false);
+
+    const parsed = parseAndValidate(await executeVmStatus({} as any));
+    expect(parsed.sound).toEqual({
+      enabled: false,
+      driver: null,
+      device: null,
     });
   });
 
@@ -192,6 +216,11 @@ describe("executeVmStatus", () => {
         enabled: false,
         transport: null,
         display: null,
+      },
+      sound: {
+        enabled: true,
+        driver: "sb16",
+        device: "hw:0,0 (/dev/snd/pcmC0D0p)",
       },
       error: null,
     });
@@ -230,6 +259,11 @@ describe("executeVmStatus", () => {
         transport: null,
         display: null,
       },
+      sound: {
+        enabled: false,
+        driver: null,
+        device: null,
+      },
       error: "WebVM is disabled in Settings.",
     });
 
@@ -262,6 +296,11 @@ describe("executeVmStatus", () => {
         enabled: false,
         transport: null,
         display: null,
+      },
+      sound: {
+        enabled: false,
+        driver: null,
+        device: null,
       },
       error: null,
     });

@@ -36,6 +36,7 @@ describe("inject-lib-importmap", () => {
       "shadow-claw/components/base-styles": "/lib/components/base-styles.js",
       "shadow-claw/utils": "/lib/utils/index.js",
       "shadow-claw/utils/": "/lib/utils/",
+      "shadow-claw/audio": "/lib/utils/audio.js",
       "shadow-claw/utils/signals": "/lib/utils/signals.js",
       "shadow-claw/utils/signals.js": "/lib/utils/signals.js",
       "shadow-claw/signals": "/lib/utils/signals.js",
@@ -54,6 +55,7 @@ describe("inject-lib-importmap", () => {
     expect(map["shadow-claw/components/shadow-claw-element"]).toBe(
       "/my-app/lib/components/shadow-claw-element.js",
     );
+    expect(map["shadow-claw/audio"]).toBe("/my-app/lib/utils/audio.js");
     expect(map["shadow-claw/signals"]).toBe("/my-app/lib/utils/signals.js");
   });
 
@@ -70,6 +72,9 @@ describe("inject-lib-importmap", () => {
     );
     expect(map["shadow-claw/components"]).toBe(
       "https://cdn.example.com/shadow-claw@1.0.0/dist/lib/components/index.js",
+    );
+    expect(map["shadow-claw/audio"]).toBe(
+      "https://cdn.example.com/shadow-claw@1.0.0/dist/lib/utils/audio.js",
     );
     expect(map["shadow-claw/signals"]).toBe(
       "https://cdn.example.com/shadow-claw@1.0.0/dist/lib/utils/signals.js",

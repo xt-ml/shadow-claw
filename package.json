@@ -23,6 +23,10 @@
       "types": "./dist/lib/components/*.d.ts",
       "import": "./dist/lib/components/*.js"
     },
+    "./audio": {
+      "types": "./dist/lib/utils/audio.d.ts",
+      "import": "./dist/lib/utils/audio.js"
+    },
     "./signals": {
       "types": "./dist/lib/utils/signals.d.ts",
       "import": "./dist/lib/utils/signals.js"

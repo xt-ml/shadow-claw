@@ -320,6 +320,24 @@
   color: var(--shadow-claw-text-primary, #f8fafc);
 }
 
+.terminal-dialog__audio[data-audio-state="waiting"] {
+  background: color-mix(
+    in srgb,
+    var(--shadow-claw-warning-color, #f59e0b) 22%,
+    transparent
+  );
+  border-color: color-mix(
+    in srgb,
+    var(--shadow-claw-warning-color, #f59e0b) 45%,
+    transparent
+  );
+  color: var(--shadow-claw-warning-color, #fbbf24);
+}
+
+.terminal-dialog__audio[data-audio-state="muted"] {
+  color: var(--shadow-claw-text-tertiary, #94a3b8);
+}
+
 .terminal-dialog__close:hover,
 .terminal-dialog__close:focus-visible {
   background: color-mix(
@@ -564,8 +582,8 @@
 
 @media (pointer: coarse) {
   .terminal-dialog__btn {
-    height: 30px;
-    width: 30px;
+    height: 44px;
+    width: 44px;
   }
 
   .terminal__key {

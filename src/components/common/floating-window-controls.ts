@@ -12,7 +12,10 @@ export type ControlIconName =
   | "restore"
   | "fullscreen"
   | "exit-fullscreen"
-  | "close";
+  | "close"
+  | "audio-on"
+  | "audio-muted"
+  | "audio-waiting";
 
 export const RESIZE_DIRECTIONS: readonly ResizeDirection[] = [
   "n",
@@ -106,6 +109,19 @@ export function setFloatingWindowControlIcon(
       break;
     case "close":
       addPath("M3.5 3.5L10.5 10.5 M10.5 3.5L3.5 10.5");
+      break;
+    case "audio-on":
+      addPath("M2.5 5.5H4.5L7.5 3V11L4.5 8.5H2.5Z");
+      addPath("M9.5 5.2C10.3 6.1 10.3 7.9 9.5 8.8");
+      addPath("M11.2 3.8C12.6 5.5 12.6 8.5 11.2 10.2");
+      break;
+    case "audio-muted":
+      addPath("M2.5 5.5H4.5L7.5 3V11L4.5 8.5H2.5Z");
+      addPath("M9.5 5L12.5 9 M12.5 5L9.5 9");
+      break;
+    case "audio-waiting":
+      addPath("M2.5 5.5H4.5L7.5 3V11L4.5 8.5H2.5Z");
+      addPath("M9.8 5.2C10.5 6.1 10.5 7.9 9.8 8.8");
       break;
   }
 

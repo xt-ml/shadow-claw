@@ -91,6 +91,25 @@ export const vm_status: ToolDefinition = {
         },
         required: ["enabled", "transport", "display"],
       },
+      sound: {
+        type: "object",
+        properties: {
+          enabled: {
+            type: "boolean",
+            description: "Whether WebVM sound output is enabled.",
+          },
+          driver: {
+            type: ["string", "null"],
+            description:
+              "Guest audio driver ('kwsnd' for Unkernel, 'sb16' for v86), or null.",
+          },
+          device: {
+            type: ["string", "null"],
+            description: "Guest ALSA/OSS device node summary, or null.",
+          },
+        },
+        required: ["enabled", "driver", "device"],
+      },
       error: {
         type: ["string", "null"],
         description: "Last VM boot or status error, if any.",

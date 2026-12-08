@@ -17,6 +17,11 @@ import {
   DEFAULT_VM_NETWORK_RELAY_URL,
   WEBVM_DISABLED_MESSAGE,
 } from "../config/config.js";
+import type { VmAudioConnectionMeta } from "../utils/audio-pcm-stream.js";
+import {
+  attachV86AudioBridge,
+  type V86AudioBridgeHandle,
+} from "./v86-audio-bridge.js";
 import { ShadowClawDatabase } from "../db/db.js";
 import { getGroupDir } from "../storage/get-group-dir.js";
 import { getStorageRoot, getStorageStatus } from "../storage/storage.js";
@@ -141,6 +146,9 @@ export interface TerminalAutoSyncState {
 
 const bootOutputListeners: Set<(chunk: string) => void> = new Set();
 const statusListeners = new Set<(status: VMStatus) => void>();
+const audioConnectionListeners = new Set<
+  (port: MessagePort, meta: VmAudioConnectionMeta) => void
+>();
 const x11ConnectionListeners = new Set<
   (port: MessagePort, meta: VMX11ConnectionMeta) => void
 >();
@@ -204,6 +212,7 @@ let preferredUnkernelDataDiskMode: UnkernelDataDiskMode =
   DEFAULT_UNKERNEL_DATA_DISK_MODE;
 let preferredUnkernelDataDiskSizeGiB: number =
   DEFAULT_UNKERNEL_DATA_DISK_SIZE_GIB;
+let preferredSoundEnabled = true;
 let preferredX11Enabled = true;
 let preferredX11Transport: X11Transport = DEFAULT_X11_TRANSPORT;
 let unkernelResetterOverride: typeof resetUnkernelDataDisk | null = null;
@@ -728,6 +737,14 @@ export function getVMUnkernelDataDiskModePreference(): UnkernelDataDiskMode {
   return preferredUnkernelDataDiskMode;
 }
 
+export function setVMSoundEnabledPreference(enabled: boolean): void {
+  preferredSoundEnabled = Boolean(enabled);
+}
+
+export function getVMSoundEnabledPreference(): boolean {
+  return preferredSoundEnabled;
+}
+
 export function setVMX11EnabledPreference(enabled: boolean): void {
   preferredX11Enabled = Boolean(enabled);
 }
@@ -946,6 +963,29 @@ export function subscribeVMStatus(listener: (status: VMStatus) => void) {
   return () => {
     statusListeners.delete(listener);
   };
+}
+
+export function subscribeVMAudioConnection(
+  listener: (port: MessagePort, meta: VmAudioConnectionMeta) => void,
+) {
+  audioConnectionListeners.add(listener);
+
+  return () => {
+    audioConnectionListeners.delete(listener);
+  };
+}
+
+function emitVMAudioConnection(
+  port: MessagePort,
+  meta: VmAudioConnectionMeta,
+): void {
+  for (const listener of audioConnectionListeners) {
+    try {
+      listener(port, meta);
+    } catch (err) {
+      console.warn("[WebVM] Audio connection listener error:", err);
+    }
+  }
 }
 
 export function subscribeVMX11Connection(
@@ -1485,6 +1525,18 @@ async function bootUnkernelVM(bootToken: number): Promise<void> {
       memoryMiB: preferredUnkernelMemoryMiB,
       dataDiskMode: preferredUnkernelDataDiskMode,
       dataDiskSizeGiB: preferredUnkernelDataDiskSizeGiB,
+      soundEnabled: preferredSoundEnabled,
+      onAudioConnection: (port, meta) => {
+        if (!isCurrentBoot(bootToken)) {
+          try {
+            port.close?.();
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
+        emitVMAudioConnection(port, meta);
+      },
       x11Enabled: preferredX11Enabled,
       x11Transport: preferredX11Transport,
       onX11Connection: (port, meta) => {
@@ -1566,6 +1618,7 @@ async function doBootVM(bootToken: number): Promise<void> {
   }
 
   let emulator: any = null;
+  let v86AudioBridge: V86AudioBridgeHandle | null = null;
 
   try {
     pendingBootTranscript = "";
@@ -1700,6 +1753,20 @@ async function doBootVM(bootToken: number): Promise<void> {
       return;
     }
 
+    if (preferredSoundEnabled) {
+      v86AudioBridge = attachV86AudioBridge(emulator, (port, meta) => {
+        if (!isCurrentBoot(bootToken)) {
+          try {
+            port.close?.();
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
+        emitVMAudioConnection(port, meta);
+      });
+    }
+
     console.log(
       `${getVMLogPrefix()} Emulator created. Waiting for login prompt (600s timeout)...`,
     );
@@ -1750,6 +1817,8 @@ async function doBootVM(bootToken: number): Promise<void> {
     // Wait for shell prompt — 9p boot from chunks is slow, allow 600s
     await waitForSerial(emulator!, "login:", 600_000);
     if (!isCurrentBoot(bootToken)) {
+      v86AudioBridge?.dispose();
+      v86AudioBridge = null;
       await destroyEmulatorSafely(emulator!);
 
       if (activeEmulator === emulator) {
@@ -1765,6 +1834,8 @@ async function doBootVM(bootToken: number): Promise<void> {
 
     await waitForSerial(emulator!, "# ", 60000);
     if (!isCurrentBoot(bootToken)) {
+      v86AudioBridge?.dispose();
+      v86AudioBridge = null;
       await destroyEmulatorSafely(emulator!);
 
       if (activeEmulator === emulator) {
@@ -1785,6 +1856,8 @@ async function doBootVM(bootToken: number): Promise<void> {
 
     await executeCommand(emulator!, "export TERM=xterm-256color", 20);
     if (!isCurrentBoot(bootToken)) {
+      v86AudioBridge?.dispose();
+      v86AudioBridge = null;
       await destroyEmulatorSafely(emulator);
 
       if (activeEmulator === emulator) {
@@ -1792,6 +1865,29 @@ async function doBootVM(bootToken: number): Promise<void> {
       }
 
       return;
+    }
+
+    if (preferredSoundEnabled) {
+      try {
+        await executeCommand(
+          emulator!,
+          "modprobe snd-sb16 isapnp=0 port=0x220 irq=5 dma8=1 dma16=5 2>/dev/null || true",
+          15,
+        );
+      } catch {
+        /* ignore non-fatal SB16 modprobe failures */
+      }
+      if (!isCurrentBoot(bootToken)) {
+        v86AudioBridge?.dispose();
+        v86AudioBridge = null;
+        await destroyEmulatorSafely(emulator);
+
+        if (activeEmulator === emulator) {
+          activeEmulator = null;
+        }
+
+        return;
+      }
     }
 
     if (bootConfig.mode === "9p") {
@@ -1804,6 +1900,8 @@ async function doBootVM(bootToken: number): Promise<void> {
         20,
       );
       if (!isCurrentBoot(bootToken)) {
+        v86AudioBridge?.dispose();
+        v86AudioBridge = null;
         await destroyEmulatorSafely(emulator);
 
         if (activeEmulator === emulator) {
@@ -1821,6 +1919,8 @@ async function doBootVM(bootToken: number): Promise<void> {
       getMode: () => bootConfig.mode as "ext2" | "9p",
       getNetworkMode: () => v86Network.netMode,
       destroy: async () => {
+        v86AudioBridge?.dispose();
+        v86AudioBridge = null;
         instance = null;
         if (activeEmulator === emulator) {
           activeEmulator = null;
@@ -1842,6 +1942,8 @@ async function doBootVM(bootToken: number): Promise<void> {
     lastBootError = null;
     emitVMStatus();
   } catch (err) {
+    v86AudioBridge?.dispose();
+    v86AudioBridge = null;
     if (!isCurrentBoot(bootToken)) {
       if (emulator) {
         await destroyEmulatorSafely(emulator);

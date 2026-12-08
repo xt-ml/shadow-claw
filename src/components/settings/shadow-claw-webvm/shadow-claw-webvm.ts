@@ -22,6 +22,7 @@ import {
   setVMUnkernelMemoryMiB,
   setVMUnkernelNetMode,
   setVMUnkernelWispUrl,
+  setVMSoundEnabled,
   setVMX11Backdrop,
   setVMX11Enabled,
   setVMX11Transport,
@@ -204,6 +205,17 @@ export class ShadowClawWebvm extends ShadowClawElement {
       ?.addEventListener("click", () => this.resetVMUnkernelDataDisk(), {
         signal,
       });
+
+    root
+      .querySelector('[data-setting="vm-sound-enabled-toggle"]')
+      ?.addEventListener(
+        "change",
+        (event) => {
+          const target = event.target as HTMLInputElement | null;
+          void this.saveVMSoundEnabled(Boolean(target?.checked));
+        },
+        { signal },
+      );
 
     root
       .querySelector('[data-setting="vm-x11-enabled-toggle"]')
@@ -549,6 +561,15 @@ export class ShadowClawWebvm extends ShadowClawElement {
         vmUnkernelDiskSizeSelect.value = String(
           normalizeUnkernelDataDiskSizeGiB(vmUnkernelDiskSizeRaw),
         );
+      }
+
+      // Sound Output (Web Audio)
+      const vmSoundToggle = root.querySelector(
+        '[data-setting="vm-sound-enabled-toggle"]',
+      ) as HTMLInputElement | null;
+      const vmSoundRaw = await getConfig(this.db, CONFIG_KEYS.VM_SOUND_ENABLED);
+      if (vmSoundToggle) {
+        vmSoundToggle.checked = parseBooleanConfig(vmSoundRaw) !== false;
       }
 
       // X11 Display Forwarding
@@ -1073,6 +1094,26 @@ export class ShadowClawWebvm extends ShadowClawElement {
     } catch (err) {
       const errorMsg = err instanceof Error ? err.message : String(err);
       showError("Error saving X11 desktop backdrop: " + errorMsg, 6000);
+    }
+  }
+
+  /**
+   * Toggle WebVM Sound Output (Web Audio) for Unkernel and v86.
+   */
+  async saveVMSoundEnabled(enabled: boolean) {
+    if (!this.orchestrator || !this.db) {
+      return;
+    }
+
+    try {
+      await setVMSoundEnabled(this.orchestrator, this.db, enabled);
+      showSuccess(
+        enabled ? "WebVM sound output enabled" : "WebVM sound output disabled",
+        3000,
+      );
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error saving WebVM sound output: " + errorMsg, 6000);
     }
   }
 

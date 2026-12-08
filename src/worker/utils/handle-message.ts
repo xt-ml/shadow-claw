@@ -23,6 +23,7 @@ import {
   setVMUnkernelMemoryMiBPreference,
   setVMUnkernelNetModePreference,
   setVMUnkernelWispUrlPreference,
+  setVMSoundEnabledPreference,
   setVMX11EnabledPreference,
   setVMX11TransportPreference,
   shutdownVM,
@@ -441,6 +442,11 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
     "unkernelDataDiskSizeGiB",
   );
 
+  const hasSoundEnabled = Object.prototype.hasOwnProperty.call(
+    payload || {},
+    "soundEnabled",
+  );
+
   const hasX11Enabled = Object.prototype.hasOwnProperty.call(
     payload || {},
     "x11Enabled",
@@ -464,6 +470,7 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
     hasUnkernelMemoryMiB ||
     hasUnkernelDataDiskMode ||
     hasUnkernelDataDiskSizeGiB ||
+    hasSoundEnabled ||
     hasX11Enabled ||
     hasX11Transport
   ) {
@@ -515,6 +522,10 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
 
     if (hasUnkernelDataDiskSizeGiB) {
       setVMUnkernelDataDiskSizeGiBPreference(payload?.unkernelDataDiskSizeGiB);
+    }
+
+    if (hasSoundEnabled) {
+      setVMSoundEnabledPreference(Boolean(payload?.soundEnabled));
     }
 
     if (hasX11Enabled) {

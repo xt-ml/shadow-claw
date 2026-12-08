@@ -485,6 +485,10 @@ WORKER_MESSAGE_HANDLERS.set("vm-terminal-error", (o, _db, payload) => {
   o.events.emit("vm-terminal-error", payload);
 });
 
+WORKER_MESSAGE_HANDLERS.set("vm-audio-connection", (o, _db, payload) => {
+  o.events.emit("vm-audio-connection", payload);
+});
+
 WORKER_MESSAGE_HANDLERS.set("vm-x11-connection", (o, _db, payload) => {
   o.events.emit("vm-x11-connection", payload);
 });

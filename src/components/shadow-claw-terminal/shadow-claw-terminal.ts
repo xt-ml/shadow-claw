@@ -11,6 +11,8 @@ import {
 import { orchestratorStore } from "../../stores/orchestrator.js";
 import { type ResolvedTheme, themeStore } from "../../stores/theme.js";
 import { VMStatusPayload } from "../../subsystems/worker/types.js";
+import { getSharedAudioHost } from "../../utils/audio.js";
+import { effect } from "../../utils/signals.js";
 
 import { fitTerminal } from "./utils/fit-terminal.js";
 import {
@@ -119,6 +121,7 @@ export class ShadowClawTerminal extends ShadowClawElement {
   needsClearOnNextAttach: boolean;
   orchestrator: any | null;
   orchestratorListenerCleanup: Array<() => void>;
+  audioEffectCleanup: (() => void) | null;
   pendingFitFrame: number | null;
   pendingOutputBuffer: string;
   pendingResizeTimer: ReturnType<typeof setTimeout> | null;
@@ -157,6 +160,7 @@ export class ShadowClawTerminal extends ShadowClawElement {
     this.nativeFullscreenActive = false;
     this.needsClearOnNextAttach = false;
     this.orchestratorListenerCleanup = [];
+    this.audioEffectCleanup = null;
     this.pendingFitFrame = null;
     this.pendingOutputBuffer = "";
     this.pendingResizeTimer = null;
@@ -283,6 +287,7 @@ export class ShadowClawTerminal extends ShadowClawElement {
     this.bindTerminal();
     this.bindEventListeners();
     this.bindResizeObserver();
+    this.bindAudioStateEffect();
     this.connectOrchestrator();
     this.applyTheme(this.resolveCurrentTheme());
     this.updateControlButtons();
@@ -338,6 +343,11 @@ export class ShadowClawTerminal extends ShadowClawElement {
 
     while (this.orchestratorListenerCleanup.length > 0) {
       this.orchestratorListenerCleanup.pop()?.();
+    }
+
+    if (this.audioEffectCleanup) {
+      this.audioEffectCleanup();
+      this.audioEffectCleanup = null;
     }
 
     super.disconnectedCallback();
@@ -811,6 +821,64 @@ export class ShadowClawTerminal extends ShadowClawElement {
     if (closeBtn instanceof HTMLButtonElement) {
       setFloatingWindowControlIcon(closeBtn, "close");
     }
+
+    this.updateAudioControlButton();
+  }
+
+  bindAudioStateEffect() {
+    if (this.audioEffectCleanup) {
+      this.audioEffectCleanup();
+      this.audioEffectCleanup = null;
+    }
+    const host = getSharedAudioHost();
+    const vmBus = host.getBus("vm");
+    const disposeEffect = effect(() => {
+      host.state.get();
+      vmBus.muted.get();
+      this.updateAudioControlButton();
+    });
+    const unsubHost = host.subscribe(() => {
+      this.updateAudioControlButton();
+    });
+    this.audioEffectCleanup = () => {
+      disposeEffect();
+      unsubHost();
+    };
+  }
+
+  updateAudioControlButton() {
+    const btn = this.shadowRoot?.querySelector('[data-action="toggle-audio"]');
+    if (!(btn instanceof HTMLButtonElement)) {
+      return;
+    }
+    const host = getSharedAudioHost();
+    const vmBus = host.getBus("vm");
+    const hostState = host.state.get();
+    const muted = vmBus.muted.get();
+
+    if (hostState === "waiting") {
+      btn.dataset.audioState = "waiting";
+      btn.setAttribute("aria-pressed", "false");
+      btn.setAttribute("aria-label", "Enable WebVM audio (click to unlock)");
+      btn.title = "Click to unlock WebVM audio";
+      setFloatingWindowControlIcon(btn, "audio-waiting");
+      return;
+    }
+
+    if (muted) {
+      btn.dataset.audioState = "muted";
+      btn.setAttribute("aria-pressed", "true");
+      btn.setAttribute("aria-label", "Unmute WebVM audio");
+      btn.title = "Unmute WebVM audio";
+      setFloatingWindowControlIcon(btn, "audio-muted");
+      return;
+    }
+
+    btn.dataset.audioState = "unmuted";
+    btn.setAttribute("aria-pressed", "false");
+    btn.setAttribute("aria-label", "Mute WebVM audio");
+    btn.title = "Mute WebVM audio";
+    setFloatingWindowControlIcon(btn, "audio-on");
   }
 
   scheduleFitAndResizeSync(immediatePtySync = true) {
@@ -1031,6 +1099,25 @@ export class ShadowClawTerminal extends ShadowClawElement {
       "pointerdown",
       () => {
         this.bringToFront();
+      },
+      { signal },
+    );
+
+    root.querySelector('[data-action="toggle-audio"]')?.addEventListener(
+      "click",
+      () => {
+        const host = getSharedAudioHost();
+        const vmBus = host.getBus("vm");
+        if (host.state.get() === "waiting") {
+          vmBus.setMuted(false);
+          void host.resume({ create: true });
+        } else {
+          const nextMuted = vmBus.toggleMuted();
+          if (!nextMuted) {
+            void host.resume({ create: true });
+          }
+        }
+        this.updateAudioControlButton();
       },
       { signal },
     );

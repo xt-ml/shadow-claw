@@ -1,6 +1,19 @@
 import * as utils from "./index.js";
 
 describe("src/utils/index", () => {
+  it("exports audio utilities", () => {
+    expect(typeof utils.AudioHost).toBe("function");
+    expect(typeof utils.createAudioHost).toBe("function");
+    expect(typeof utils.getSharedAudioHost).toBe("function");
+    expect(typeof utils.resetSharedAudioHost).toBe("function");
+    expect(typeof utils.acquireAudioLeaderLock).toBe("function");
+    expect(typeof utils.PcmAudioStream).toBe("function");
+    expect(typeof utils.createPcmAudioStream).toBe("function");
+    expect(typeof utils.pcmBytesToFloat32).toBe("function");
+    expect(typeof utils.interleavePlanarStereo).toBe("function");
+    expect(typeof utils.isSilentPcm).toBe("function");
+  });
+
   it("exports base64 utilities", () => {
     expect(typeof utils.base64).toBe("function");
     expect(typeof utils.base64ToBytes).toBe("function");

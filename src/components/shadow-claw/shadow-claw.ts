@@ -27,6 +27,10 @@ import { handleOrchestratorAskUser } from "./utils/handle-orchestrator-ask-user.
 import { handleOrchestratorOpenFile } from "./utils/handle-orchestrator-open-file.js";
 import { handleOrchestratorProviderHelp } from "./utils/handle-orchestrator-provider-help.js";
 import { handleOrchestratorRoomInvite } from "./utils/handle-orchestrator-room-invite.js";
+import {
+  disposeActiveVmAudioConnection,
+  handleOrchestratorAudioConnection,
+} from "./utils/handle-orchestrator-audio-connection.js";
 import { handleOrchestratorX11Connection } from "./utils/handle-orchestrator-x11-connection.js";
 import { handleOrchestratorX11Request } from "./utils/handle-orchestrator-x11-request.js";
 import { handleShadowClawNavigate } from "./utils/handle-shadow-claw-navigate.js";
@@ -44,6 +48,7 @@ import { updateTerminalToggle } from "./utils/update-terminal-toggle.js";
 import type { RoomInvitePayload } from "../../subsystems/channels/peer-protocol.js";
 import type {
   OpenFilePayload,
+  VMAudioConnectionPayload,
   VMX11ConnectionPayload,
 } from "../../subsystems/worker/types.js";
 import type { AppDialogOptions } from "../../ui/types.js";
@@ -95,6 +100,7 @@ export class ShadowClaw extends ShadowClawElement {
   };
 
   vmStatusCleanup: (() => void) | null = null;
+  vmAudioCleanup: (() => void) | null = null;
   vmX11Cleanup: (() => void) | null = null;
 
   constructor() {
@@ -341,6 +347,11 @@ export class ShadowClaw extends ShadowClawElement {
       this.vmX11Cleanup = null;
     }
 
+    if (this.vmAudioCleanup) {
+      this.vmAudioCleanup();
+      this.vmAudioCleanup = null;
+    }
+
     if (this.appLifecycleCleanup) {
       this.appLifecycleCleanup();
       this.appLifecycleCleanup = null;
@@ -556,6 +567,16 @@ export class ShadowClaw extends ShadowClawElement {
 
     this.vmStatusCleanup = () => {
       this.orchestrator.events.off?.("vm-status", vmStatusListener);
+    };
+
+    const vmAudioListener = (payload: VMAudioConnectionPayload) => {
+      handleOrchestratorAudioConnection(payload);
+    };
+
+    this.orchestrator.events.on?.("vm-audio-connection", vmAudioListener);
+    this.vmAudioCleanup = () => {
+      this.orchestrator.events.off?.("vm-audio-connection", vmAudioListener);
+      disposeActiveVmAudioConnection();
     };
 
     const vmX11Listener = (payload: VMX11ConnectionPayload) => {

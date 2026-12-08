@@ -71,6 +71,7 @@ const mockSetVMUnkernelDataDiskSizeGiB = jest
   .mockResolvedValue(undefined);
 const mockResetVMUnkernelDataDisk = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMX11Backdrop = jest.fn<any>().mockResolvedValue(undefined);
+const mockSetVMSoundEnabled = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMX11Enabled = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMX11Transport = jest.fn<any>().mockResolvedValue(undefined);
 jest.unstable_mockModule(
@@ -88,6 +89,7 @@ jest.unstable_mockModule(
     setVMUnkernelDataDiskMode: mockSetVMUnkernelDataDiskMode,
     setVMUnkernelDataDiskSizeGiB: mockSetVMUnkernelDataDiskSizeGiB,
     setVMX11Backdrop: mockSetVMX11Backdrop,
+    setVMSoundEnabled: mockSetVMSoundEnabled,
     setVMX11Enabled: mockSetVMX11Enabled,
     setVMX11Transport: mockSetVMX11Transport,
     resetVMUnkernelDataDisk: mockResetVMUnkernelDataDisk,
@@ -1161,6 +1163,45 @@ describe("shadow-claw-webvm", () => {
     expect(showError).toHaveBeenCalledWith(
       expect.stringContaining("Offline"),
       6000,
+    );
+
+    document.body.removeChild(el);
+    (getConfig as any).mockResolvedValue(undefined);
+  });
+
+  it("loads and toggles WebVM sound output setting", async () => {
+    const { getConfig } = await import("../../../db/get-config.js");
+    const { showSuccess } = await import("../../../ui/toast.js");
+    const orch = createOrchestratorStub();
+    (orchestratorStore as any).orchestrator = orch;
+    (orchestratorStore as any).ready = true;
+    (getConfig as any).mockImplementation((_db: any, key: string) => {
+      if (key === "vm_boot_mode") return Promise.resolve("auto");
+      if (key === "vm_sound_enabled") return Promise.resolve("false");
+      return Promise.resolve(undefined);
+    });
+
+    const el = new ShadowClawWebvm();
+    document.body.appendChild(el);
+    await el.connectedCallback();
+    el.db = {} as any;
+    el.orchestrator = orch as any;
+    await el.render();
+
+    const soundToggle = el.shadowRoot?.querySelector(
+      '[data-setting="vm-sound-enabled-toggle"]',
+    ) as HTMLInputElement;
+    expect(soundToggle).not.toBeNull();
+    expect(soundToggle.checked).toBe(false);
+
+    soundToggle.checked = true;
+    soundToggle.dispatchEvent(new Event("change"));
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(mockSetVMSoundEnabled).toHaveBeenCalledWith(orch, el.db, true);
+    expect(showSuccess).toHaveBeenCalledWith(
+      "WebVM sound output enabled",
+      3000,
     );
 
     document.body.removeChild(el);

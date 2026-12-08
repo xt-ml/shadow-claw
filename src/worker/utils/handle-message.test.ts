@@ -28,6 +28,7 @@ describe("handleMessage.js", () => {
   let mockSetVMUnkernelMemoryMiBPreference;
   let mockSetVMUnkernelDataDiskModePreference;
   let mockSetVMUnkernelDataDiskSizeGiBPreference;
+  let mockSetVMSoundEnabledPreference;
   let mockSetVMX11EnabledPreference;
   let mockSetVMX11TransportPreference;
   let mockResetUnkernelVMDataDisk;
@@ -67,6 +68,7 @@ describe("handleMessage.js", () => {
     mockSetVMUnkernelMemoryMiBPreference = jest.fn();
     mockSetVMUnkernelDataDiskModePreference = jest.fn();
     mockSetVMUnkernelDataDiskSizeGiBPreference = jest.fn();
+    mockSetVMSoundEnabledPreference = jest.fn();
     mockSetVMX11EnabledPreference = jest.fn();
     mockSetVMX11TransportPreference = jest.fn();
     mockResetUnkernelVMDataDisk = (jest.fn() as any).mockResolvedValue(
@@ -128,6 +130,7 @@ describe("handleMessage.js", () => {
         mockSetVMUnkernelDataDiskModePreference,
       setVMUnkernelDataDiskSizeGiBPreference:
         mockSetVMUnkernelDataDiskSizeGiBPreference,
+      setVMSoundEnabledPreference: mockSetVMSoundEnabledPreference,
       setVMX11EnabledPreference: mockSetVMX11EnabledPreference,
       setVMX11TransportPreference: mockSetVMX11TransportPreference,
       resetUnkernelVMDataDisk: mockResetUnkernelVMDataDisk,
@@ -1009,6 +1012,13 @@ describe("handleMessage.js", () => {
 
       resolveBoot();
       await pendingOpen;
+    });
+
+    it("handles soundEnabled in set-vm-mode", async () => {
+      await handleMessage({
+        data: { type: "set-vm-mode", payload: { soundEnabled: false } },
+      });
+      expect(mockSetVMSoundEnabledPreference).toHaveBeenCalledWith(false);
     });
 
     it("handles x11Enabled in set-vm-mode", async () => {

@@ -37,6 +37,7 @@ export type WorkerInbound =
         bootHost?: string;
         networkRelayUrl?: string;
         unkernelAssetBaseUrl?: string;
+        soundEnabled?: boolean;
         x11Enabled?: boolean;
         x11Transport?: X11Transport;
       };
@@ -112,6 +113,7 @@ export type WorkerOutbound =
   | { type: "vm-terminal-opened"; payload: { ok: true } }
   | { type: "vm-terminal-output"; payload: VMTerminalOutputPayload }
   | { type: "vm-workspace-synced"; payload: { groupId: string } }
+  | { type: "vm-audio-connection"; payload: VMAudioConnectionPayload }
   | { type: "vm-x11-connection"; payload: VMX11ConnectionPayload }
   | { type: "vm-x11-request"; payload: VMX11RequestPayload };
 
@@ -294,6 +296,13 @@ export interface VMTerminalErrorPayload {
 
 export interface VMTerminalOutputPayload {
   chunk: string;
+}
+
+export interface VMAudioConnectionPayload {
+  connectionId: string;
+  engine: "unkernel" | "v86";
+  sampleRate?: number;
+  port: MessagePort;
 }
 
 export interface VMX11ConnectionPayload {

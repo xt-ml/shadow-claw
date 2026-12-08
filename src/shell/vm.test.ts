@@ -27,6 +27,7 @@ import {
   getVMUnkernelMemoryMiBPreference,
   getVMUnkernelNetModePreference,
   getVMUnkernelWispUrlPreference,
+  getVMSoundEnabledPreference,
   getVMX11EnabledPreference,
   getVMX11TransportPreference,
   isTerminalSessionActive,
@@ -49,10 +50,12 @@ import {
   setVMUnkernelMemoryMiBPreference,
   setVMUnkernelNetModePreference,
   setVMUnkernelWispUrlPreference,
+  setVMSoundEnabledPreference,
   setVMX11EnabledPreference,
   setVMX11TransportPreference,
   shutdownVM,
   stripTerminalQuerySequences,
+  subscribeVMAudioConnection,
   subscribeVMBootOutput,
   subscribeVMStatus,
   subscribeVMX11Connection,
@@ -2027,6 +2030,63 @@ describe("vm wrapper", () => {
         session.close();
       } finally {
         unsubBoot();
+        __setUnkernelLoaderForTests(null);
+        await shutdownVM();
+        (WebAssembly as any).Suspending = originalSuspending;
+        (WebAssembly as any).promising = originalPromising;
+      }
+    });
+
+    it("forwards soundEnabled preference and audio connections to subscribers", async () => {
+      await shutdownVM();
+      const originalSuspending = (WebAssembly as any).Suspending;
+      const originalPromising = (WebAssembly as any).promising;
+      (WebAssembly as any).Suspending = function () {};
+      (WebAssembly as any).promising = function () {};
+
+      let capturedOptions: any = null;
+      __setUnkernelLoaderForTests(async (opts: any) => {
+        capturedOptions = opts;
+        return {
+          isReady: () => true,
+          execute: jest.fn<any>(),
+          getEmulator: () => null,
+          getEngine: () => "unkernel",
+          getMode: () => "9p",
+          destroy: jest.fn<any>(async () => {}),
+        };
+      });
+
+      const received: Array<{ port: unknown; meta: unknown }> = [];
+      const unsub = subscribeVMAudioConnection((port, meta) => {
+        received.push({ port, meta });
+      });
+
+      try {
+        expect(getVMSoundEnabledPreference()).toBe(true);
+        setVMSoundEnabledPreference(false);
+        expect(getVMSoundEnabledPreference()).toBe(false);
+        setVMSoundEnabledPreference(true);
+
+        setVMEnginePreference("unkernel");
+        setVMUnkernelAssetBaseUrlPreference("http://localhost:8888");
+        setVMBootModePreference("auto");
+        await bootVM();
+
+        expect(capturedOptions.soundEnabled).toBe(true);
+        expect(typeof capturedOptions.onAudioConnection).toBe("function");
+
+        const fakePort = {} as MessagePort;
+        const meta = {
+          connectionId: "unkernel-audio-1",
+          engine: "unkernel",
+          sampleRate: 48000,
+        };
+        capturedOptions.onAudioConnection(fakePort, meta);
+        expect(received).toEqual([{ port: fakePort, meta }]);
+      } finally {
+        unsub();
+        setVMSoundEnabledPreference(true);
         __setUnkernelLoaderForTests(null);
         await shutdownVM();
         (WebAssembly as any).Suspending = originalSuspending;

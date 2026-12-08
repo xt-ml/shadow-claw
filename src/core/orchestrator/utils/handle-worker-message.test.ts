@@ -988,6 +988,26 @@ describe("handleWorkerMessage", () => {
       { error: "err" },
     );
 
+    const fakeAudioPort = {} as MessagePort;
+    await send({
+      type: "vm-audio-connection",
+      payload: {
+        connectionId: "audio-1",
+        engine: "unkernel",
+        sampleRate: 48000,
+        port: fakeAudioPort,
+      },
+    });
+    expect(mockOrchestrator.events.emit).toHaveBeenCalledWith(
+      "vm-audio-connection",
+      {
+        connectionId: "audio-1",
+        engine: "unkernel",
+        sampleRate: 48000,
+        port: fakeAudioPort,
+      },
+    );
+
     const fakePort = {} as MessagePort;
     await send({
       type: "vm-x11-connection",

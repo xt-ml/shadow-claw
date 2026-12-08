@@ -2,6 +2,7 @@ import { jest } from "@jest/globals";
 
 const mockSandboxedEval = jest.fn();
 let vmStatusSubscriber: ((status: any) => void) | undefined;
+let vmAudioSubscriber: ((port: any, meta: any) => void) | undefined;
 let vmX11Subscriber: ((port: any, meta: any) => void) | undefined;
 
 describe("worker and worker/agent.js", () => {
@@ -42,6 +43,7 @@ describe("worker and worker/agent.js", () => {
         VM_UNKERNEL_MEMORY_MIB: "vm_unkernel_memory_mib",
         VM_UNKERNEL_NET_MODE: "vm_unkernel_net_mode",
         VM_UNKERNEL_WISP_URL: "vm_unkernel_wisp_url",
+        VM_SOUND_ENABLED: "vm_sound_enabled",
         VM_X11_ENABLED: "vm_x11_enabled",
         VM_X11_TRANSPORT: "vm_x11_transport",
         VM_BASH_TIMEOUT_SEC: "vm_bash_timeout_sec",
@@ -105,6 +107,7 @@ describe("worker and worker/agent.js", () => {
       getVMUnkernelAssetBaseUrlPreference: jest.fn(() => null),
       getVMUnkernelDataDiskModePreference: jest.fn(() => "persistent"),
       getVMUnkernelNetModePreference: jest.fn(() => "auto"),
+      getVMSoundEnabledPreference: jest.fn(() => true),
       getVMX11EnabledPreference: jest.fn(() => true),
       getVMX11TransportPreference: jest.fn(() => "tcp"),
       getVMStatus: jest.fn(),
@@ -135,10 +138,15 @@ describe("worker and worker/agent.js", () => {
       setVMUnkernelMemoryMiBPreference: jest.fn(),
       setVMUnkernelNetModePreference: jest.fn(),
       setVMUnkernelWispUrlPreference: jest.fn(),
+      setVMSoundEnabledPreference: jest.fn(),
       setVMX11EnabledPreference: jest.fn(),
       setVMX11TransportPreference: jest.fn(),
       shutdownVM: jest.fn(),
       subscribeVMBootOutput: jest.fn(),
+      subscribeVMAudioConnection: jest.fn((cb: any) => {
+        vmAudioSubscriber = cb;
+        return jest.fn();
+      }),
       subscribeVMStatus: jest.fn((cb: any) => {
         vmStatusSubscriber = cb;
       }),
@@ -507,6 +515,35 @@ describe("worker and worker/agent.js", () => {
       } finally {
         delete (global as any).self;
       }
+    });
+
+    it("posts vm-audio-connection message transferring MessagePort when subscriber fires", () => {
+      const postMessageSpy = jest.fn();
+      (global.self as any) = {
+        postMessage: postMessageSpy,
+      };
+
+      const fakePort = { close: jest.fn() };
+      vmAudioSubscriber?.(fakePort, {
+        connectionId: "unkernel-audio-1",
+        engine: "unkernel",
+        sampleRate: 48000,
+      });
+
+      expect(postMessageSpy).toHaveBeenCalledWith(
+        {
+          type: "vm-audio-connection",
+          payload: {
+            connectionId: "unkernel-audio-1",
+            engine: "unkernel",
+            sampleRate: 48000,
+            port: fakePort,
+          },
+        },
+        [fakePort],
+      );
+
+      delete (global as any).self;
     });
 
     it("posts vm-x11-connection message transferring MessagePort when subscriber fires", () => {

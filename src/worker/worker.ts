@@ -27,9 +27,11 @@ import {
   setVMUnkernelMemoryMiBPreference,
   setVMUnkernelNetModePreference,
   setVMUnkernelWispUrlPreference,
+  setVMSoundEnabledPreference,
   setVMX11EnabledPreference,
   setVMX11TransportPreference,
   shutdownVM,
+  subscribeVMAudioConnection,
   subscribeVMStatus,
   subscribeVMX11Connection,
 } from "../shell/vm.js";
@@ -57,6 +59,19 @@ subscribeVMStatus((status) => {
     type: "vm-status",
     payload: status,
   });
+});
+
+subscribeVMAudioConnection?.((port, meta) => {
+  (self.postMessage as (message: unknown, transfer?: Transferable[]) => void)(
+    {
+      type: "vm-audio-connection",
+      payload: {
+        ...meta,
+        port,
+      },
+    },
+    [port],
+  );
 });
 
 subscribeVMX11Connection?.((port, meta) => {
@@ -93,6 +108,7 @@ const vmConfigReady: Promise<VMBootMode | null> = (async () => {
       unkernelMemoryMiB,
       unkernelDataDiskMode,
       unkernelDataDiskSizeGiB,
+      soundEnabledRaw,
       x11EnabledRaw,
       x11TransportRaw,
     ] = await Promise.all([
@@ -119,6 +135,9 @@ const vmConfigReady: Promise<VMBootMode | null> = (async () => {
         : Promise.resolve(undefined),
       CONFIG_KEYS.VM_UNKERNEL_DATA_DISK_SIZE_GIB
         ? getConfig(db, CONFIG_KEYS.VM_UNKERNEL_DATA_DISK_SIZE_GIB)
+        : Promise.resolve(undefined),
+      CONFIG_KEYS.VM_SOUND_ENABLED
+        ? getConfig(db, CONFIG_KEYS.VM_SOUND_ENABLED)
         : Promise.resolve(undefined),
       CONFIG_KEYS.VM_X11_ENABLED
         ? getConfig(db, CONFIG_KEYS.VM_X11_ENABLED)
@@ -188,6 +207,11 @@ const vmConfigReady: Promise<VMBootMode | null> = (async () => {
     }
     if (!explicitSetVmModeKeys.has("unkernelDataDiskSizeGiB")) {
       setVMUnkernelDataDiskSizeGiBPreference(unkernelDataDiskSizeGiB);
+    }
+    if (!explicitSetVmModeKeys.has("soundEnabled")) {
+      setVMSoundEnabledPreference?.(
+        parseBooleanConfig(soundEnabledRaw) !== false,
+      );
     }
     if (!explicitSetVmModeKeys.has("x11Enabled")) {
       setVMX11EnabledPreference?.(parseBooleanConfig(x11EnabledRaw) !== false);

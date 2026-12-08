@@ -11,6 +11,12 @@ import {
   loadCachedUnkernelSdk,
 } from "./unkernel-asset-cache.js";
 import {
+  createUnkernelAudioBridge,
+  type UnkernelAudioBridgeHandle,
+  type UnkernelSoundSink,
+} from "./unkernel-audio-bridge.js";
+import type { VmAudioConnectionMeta } from "../utils/audio-pcm-stream.js";
+import {
   DEFAULT_X11_VSOCK_PORT,
   attachUnkernelX11Bridge,
   type UnkernelVsockHost,
@@ -181,6 +187,7 @@ export interface UnkernelWebSdk {
     disks?: unknown[];
     mounts?: Record<string, UnkernelMemoryFs>;
     net?: unknown;
+    sound?: UnkernelSoundSink | boolean;
     memoryMiB?: number;
     onOutput?: (chunk: Uint8Array) => void;
   }): Promise<UnkernelKernelInstance>;
@@ -223,6 +230,8 @@ export interface UnkernelAdapterOptions {
   x11Transport?: X11Transport;
   x11Port?: number;
   onX11Connection?: (port: MessagePort, meta: VMX11ConnectionMeta) => void;
+  soundEnabled?: boolean;
+  onAudioConnection?: (port: MessagePort, meta: VmAudioConnectionMeta) => void;
   loadSdk?: (url: string) => Promise<UnkernelWebSdk>;
   loadKernel?: (
     url: string,
@@ -2050,6 +2059,12 @@ export async function createUnkernelVM(
     ? createUnkernelBootOutputForwarder(options.onBootOutput)
     : null;
 
+  const soundEnabled = options.soundEnabled !== false;
+  const audioBridge: UnkernelAudioBridgeHandle | null =
+    soundEnabled && options.onAudioConnection
+      ? createUnkernelAudioBridge(options.onAudioConnection)
+      : null;
+
   let kernel: UnkernelKernelInstance;
   let x11Bridge: UnkernelX11BridgeHandle | null = null;
   try {
@@ -2059,12 +2074,14 @@ export async function createUnkernelVM(
       ...(resolvedDisk.disks ? { disks: resolvedDisk.disks } : {}),
       mounts: { [WORKSPACE_MOUNT_PATH]: memoryFs },
       ...(net !== undefined ? { net } : {}),
+      ...(audioBridge ? { sound: audioBridge.soundSink } : {}),
       memoryMiB: resolvedMemoryMiB,
       onOutput: bootOutputForwarder
         ? (chunk) => bootOutputForwarder.push(chunk)
         : undefined,
     });
   } catch (err) {
+    audioBridge?.dispose();
     bootOutputForwarder?.close();
     bridge.dispose();
     releaseDiskLock();
@@ -2174,6 +2191,7 @@ export async function createUnkernelVM(
       }
     } catch (err) {
       await x11Bridge?.dispose().catch(() => {});
+      audioBridge?.dispose();
       bridge.dispose();
       try {
         kernel.stop();
@@ -2526,6 +2544,7 @@ export async function createUnkernelVM(
       activePtyClose = null;
 
       await x11Bridge?.dispose().catch(() => {});
+      audioBridge?.dispose();
       bridge.dispose();
 
       if (

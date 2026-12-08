@@ -21,6 +21,15 @@
         </div>
         <div class="terminal__controls">
           <button
+            aria-label="Mute WebVM audio"
+            aria-pressed="false"
+            class="terminal-dialog__btn terminal-dialog__audio"
+            data-action="toggle-audio"
+            data-audio-state="unmuted"
+            title="Mute WebVM audio"
+            type="button"
+          ></button>
+          <button
             aria-label="Minimize window"
             class="terminal-dialog__btn"
             data-action="minimize"

@@ -30,8 +30,10 @@ function createMockAudioContext(state = "running") {
 }
 
 describe("audio", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     jest.resetModules();
+    const { resetSharedAudioHost } = await import("../utils/audio.js");
+    await resetSharedAudioHost();
   });
 
   afterAll(() => {
@@ -74,7 +76,8 @@ describe("audio", () => {
     playNotificationChime();
 
     expect(ctx.createOscillator).toHaveBeenCalledTimes(2);
-    expect(ctx.createGain).toHaveBeenCalledTimes(2);
+    // 2 envelope gains for the two tones (+ optional host/bus routing gains)
+    expect(ctx.createGain.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
   it("does not create or play audio before user unlock", async () => {

@@ -3,6 +3,7 @@ import type { ShadowClawDatabase } from "../../../db/types.js";
 import {
   getVMBootModePreference,
   getVMEnginePreference,
+  getVMSoundEnabledPreference,
   getVMStatus,
   getVMUnkernelDataDiskModePreference,
   getVMUnkernelNetModePreference,
@@ -31,6 +32,11 @@ export interface VMStatusToolResult {
     enabled: boolean;
     transport: string | null;
     display: string | null;
+  };
+  sound: {
+    enabled: boolean;
+    driver: "kwsnd" | "sb16" | null;
+    device: string | null;
   };
   error: string | null;
 }
@@ -62,6 +68,11 @@ export async function executeVmStatus(db: ShadowClawDatabase): Promise<string> {
         transport: null,
         display: null,
       },
+      sound: {
+        enabled: false,
+        driver: null,
+        device: null,
+      },
       error: null,
     };
     return JSON.stringify(result, null, 2);
@@ -90,12 +101,18 @@ export async function executeVmStatus(db: ShadowClawDatabase): Promise<string> {
         transport: null,
         display: null,
       },
+      sound: {
+        enabled: false,
+        driver: null,
+        device: null,
+      },
       error: status.error ?? null,
     };
     return JSON.stringify(result, null, 2);
   }
 
   const engine = status.engine ?? getVMEnginePreference();
+  const soundEnabled = getVMSoundEnabledPreference();
 
   if (engine === "v86") {
     const result: VMStatusToolResult = {
@@ -117,6 +134,11 @@ export async function executeVmStatus(db: ShadowClawDatabase): Promise<string> {
         enabled: false,
         transport: null,
         display: null,
+      },
+      sound: {
+        enabled: soundEnabled,
+        driver: soundEnabled ? "sb16" : null,
+        device: soundEnabled ? "hw:0,0 (/dev/snd/pcmC0D0p)" : null,
       },
       error: status.error ?? null,
     };
@@ -148,6 +170,11 @@ export async function executeVmStatus(db: ShadowClawDatabase): Promise<string> {
       enabled: x11Enabled,
       transport: x11Transport,
       display: x11Display,
+    },
+    sound: {
+      enabled: soundEnabled,
+      driver: soundEnabled ? "kwsnd" : null,
+      device: soundEnabled ? "hw:0,0 (/dev/snd/pcmC0D0p, /dev/dsp)" : null,
     },
     error: status.error ?? null,
   };

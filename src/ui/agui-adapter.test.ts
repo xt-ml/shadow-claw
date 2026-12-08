@@ -224,4 +224,51 @@ describe("AGUIAdapter", () => {
     events.emit("streaming-start", { groupId: "br:main" });
     expect(dispatched).toHaveLength(2); // exactly 1 run, not duplicated
   });
+
+  it("emits ACTIVITY_SNAPSHOT events for a2ui-surface events (single envelope and messages array)", () => {
+    events.emit("a2ui-surface", {
+      groupId: "br:main",
+      messages: [
+        {
+          version: "1.0",
+          createSurface: {
+            surfaceId: "agui_s1",
+            components: [{ id: "root", component: "Text", text: "Hi AG-UI" }],
+          },
+        },
+      ],
+    });
+
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]).toEqual({
+      groupId: "br:main",
+      event: expect.objectContaining({
+        type: "ACTIVITY_SNAPSHOT",
+        activityType: "a2ui-surface",
+        replace: true,
+        content: expect.objectContaining({
+          surfaceId: "agui_s1",
+          messages: [
+            expect.objectContaining({
+              version: "1.0",
+              createSurface: expect.objectContaining({ surfaceId: "agui_s1" }),
+            }),
+          ],
+        }),
+      }),
+    });
+
+    // Legacy single-envelope event also works and normalizes to v1.0
+    events.emit("a2ui-surface", {
+      groupId: "br:main",
+      envelope: {
+        type: "createSurface",
+        surfaceId: "agui_legacy",
+        components: [{ id: "root", component: "Text", text: "Legacy" }],
+      },
+    });
+    expect(dispatched).toHaveLength(2);
+    expect(dispatched[1].event.content.surfaceId).toBe("agui_legacy");
+    expect(dispatched[1].event.content.messages[0].version).toBe("1.0");
+  });
 });

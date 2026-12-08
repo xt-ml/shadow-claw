@@ -79,8 +79,22 @@ describe("basic-functions", () => {
     );
   });
 
-  it("handles openUrl no-op", () => {
-    expect(run("openUrl", {})).toBe("");
+  it("handles openUrl only on user activation and rejects passive evaluation", () => {
+    expect(() =>
+      globalFunctionRegistry.execute(
+        "openUrl",
+        { url: "https://a2ui.org" },
+        { dataModel: {}, isUserActivation: false },
+      ),
+    ).toThrow("EXPRESSION_ERROR");
+
+    expect(
+      globalFunctionRegistry.execute(
+        "openUrl",
+        { url: "https://a2ui.org" },
+        { dataModel: {}, isUserActivation: true },
+      ),
+    ).toBe("https://a2ui.org");
   });
 
   it("evaluates boolean logic (and, or, not)", () => {
@@ -94,30 +108,61 @@ describe("basic-functions", () => {
     expect(run("not", { value: false })).toBe(true);
   });
 
-  it("evaluates validation functions (required, email, regex, length, numeric)", () => {
-    expect(run("required", { value: "test" })).toBe(true);
-    expect(run("required", { value: "   " })).toBe(false);
+  it("evaluates validation functions returning ValidationResult objects (v1.0)", () => {
+    expect(run("required", { value: "test" })).toEqual({ valid: true });
+    expect(run("required", { value: "   " })).toMatchObject({
+      valid: false,
+      code: "REQUIRED",
+      severity: "error",
+    });
 
-    expect(run("email", { value: "user@example.com" })).toBe(true);
-    expect(run("email", { value: "invalid-email" })).toBe(false);
+    expect(run("email", { value: "user@example.com" })).toEqual({
+      valid: true,
+    });
+    expect(run("email", { value: "invalid-email" })).toMatchObject({
+      valid: false,
+      code: "INVALID_EMAIL",
+    });
 
-    expect(run("regex", { value: "abc123", pattern: "^[a-z]+[0-9]+$" })).toBe(
-      true,
-    );
-    expect(run("regex", { value: "123abc", pattern: "^[a-z]+[0-9]+$" })).toBe(
-      false,
-    );
+    expect(
+      run("regex", { value: "abc123", pattern: "^[a-z]+[0-9]+$" }),
+    ).toEqual({ valid: true });
+    expect(
+      run("regex", { value: "123abc", pattern: "^[a-z]+[0-9]+$" }),
+    ).toMatchObject({ valid: false, code: "REGEX_MISMATCH" });
+
+    // ReDoS safety check: catastrophic pattern rejected gracefully
+    expect(run("regex", { value: "aaaaaa", pattern: "(a+)+$" })).toMatchObject({
+      valid: false,
+      code: "UNSAFE_REGEX",
+    });
 
     // length with default and custom min/max
-    expect(run("length", { value: "abc", min: 1, max: 5 })).toBe(true);
-    expect(run("length", { value: "toolong", max: 5 })).toBe(false);
-    expect(run("length", { value: "short", min: 10 })).toBe(false);
-    expect(run("length", { value: "any" })).toBe(true);
+    expect(run("length", { value: "abc", min: 1, max: 5 })).toEqual({
+      valid: true,
+    });
+    expect(run("length", { value: "toolong", max: 5 })).toMatchObject({
+      valid: false,
+      code: "LENGTH_OUT_OF_RANGE",
+    });
+    expect(run("length", { value: "short", min: 10 })).toMatchObject({
+      valid: false,
+      code: "LENGTH_OUT_OF_RANGE",
+    });
+    expect(run("length", { value: "any" })).toEqual({ valid: true });
 
     // numeric with default and custom min/max
-    expect(run("numeric", { value: 5, min: 1, max: 10 })).toBe(true);
-    expect(run("numeric", { value: 0, min: 1 })).toBe(false);
-    expect(run("numeric", { value: 20, max: 10 })).toBe(false);
-    expect(run("numeric", { value: 999 })).toBe(true);
+    expect(run("numeric", { value: 5, min: 1, max: 10 })).toEqual({
+      valid: true,
+    });
+    expect(run("numeric", { value: 0, min: 1 })).toMatchObject({
+      valid: false,
+      code: "NUMERIC_OUT_OF_RANGE",
+    });
+    expect(run("numeric", { value: 20, max: 10 })).toMatchObject({
+      valid: false,
+      code: "NUMERIC_OUT_OF_RANGE",
+    });
+    expect(run("numeric", { value: 999 })).toEqual({ valid: true });
   });
 });

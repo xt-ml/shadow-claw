@@ -4,6 +4,10 @@
 
 import { ControlPlaneClient } from "../control-plane-client.js";
 import { getDeploymentNamespace } from "../app-routes.js";
+import {
+  decodeAgentToRendererMessage,
+  getAgentMessageSurfaceId,
+} from "../../ui/a2ui/protocol/codec.js";
 import { getDb } from "../../db/db.js";
 import { getAllTasks } from "../../db/get-all-tasks.js";
 import { ulid } from "../../utils/ulid.js";
@@ -243,6 +247,23 @@ export interface InitControlPlaneOptions {
 }
 
 let activeClient: ControlPlaneClient | null = null;
+const controlPlaneA2UISurfaceIds = new Set<string>();
+
+export function isControlPlaneA2UISurface(surfaceId: string): boolean {
+  return controlPlaneA2UISurfaceIds.has(surfaceId);
+}
+
+export function forwardControlPlaneA2UIEvent(payload: {
+  groupId?: string;
+  messages: unknown[];
+  metadata?: Record<string, unknown>;
+}): boolean {
+  if (!activeClient) {
+    return false;
+  }
+  activeClient.sendA2UIEvent(payload);
+  return true;
+}
 
 export async function executeClientControlCommand(
   action: string,
@@ -277,6 +298,43 @@ export async function executeClientControlCommand(
         return { queued: true, groupId: targetGroupId };
       }
       return { queued: false, error: "Orchestrator not ready" };
+    }
+
+    case "render-a2ui": {
+      const rawMessages = Array.isArray(args?.messages) ? args.messages : [];
+      if (rawMessages.length === 0) {
+        throw new Error("Missing messages array for render-a2ui");
+      }
+      const { orchestratorStore } =
+        await import("../../stores/orchestrator.js");
+      const orch = options.orchestrator || orchestratorStore.orchestrator;
+      const targetGroupId =
+        args.groupId || orchestratorStore.activeGroupId || "br:main";
+
+      const decodedMessages = rawMessages
+        .map((msg: unknown) => decodeAgentToRendererMessage(msg)?.message)
+        .filter((msg): msg is NonNullable<typeof msg> => Boolean(msg));
+      const surfaceIds: string[] = [];
+      for (const decoded of decodedMessages) {
+        const sid = getAgentMessageSurfaceId(decoded);
+        if (sid) {
+          controlPlaneA2UISurfaceIds.add(sid);
+          surfaceIds.push(sid);
+        }
+      }
+
+      if (orch?.events?.emit) {
+        orch.events.emit("a2ui-surface", {
+          groupId: targetGroupId,
+          messages: decodedMessages,
+        });
+      }
+
+      return {
+        rendered: decodedMessages.length,
+        groupId: targetGroupId,
+        surfaceIds,
+      };
     }
 
     case "list-tasks": {
@@ -765,6 +823,8 @@ export function createDefaultControlPlaneClient(
         executeClientControlCommand("list-tools", args, options),
       "trigger-backup": (args: any) =>
         executeClientControlCommand("trigger-backup", args, options),
+      "render-a2ui": (args: any) =>
+        executeClientControlCommand("render-a2ui", args, options),
     },
   });
 

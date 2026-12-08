@@ -97,6 +97,39 @@ describe("ShadowClawA2UIInterceptor", () => {
     expect(stopSpy).toHaveBeenCalled();
   });
 
+  it("intercepts canonical v1.0 detail.message.action.name payloads", () => {
+    const mockA2UI = document.createElement("shadow-claw-a2ui");
+    mockA2UI.attachShadow({ mode: "open" });
+    const audio = document.createElement("audio");
+    audio.play = jest.fn().mockResolvedValue(undefined as never) as any;
+    mockA2UI.shadowRoot!.appendChild(audio);
+
+    interceptor.appendChild(mockA2UI);
+
+    const event = new CustomEvent("shadow-claw-a2ui-action", {
+      detail: {
+        message: {
+          version: "1.0",
+          action: {
+            name: "play",
+            surfaceId: "s1",
+            sourceComponentId: "play_btn",
+            timestamp: "2026-01-01T00:00:00Z",
+            context: {},
+          },
+        },
+      },
+      bubbles: true,
+      cancelable: true,
+    });
+
+    const stopSpy = jest.spyOn(event, "stopPropagation");
+    interceptor.dispatchEvent(event);
+
+    expect(audio.play).toHaveBeenCalled();
+    expect(stopSpy).toHaveBeenCalled();
+  });
+
   it("ignores unhandled actions", () => {
     const event = new CustomEvent("shadow-claw-a2ui-action", {
       detail: { action: { actionId: "unknownAction" } },

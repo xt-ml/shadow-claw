@@ -3,7 +3,7 @@ import type { TaskToolCall } from "../../db/types.js";
 import type { VMBootMode, VMEngine } from "../../shell/vm.js";
 import type { X11Transport } from "../../shell/x11-guest-helper.js";
 import type { ToastType } from "../../stores/toast.js";
-import type { A2UIEnvelope } from "../../ui/a2ui/types.js";
+import type { A2UIAnyAgentMessage } from "../../ui/a2ui/types.js";
 
 export type WorkerInbound =
   | {
@@ -73,13 +73,20 @@ export type WorkerOutbound =
   | { type: "manage-tools"; payload: ManageToolsPayload }
   | { type: "model-download-progress"; payload: ModelDownloadProgressPayload }
   | {
+      type: "render-component";
+      payload: {
+        envelope: A2UIAnyAgentMessage;
+        groupId: string;
+      };
+    }
+  | {
       type: "open-file";
       payload:
         | OpenFilePayload
         | {
             type: "render-component";
             payload: {
-              envelope: A2UIEnvelope;
+              envelope: A2UIAnyAgentMessage;
               groupId: string;
             };
           };

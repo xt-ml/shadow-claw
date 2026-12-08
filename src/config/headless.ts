@@ -8,6 +8,23 @@
 
 let _headless = false;
 
+export type HeadlessA2UISink = (payload: {
+  groupId: string;
+  messages: unknown[];
+}) => void | Promise<void>;
+
+let _headlessA2UISink: HeadlessA2UISink | null = null;
+
+/**
+ * A2UI tools that become safe to run in headless mode once an external
+ * renderer sink (TTY, HTTP Control Plane, WebRTC, or A2A) is attached.
+ */
+export const A2UI_TOOLS: ReadonlySet<string> = new Set([
+  "render_component",
+  "list_components",
+  "call_renderer_function",
+]);
+
 /**
  * Tools that require an interactive browser environment (DOM, canvas, Web Components,
  * PeerJS rooms, Web Share, Web Push notifications, or subagents).
@@ -16,6 +33,7 @@ let _headless = false;
 export const BROWSER_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "ask_user",
   "attach_file_to_chat",
+  "call_renderer_function",
   "clear_chat",
   "create_room",
   "invite_to_room",
@@ -41,6 +59,9 @@ export const BROWSER_ONLY_TOOLS: ReadonlySet<string> = new Set([
  * Returns true if the tool can be safely presented and executed in headless CLI mode.
  */
 export function isToolHeadlessSafe(toolName: string): boolean {
+  if (_headlessA2UISink !== null && A2UI_TOOLS.has(toolName)) {
+    return true;
+  }
   return !BROWSER_ONLY_TOOLS.has(toolName);
 }
 
@@ -50,7 +71,28 @@ export function isToolHeadlessSafe(toolName: string): boolean {
 export function filterHeadlessTools<T extends { name: string }>(
   tools: T[],
 ): T[] {
-  return tools.filter((t) => !BROWSER_ONLY_TOOLS.has(t.name));
+  return tools.filter((t) => isToolHeadlessSafe(t.name));
+}
+
+/**
+ * Register or clear an A2UI renderer sink for headless CLI execution.
+ */
+export function setHeadlessA2UISink(sink: HeadlessA2UISink | null): void {
+  _headlessA2UISink = sink;
+}
+
+/**
+ * Return the active headless A2UI sink, if any.
+ */
+export function getHeadlessA2UISink(): HeadlessA2UISink | null {
+  return _headlessA2UISink;
+}
+
+/**
+ * Return true if an A2UI renderer sink is attached for headless execution.
+ */
+export function hasHeadlessA2UISink(): boolean {
+  return _headlessA2UISink !== null;
 }
 
 /**

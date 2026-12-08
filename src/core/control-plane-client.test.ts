@@ -492,5 +492,29 @@ describe("control-plane-client", () => {
 
       client.disconnect();
     });
+
+    it("sends a2ui:event payloads with clientId over active transport", () => {
+      const client = new ControlPlaneClient({
+        transport: "websocket",
+        url: "ws://127.0.0.1:8888/ws/control",
+        clientId: "client-a2ui-evt",
+        WebSocketClass: MockClientWebSocket as any,
+      });
+
+      client.connect();
+      jest.advanceTimersByTime(15);
+      const ws = MockClientWebSocket.instances[0];
+
+      (client as any).sendA2UIEvent({
+        groupId: "br:main",
+        messages: [{ version: "1.0", action: { name: "go", surfaceId: "s1" } }],
+      });
+
+      const lastSent = JSON.parse(ws.sentMessages[ws.sentMessages.length - 1]);
+      expect(lastSent.type).toBe("a2ui:event");
+      expect(lastSent.payload.clientId).toBe("client-a2ui-evt");
+      expect(lastSent.payload.messages[0].action.name).toBe("go");
+      client.disconnect();
+    });
   });
 });

@@ -1,187 +1,245 @@
 import { post } from "../../utils/post.js";
+import {
+  getHeadlessA2UISink,
+  isHeadlessMode,
+} from "../../../config/headless.js";
 
-import { A2UI_BASIC_CATALOG_ID } from "../../../ui/a2ui/types.js";
+import { normalizeBindingsInComponents } from "../../../ui/a2ui/protocol/binding-normalizer.js";
+import { decodeAgentToRendererMessage } from "../../../ui/a2ui/protocol/codec.js";
+import {
+  A2UI_BASIC_CATALOG_ID,
+  A2UI_PROTOCOL_VERSION,
+  type A2UIAgentToRendererMessage,
+  type A2UIComponentCommon,
+} from "../../../ui/a2ui/types.js";
+import { validateAgentToRendererMessage } from "../../../ui/a2ui/utils/validate-a2ui-message.js";
 
-import type { A2UIEnvelope } from "../../../ui/a2ui/types.js";
-
-/**
- * Normalise the `components` input from the agent.
- *
- * Accepts two forms for backward compatibility:
- * 1. **Array** (spec-compliant): `[{id:"root",component:"Column",...}, ...]`
- * 2. **Map** (deprecated): `{"root":{component:"Column",...}, ...}`
- *
- * Both are normalised to a spec-compliant array where each object has an `id`.
- * Also applies the LLM-workaround that flattens any nested `properties` keys.
- */
 function normaliseComponents(raw: unknown): Array<Record<string, unknown>> {
+  let list: Array<Record<string, unknown>> = [];
   if (Array.isArray(raw)) {
-    return raw.map((spec: Record<string, unknown>) => {
-      if (
-        spec &&
-        typeof spec === "object" &&
-        "properties" in spec &&
-        typeof spec["properties"] === "object"
-      ) {
-        const { properties, ...rest } = spec;
-        return { ...rest, ...(properties as Record<string, unknown>) };
-      }
-      return spec;
-    });
-  }
-
-  if (raw && typeof raw === "object") {
-    // Deprecated map form: convert to array, stamping the key as `id`.
-    return Object.entries(raw as Record<string, Record<string, unknown>>).map(
-      ([id, spec]) => {
-        let flat = spec;
-        if (
-          flat &&
-          typeof flat === "object" &&
-          "properties" in flat &&
-          typeof flat["properties"] === "object"
-        ) {
-          const { properties, ...rest } = flat;
-          flat = { ...rest, ...(properties as Record<string, unknown>) };
-        }
-        return { id, ...flat };
-      },
+    list = raw.filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item) && typeof item === "object" && !Array.isArray(item),
     );
+  } else if (raw && typeof raw === "object") {
+    list = Object.entries(raw as Record<string, Record<string, unknown>>)
+      .filter(([, spec]) => Boolean(spec) && typeof spec === "object")
+      .map(([id, spec]) => ({ id, ...spec }));
+  }
+  return normalizeBindingsInComponents(list);
+}
+
+function formatValidationFailure(
+  errors: Array<{ path: string; message: string }>,
+): string {
+  const details = errors
+    .slice(0, 5)
+    .map((e) => `${e.path}: ${e.message}`)
+    .join("; ");
+  return `VALIDATION_FAILED: A2UI v1.0 schema check failed (${details}). Fix the payload and call render_component again.`;
+}
+
+function buildMessageFromInput(input: Record<string, any>): {
+  messages?: A2UIAgentToRendererMessage[];
+  error?: string;
+} {
+  // Mode 1: Raw batched v1.0 messages array
+  if (Array.isArray(input.messages)) {
+    if (input.messages.length === 0) {
+      return { error: "Error: messages array cannot be empty." };
+    }
+    const messages: A2UIAgentToRendererMessage[] = [];
+    for (const raw of input.messages) {
+      const decoded = decodeAgentToRendererMessage(raw);
+      if (!decoded) {
+        return {
+          error:
+            "VALIDATION_FAILED: Each item in messages must be a valid A2UI v1.0 message.",
+        };
+      }
+      const validation = validateAgentToRendererMessage(decoded.message);
+      if (!validation.valid) {
+        return { error: formatValidationFailure(validation.errors) };
+      }
+      messages.push(decoded.message);
+    }
+    return { messages };
   }
 
-  return [];
+  // Mode 2: action + surfaceId parameters
+  const { action, surfaceId } = input;
+  if (!surfaceId || typeof surfaceId !== "string") {
+    return { error: "Error: render_component requires a surfaceId string." };
+  }
+
+  switch (action) {
+    case "createSurface": {
+      const components =
+        input.components !== undefined
+          ? normaliseComponents(input.components)
+          : undefined;
+
+      if (components !== undefined) {
+        if (
+          typeof input.components !== "object" ||
+          input.components === null ||
+          !components.some((c) => c["id"] === "root")
+        ) {
+          return {
+            error:
+              'Error: createSurface requires a component with id "root". ' +
+              'One component in the array must have {"id":"root"} to serve as the tree root.',
+          };
+        }
+      }
+
+      const metadata =
+        input.metadata && typeof input.metadata === "object"
+          ? input.metadata
+          : input.surfaceProperties &&
+              typeof input.surfaceProperties === "object"
+            ? { extensions: { surfaceProperties: input.surfaceProperties } }
+            : undefined;
+
+      const msg: A2UIAgentToRendererMessage = {
+        version: A2UI_PROTOCOL_VERSION,
+        createSurface: {
+          surfaceId,
+          catalogId:
+            typeof input.catalogId === "string" && input.catalogId
+              ? input.catalogId
+              : A2UI_BASIC_CATALOG_ID,
+          ...(input.sendDataModel !== undefined
+            ? { sendDataModel: Boolean(input.sendDataModel) }
+            : {}),
+          ...(components !== undefined
+            ? { components: components as A2UIComponentCommon[] }
+            : {}),
+          ...(input.dataModel !== undefined
+            ? { dataModel: input.dataModel }
+            : {}),
+          ...(metadata ? { metadata } : {}),
+        },
+      };
+
+      const validation = validateAgentToRendererMessage(msg);
+      if (!validation.valid) {
+        return { error: formatValidationFailure(validation.errors) };
+      }
+      return { messages: [msg] };
+    }
+
+    case "updateComponents": {
+      if (!input.components) {
+        return {
+          error:
+            "Error: updateComponents requires a components array (or legacy map).",
+        };
+      }
+      const components = normaliseComponents(input.components);
+      const msg: A2UIAgentToRendererMessage = {
+        version: A2UI_PROTOCOL_VERSION,
+        updateComponents: {
+          surfaceId,
+          components: components as A2UIComponentCommon[],
+        },
+      };
+      const validation = validateAgentToRendererMessage(msg);
+      if (!validation.valid) {
+        return { error: formatValidationFailure(validation.errors) };
+      }
+      return { messages: [msg] };
+    }
+
+    case "updateDataModel": {
+      if (input.patches && typeof input.patches === "object") {
+        const entries = Object.entries(
+          input.patches as Record<string, unknown>,
+        );
+        if (entries.length === 0) {
+          return { error: "Error: updateDataModel patches object is empty." };
+        }
+        const messages: A2UIAgentToRendererMessage[] = entries.map(
+          ([p, v]) => ({
+            version: A2UI_PROTOCOL_VERSION,
+            updateDataModel: {
+              surfaceId,
+              path: p,
+              value: v === undefined ? null : v,
+            },
+          }),
+        );
+        for (const msg of messages) {
+          const validation = validateAgentToRendererMessage(msg);
+          if (!validation.valid) {
+            return { error: formatValidationFailure(validation.errors) };
+          }
+        }
+        return { messages };
+      }
+
+      const msg: A2UIAgentToRendererMessage = {
+        version: A2UI_PROTOCOL_VERSION,
+        updateDataModel: {
+          surfaceId,
+          ...(input.path !== undefined ? { path: input.path } : {}),
+          value: input.value === undefined ? null : input.value,
+        },
+      };
+      const validation = validateAgentToRendererMessage(msg);
+      if (!validation.valid) {
+        return { error: formatValidationFailure(validation.errors) };
+      }
+      return { messages: [msg] };
+    }
+
+    case "deleteSurface": {
+      const msg: A2UIAgentToRendererMessage = {
+        version: A2UI_PROTOCOL_VERSION,
+        deleteSurface: { surfaceId },
+      };
+      const validation = validateAgentToRendererMessage(msg);
+      if (!validation.valid) {
+        return { error: formatValidationFailure(validation.errors) };
+      }
+      return { messages: [msg] };
+    }
+
+    default:
+      return {
+        error: `Error: Unknown render_component action "${action}". Valid: createSurface, updateComponents, updateDataModel, deleteSurface.`,
+      };
+  }
 }
 
 export function executeRenderComponent(
   input: Record<string, any>,
   groupId: string,
 ): string {
-  const { action, surfaceId } = input;
-
-  if (!surfaceId || typeof surfaceId !== "string") {
-    return "Error: render_component requires a surfaceId string.";
+  const { messages, error } = buildMessageFromInput(input);
+  if (error || !messages) {
+    return error ?? "Error: Failed to build A2UI message.";
   }
 
-  let envelope: A2UIEnvelope;
-
-  switch (action) {
-    case "createSurface": {
-      if (!input.components) {
-        return "Error: createSurface requires a components array (or legacy map).";
-      }
-
-      const components = normaliseComponents(input.components);
-
-      // Validate that a root component exists.
-      const hasRoot = components.some((c) => c["id"] === "root");
-      if (!hasRoot) {
-        return (
-          'Error: createSurface requires a component with id "root". ' +
-          'One component in the array must have {"id":"root"} to serve as the tree root.'
-        );
-      }
-
-      envelope = {
-        version: "v1.0",
-        type: "createSurface",
-        surfaceId,
-        catalogId: A2UI_BASIC_CATALOG_ID,
-        components: components as any,
-        dataModel: input.dataModel,
-        sendDataModel: input.sendDataModel,
-        surfaceProperties: input.surfaceProperties,
-      };
-
-      break;
+  if (isHeadlessMode()) {
+    const sink = getHeadlessA2UISink();
+    if (!sink) {
+      return "Error: A2UI rendering is unavailable in headless mode without an attached renderer sink (pass --a2ui tty|http|webrtc).";
     }
-
-    case "updateComponents": {
-      if (!input.components) {
-        return "Error: updateComponents requires a components array (or legacy map).";
-      }
-
-      const components = normaliseComponents(input.components);
-
-      envelope = {
-        version: "v1.0",
-        type: "updateComponents",
-        surfaceId,
-        components: components as any,
-      };
-
-      break;
+    Promise.resolve(sink({ groupId, messages })).catch((err) => {
+      console.warn("[render_component] Headless A2UI sink error:", err);
+    });
+  } else {
+    for (const envelope of messages) {
+      post({
+        payload: { groupId, envelope },
+        type: "render-component",
+      });
     }
-
-    case "updateDataModel": {
-      // Accept both new spec form (path + value) and deprecated patches map.
-      if (input.patches && typeof input.patches === "object") {
-        // Deprecated: convert first entry to path/value for each key.
-        // We send one message per patch key so the spec envelope is honoured.
-        const entries = Object.entries(
-          input.patches as Record<string, unknown>,
-        );
-        if (entries.length === 0) {
-          return "Error: updateDataModel patches object is empty.";
-        }
-
-        // Post all but the first entry as separate envelopes.
-        for (let i = 1; i < entries.length; i++) {
-          const [p, v] = entries[i];
-          post({
-            payload: {
-              groupId,
-              envelope: {
-                version: "v1.0" as const,
-                type: "updateDataModel" as const,
-                surfaceId,
-                path: p,
-                value: v,
-              },
-            },
-            type: "render-component",
-          });
-        }
-
-        const [firstPath, firstValue] = entries[0];
-        envelope = {
-          version: "v1.0",
-          type: "updateDataModel",
-          surfaceId,
-          path: firstPath,
-          value: firstValue,
-        };
-      } else {
-        // Spec-compliant: path + value
-        envelope = {
-          version: "v1.0",
-          type: "updateDataModel",
-          surfaceId,
-          path: input.path,
-          value: input.value,
-        };
-      }
-
-      break;
-    }
-
-    case "deleteSurface": {
-      envelope = {
-        version: "v1.0",
-        type: "deleteSurface",
-        surfaceId,
-      };
-
-      break;
-    }
-
-    default:
-      return `Error: Unknown render_component action "${action}". Valid: createSurface, updateComponents, updateDataModel, deleteSurface.`;
   }
 
-  post({
-    payload: { groupId, envelope },
-    type: "render-component",
-  });
-
-  return `A2UI surface "${surfaceId}" rendered (action: ${action}).`;
+  if (Array.isArray(input.messages)) {
+    return `A2UI batch rendered (${messages.length} message(s)).`;
+  }
+  return `A2UI surface "${input.surfaceId}" rendered (action: ${input.action}).`;
 }

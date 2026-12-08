@@ -425,7 +425,15 @@ describe("broadcastA2UI (shared surface)", () => {
     const payload = sends[0].note.params as RoomA2UIEnvelope;
     expect(payload.ownerPeerId).toBe("host");
     expect(payload.senderPeerId).toBe("host");
-    expect(payload.envelope).toEqual(envelope);
+    expect(payload.envelope).toEqual({
+      version: "1.0",
+      createSurface: {
+        surfaceId: "surf-1",
+        catalogId:
+          "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        components: [{ id: "root", component: "Text", text: "shared" }],
+      },
+    });
 
     expect(manager.getSurfaceOwner("surf-1")).toBe("host");
   });
@@ -503,7 +511,55 @@ describe("broadcastA2UIAction (shared surface)", () => {
     const payload = sends[0].note.params as RoomA2UIActionEnvelope;
     expect(payload.ownerPeerId).toBe("host");
     expect(payload.senderPeerId).toBe("bob");
-    expect(payload.action.actionId).toBe("increment");
+    expect(
+      (payload.action as any).action?.name ?? (payload.action as any).actionId,
+    ).toBe("increment");
+  });
+});
+
+describe("room-manager canonical v1.0 surfaces & actions", () => {
+  it("broadcasts canonical v1.0 createSurface and routes canonical action back to owner", () => {
+    const { manager, messages } = makeManager("host", ["bob"]);
+    const room = manager.createRoom("Room");
+    manager.handleNotification("bob", ROOM_METHOD.JOIN, {
+      roomId: room.roomId,
+      member: member("bob"),
+    });
+
+    manager.broadcastA2UI(room.roomId, {
+      version: "1.0",
+      createSurface: {
+        surfaceId: "v1_room_surf",
+        components: [{ id: "root", component: "Text", text: "Hi" }],
+      },
+    });
+    expect(manager.getSurfaceOwner("v1_room_surf")).toBe("host");
+
+    manager.handleNotification("bob", ROOM_METHOD.A2UI_ACTION, {
+      roomId: room.roomId,
+      broadcastId: "b_v1",
+      ownerPeerId: "host",
+      senderPeerId: "bob",
+      senderAlias: "Bob",
+      action: {
+        version: "1.0",
+        action: {
+          name: "vote",
+          surfaceId: "v1_room_surf",
+          sourceComponentId: "btn_vote",
+          timestamp: "2026-01-15T12:00:00Z",
+          context: { choice: "A" },
+        },
+      },
+    } as any);
+
+    const trigger = messages.find((m) =>
+      m.content.includes("[A2UI ACTION]"),
+    ) as InboundMessage;
+    expect(trigger).toBeDefined();
+    expect(trigger.content).toContain('surfaceId: "v1_room_surf"');
+    expect(trigger.content).toContain('actionId: "vote"');
+    expect(trigger.content).toContain('firedBy: "Bob"');
   });
 });
 

@@ -1271,5 +1271,44 @@ describe("initControlPlane", () => {
       expect(client2).toBe(client);
       expect(ensureConnectedSpy).toHaveBeenCalledWith(true);
     });
+
+    it("handles render-a2ui command by decoding messages, emitting a2ui-surface, and tracking control-plane surfaceIds", async () => {
+      const { executeClientControlCommand, isControlPlaneA2UISurface } =
+        await import("./init-control-plane.js");
+      const emitted: any[] = [];
+      const mockOrch = {
+        events: {
+          emit: jest.fn((evt: string, data: any) =>
+            emitted.push({ evt, data }),
+          ),
+        },
+      };
+
+      const res = await (executeClientControlCommand as any)(
+        "render-a2ui",
+        {
+          groupId: "br:cli",
+          messages: [
+            {
+              version: "1.0",
+              createSurface: {
+                surfaceId: "cli_surf_1",
+                components: [
+                  { id: "root", component: "Text", text: "From CLI" },
+                ],
+              },
+            },
+          ],
+        },
+        { orchestrator: mockOrch },
+      );
+
+      expect(res.rendered).toBe(1);
+      expect(res.groupId).toBe("br:cli");
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0].evt).toBe("a2ui-surface");
+      expect(emitted[0].data.groupId).toBe("br:cli");
+      expect(isControlPlaneA2UISurface("cli_surf_1")).toBe(true);
+    });
   });
 });

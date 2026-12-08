@@ -114,6 +114,7 @@ import type {
   ToolActivity,
 } from "../subsystems/worker/types.js";
 
+import { getAgentMessageSurfaceId } from "../ui/a2ui/protocol/codec.js";
 import type { A2UIAction } from "../ui/a2ui/types.js";
 
 export type OrchestratorDisplayState =
@@ -1225,10 +1226,15 @@ export class OrchestratorStore {
         void this.ensureGroupExists(db, groupId);
       }
 
+      const targetSurfaceId = getAgentMessageSurfaceId(envelope);
       const messages = this._messages.get();
-      const existingMsgIndex = messages.findIndex((m) =>
-        m.a2uiEnvelopes?.some((e) => e.surfaceId === envelope.surfaceId),
-      );
+      const existingMsgIndex = targetSurfaceId
+        ? messages.findIndex((m) =>
+            m.a2uiEnvelopes?.some(
+              (e) => getAgentMessageSurfaceId(e) === targetSurfaceId,
+            ),
+          )
+        : -1;
 
       if (existingMsgIndex !== -1) {
         const existingMsg = messages[existingMsgIndex];

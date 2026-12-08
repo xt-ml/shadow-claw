@@ -1,4 +1,5 @@
-import type { A2UIAction } from "../../ui/a2ui/types.js";
+import { getActionName } from "../../ui/a2ui/protocol/codec.js";
+import type { A2UIAction, ActionMessage } from "../../ui/a2ui/types.js";
 import { BaseElement, defineElement } from "../shadow-claw-element.js";
 
 export class ShadowClawA2UIInterceptor extends BaseElement {
@@ -22,9 +23,12 @@ export class ShadowClawA2UIInterceptor extends BaseElement {
   #handleAction = (e: Event) => {
     const customEvent = e as CustomEvent<{
       groupId: string;
-      action: A2UIAction;
+      action?: A2UIAction;
+      message?: ActionMessage;
     }>;
-    const actionId = customEvent.detail?.action?.actionId;
+    const actionId = getActionName(
+      customEvent.detail?.message ?? customEvent.detail?.action,
+    );
     if (!actionId) {
       return;
     }

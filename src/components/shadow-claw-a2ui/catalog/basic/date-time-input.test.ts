@@ -92,4 +92,27 @@ describe("renderDateTimeInput", () => {
       "2024-01-01",
     );
   });
+
+  it("supports nested @path binding in DateTimeInput", () => {
+    const spec: DateTimeInputSpec = {
+      id: "dt_v1",
+      component: "DateTimeInput",
+      enableDate: true,
+      value: { "@path": "/trip/depart" } as any,
+    };
+    const ctx = { updateDataModelPointer: jest.fn() } as any;
+    const el = renderDateTimeInput(
+      spec,
+      { dataModel: { trip: { depart: "2026-12-20" } } } as any,
+      ctx,
+    );
+    const input = el.querySelector("input")!;
+    expect(input.value).toBe("2026-12-20");
+    input.value = "2026-12-21";
+    input.dispatchEvent(new Event("input"));
+    expect(ctx.updateDataModelPointer).toHaveBeenCalledWith(
+      "/trip/depart",
+      "2026-12-21",
+    );
+  });
 });

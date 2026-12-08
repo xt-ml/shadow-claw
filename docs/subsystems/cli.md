@@ -266,6 +266,8 @@ npx shadow-claw agent import vercel-labs/agent-skills --skills react-best-practi
 | `-o, --output <file>`                | string  | Write command output to a file instead of stdout                                                            | `undefined`                               |
 | `-f, --file <path>`                  | string  | Attach a local file to `agent run` (repeatable for multiple files)                                          | `undefined`                               |
 | `--max-image-size <MB>`              | number  | Max size in MB for inline base64 (default: `3`). Larger fall back to a text ref. Raise for high-res. photos | `3`                                       |
+| `--a2ui <mode>`                      | string  | Attach headless A2UI renderer sink (`tty`, `http`, `webrtc`, or `none`)                                     | `undefined`                               |
+| `--a2ui-client <id>`                 | string  | Target browser client ID when using `--a2ui http\|webrtc`                                                   | auto-resolved                             |
 | `-q, --quiet`                        | boolean | Suppress all non-error output                                                                               | `false`                                   |
 
 > **First-Run Cache Directory Wizard:** When running the agent without an explicit `--workspace`, `--cache-dir`, or `--tmp` in a directory where no `.cache` or database exists, ShadowClaw prompts interactively (identical to `dev` and `serve`) to let you choose between the current directory (`.cache`), system temporary storage (`tmpdir()`), or a custom path. Pass `-y`, `--yes`, `--tmp`, or `--workspace <dir>` to skip the prompt.
@@ -430,6 +432,22 @@ The headless agent checks credentials in the following order:
 When executing `agent run` with a local model that has not yet been downloaded, ShadowClaw guards against unintentional multi-gigabyte downloads: you must pass `--download` or `--yes` (`-y`) to initiate the download. Otherwise, it aborts immediately with an actionable error.
 
 If credentials are required but missing, or if the LLM provider returns an API error, `agent run` outputs actionable diagnostic messages to `stderr` and terminates with **exit code `1`**, ensuring scripts and CI/CD pipelines fail reliably.
+
+### `shadow-claw a2ui <validate|send|render> [file]`
+
+Validates A2UI v1.0 JSONL/JSON payloads against vendored schemas, sends surfaces to connected browser clients, or renders surfaces directly in any terminal via the zero-dependency `A2UITtyRenderer`:
+
+```bash
+# Validate canonical v1.0 or auto-upgraded payloads (--strict disables legacy upgrade)
+npx shadow-claw a2ui validate surface.jsonl
+cat surface.jsonl | npx shadow-claw a2ui validate - --strict
+
+# Render interactive A2UI surfaces in the terminal (respects NO_COLOR and non-TTY streams)
+npx shadow-claw a2ui render surface.jsonl
+
+# Dispatch A2UI surface to a connected browser over Control Plane HTTP/WebRTC and stream actions back as JSONL
+npx shadow-claw a2ui send surface.jsonl --client <id> --transport http --wait
+```
 
 ### `shadow-claw clients [options]`
 

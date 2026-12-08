@@ -77,3 +77,8 @@ Server-to-server A2A support is opt-in:
 - **Environment Variable:** `SHADOWCLAW_A2A=1` enables the endpoints.
 - **Peer discovery:** The HTTP client can connect to a known A2A endpoint, but the server does not yet maintain a configured peer registry or initiate outbound peer connections.
 - **Authentication:** Inherits server control token (`--control-token` or `SHADOWCLAW_CONTROL_TOKEN`); when configured, incoming requests must supply `x-control-token: <token>` or `Authorization: Bearer <token>`. Discovery (`GET /.well-known/agent-card.json`) remains public per A2A specifications.
+
+### A2UI v1.0 Extension Addendum
+
+- `buildHttpAgentCard()` advertises `https://a2ui.org/a2a-extension/a2ui/v1.0` (`supportedCatalogIds` for Basic and ShadowClaw catalogs) and `application/a2ui+json` input/output modes.
+- `registerA2ARoutes()` allows and forwards `X-A2A-Extensions`, while `A2AHttpServer` and `A2AHttpClient` decode and emit `application/a2ui+json` `DataPart` payloads cleanly (see [A2UI v1.0 Wire & Transports](a2ui-v1-wire-and-transports.md)).

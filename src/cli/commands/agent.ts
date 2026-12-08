@@ -399,23 +399,10 @@ import {
   getModelAttachmentCapabilities,
 } from "../../content/attachment-capabilities.js";
 import { readGroupFileBytes } from "../../storage/read-group-file-bytes.js";
-
-const BROWSER_ONLY_TOOLS = new Set([
-  "ask_user",
-  "attach_file_to_chat",
-  "clear_chat",
-  "create_room",
-  "invite_to_room",
-  "leave_room",
-  "list_components",
-  "list_room_members",
-  "open_file",
-  "render_component",
-  "send_file",
-  "show_toast",
-  "send_notification",
-  "spawn_subagent",
-]);
+import {
+  isToolHeadlessSafe,
+  setHeadlessA2UISink,
+} from "../../config/headless.js";
 
 const DEFAULT_SERVER_GROUP_ID = "server:main";
 
@@ -1021,7 +1008,7 @@ export async function runAgentTools(
   const tools = allTools.map((def) => ({
     name: def.name,
     description: def.description,
-    headlessSafe: !BROWSER_ONLY_TOOLS.has(def.name),
+    headlessSafe: isToolHeadlessSafe(def.name),
     ...(profileToolNames ? { enabled: profileToolNames.has(def.name) } : {}),
   }));
 
@@ -1065,7 +1052,7 @@ export async function runAgentTool(
     return { success: false, error: errorMsg };
   }
 
-  const headlessSafe = !BROWSER_ONLY_TOOLS.has(toolDef.name);
+  const headlessSafe = isToolHeadlessSafe(toolDef.name);
 
   // Resolve raw input: CLI arg → options.input → pre-read stdin → undefined (inspect mode)
   let rawInput = inputArg ?? options.input;
@@ -1639,9 +1626,7 @@ async function resolveToolsAndProfile(
     } catch {}
   }
 
-  const allAvailableTools = allTools.filter(
-    (t) => !BROWSER_ONLY_TOOLS.has(t.name),
-  );
+  const allAvailableTools = allTools.filter((t) => isToolHeadlessSafe(t.name));
 
   let enabledTools = allAvailableTools;
   let profileSystemPromptOverride = null;
@@ -1726,7 +1711,7 @@ async function resolveToolsAndProfile(
     if (matched.customTools && Array.isArray(matched.customTools)) {
       for (const ct of matched.customTools) {
         if (
-          !BROWSER_ONLY_TOOLS.has(ct.name) &&
+          isToolHeadlessSafe(ct.name) &&
           !enabledTools.some((t) => t.name === ct.name)
         ) {
           enabledTools.push(ct);
@@ -2146,6 +2131,53 @@ export async function runAgentRun(
     messageHandlers[message.type]?.(message);
   });
 
+  const a2uiMode =
+    typeof options.a2ui === "string" ? options.a2ui.trim().toLowerCase() : "";
+  let a2uiSinkInstalled = false;
+  if (a2uiMode === "tty") {
+    const { A2UITtyRenderer } = await import("./a2ui-tty-renderer.js");
+    const ttyRenderer = new A2UITtyRenderer({
+      color: options.color,
+    });
+    setHeadlessA2UISink(({ messages }) => {
+      ttyRenderer.processMessages(messages);
+      const rendered = ttyRenderer.renderToString();
+      if (rendered && !options.quiet) {
+        process.stdout.write(`\n${rendered}\n`);
+      }
+    });
+    a2uiSinkInstalled = true;
+  } else if (a2uiMode === "http" || a2uiMode === "webrtc") {
+    const { CliControlClient } = await import("../utils/control-client.js");
+    const ctrlClient = new CliControlClient({
+      host: options.host,
+      port: options.port ? Number(options.port) : undefined,
+      token: options.token,
+      https: options.https,
+      insecure: options.insecure,
+      transport: a2uiMode,
+      cacheDir: options.cacheDir,
+      peerId: options.peerId,
+    });
+    let resolvedClientId: string | undefined =
+      options.a2uiClient || options.client;
+    setHeadlessA2UISink(async ({ groupId: gId, messages }) => {
+      if (!resolvedClientId) {
+        const clients = await ctrlClient.listClients();
+        resolvedClientId = clients?.[0]?.clientId;
+      }
+      if (!resolvedClientId) {
+        console.warn("[Agent --a2ui] No connected control-plane client.");
+        return;
+      }
+      await ctrlClient.sendCommand(resolvedClientId, "render-a2ui", {
+        groupId: gId,
+        messages,
+      });
+    });
+    a2uiSinkInstalled = true;
+  }
+
   let toolResolution;
   try {
     toolResolution = await resolveToolsAndProfile(
@@ -2158,6 +2190,10 @@ export async function runAgentRun(
       options,
     );
   } catch (err: any) {
+    if (a2uiSinkInstalled) {
+      setHeadlessA2UISink(null);
+      a2uiSinkInstalled = false;
+    }
     const errorMsg = err.message || String(err);
     if (!options.quiet) {
       console.error(errorMsg);
@@ -2383,6 +2419,10 @@ export async function runAgentRun(
       console.error(`Error: ${capturedError}`);
     }
   } finally {
+    if (a2uiSinkInstalled) {
+      setHeadlessA2UISink(null);
+      a2uiSinkInstalled = false;
+    }
     process.removeListener("SIGINT", onSigint);
     if (forceExitTimer) {
       clearTimeout(forceExitTimer);

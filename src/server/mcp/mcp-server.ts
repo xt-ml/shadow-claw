@@ -17,6 +17,8 @@ import {
   type JsonRpcSuccess,
   type McpHttpHeaders,
   type McpInputRequiredResult,
+  type McpResourceContent,
+  type McpResourceDescriptor,
   type McpServerCapabilities,
   type McpServerInfo,
   type McpTool,
@@ -25,12 +27,22 @@ import {
   type ServerDiscoverResult,
 } from "./types.js";
 import { getPackageVersion } from "../utils/package-version.js";
+import { decodeRendererToAgentMessage } from "../../ui/a2ui/protocol/codec.js";
+import {
+  A2UI_MIME_TYPE,
+  A2UI_PROTOCOL_VERSION,
+  type A2UIRendererToAgentMessage,
+} from "../../ui/a2ui/types.js";
+import { validateRendererToAgentMessage } from "../../ui/a2ui/utils/validate-a2ui-message.js";
 
 export type McpToolHandler = (
   args: Record<string, unknown>,
   meta?: Record<string, unknown>,
   inputResponses?: Record<string, unknown>,
-) => Promise<McpToolCallResult | { content: any[]; isError?: boolean }>;
+) => Promise<
+  | McpToolCallResult
+  | { content: any[]; isError?: boolean; _meta?: Record<string, unknown> }
+>;
 
 export interface McpServerOptions {
   name?: string;
@@ -44,6 +56,10 @@ export class McpServer {
   private readonly _version: string;
   private readonly _tools: Map<string, McpTool> = new Map();
   private readonly _handlers: Map<string, McpToolHandler> = new Map();
+  private readonly _resources: Map<
+    string,
+    { descriptor: McpResourceDescriptor; content: McpResourceContent }
+  > = new Map();
   private _toolProvider?: () => Promise<McpTool[]> | McpTool[];
 
   constructor(options: McpServerOptions = {}) {
@@ -70,10 +86,107 @@ export class McpServer {
       tools: {
         listChanged: true,
       },
+      resources: {
+        listChanged: false,
+      },
       extensions: {
         "io.modelcontextprotocol/tasks": {},
+        "org.a2ui/ui": {
+          mimeType: A2UI_MIME_TYPE,
+          version: A2UI_PROTOCOL_VERSION,
+        },
       },
     };
+  }
+
+  public registerA2UIResource(
+    uri: string,
+    messages: unknown[],
+    meta: { name?: string; description?: string } = {},
+  ): void {
+    this._resources.set(uri, {
+      descriptor: {
+        uri,
+        name: meta.name || uri,
+        description: meta.description,
+        mimeType: A2UI_MIME_TYPE,
+      },
+      content: {
+        uri,
+        mimeType: A2UI_MIME_TYPE,
+        text: JSON.stringify(messages),
+      },
+    });
+  }
+
+  public registerA2UIActionTools(
+    onEvent: (event: A2UIRendererToAgentMessage) => void | Promise<void>,
+  ): void {
+    const handleRendererEvent = async (
+      args: Record<string, unknown>,
+    ): Promise<{ content: any[]; isError: boolean }> => {
+      const dec = decodeRendererToAgentMessage(args);
+      if (!dec) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: "Invalid A2UI renderer-to-agent payload.",
+            },
+          ],
+        };
+      }
+      const val = validateRendererToAgentMessage(dec.message);
+      if (!val.valid) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: val.errors.map((e) => `${e.path}: ${e.message}`).join("; "),
+            },
+          ],
+        };
+      }
+      await onEvent(dec.message);
+      return {
+        isError: false,
+        content: [{ type: "text", text: "A2UI event processed." }],
+      };
+    };
+
+    this.registerTool(
+      {
+        name: "a2ui_action",
+        description:
+          "Submit a canonical A2UI v1.0 action event from a renderer.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            version: { type: "string" },
+            action: { type: "object" },
+          },
+        },
+      },
+      handleRendererEvent,
+    );
+
+    this.registerTool(
+      {
+        name: "a2ui_error",
+        description:
+          "Report a canonical A2UI v1.0 error event from a renderer.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            version: { type: "string" },
+            error: { type: "object" },
+          },
+        },
+      },
+      handleRendererEvent,
+    );
   }
 
   public registerTool(tool: McpTool, handler?: McpToolHandler): void {
@@ -263,6 +376,7 @@ export class McpServer {
             isError: (rawResult as any).isError || false,
             _meta: {
               "io.modelcontextprotocol/serverInfo": this.serverInfo,
+              ...((rawResult as any)._meta || {}),
             },
           };
           return this._makeSuccess(reqId, completeResult);
@@ -281,6 +395,42 @@ export class McpServer {
             },
           });
         }
+      }
+
+      case "resources/list": {
+        return this._makeSuccess(reqId, {
+          resources: Array.from(this._resources.values()).map(
+            (r) => r.descriptor,
+          ),
+          _meta: {
+            "io.modelcontextprotocol/serverInfo": this.serverInfo,
+          },
+        });
+      }
+
+      case "resources/read": {
+        const uri = request.params?.uri;
+        if (!uri || typeof uri !== "string") {
+          return this._makeError(
+            reqId,
+            MCP_ERROR_CODES.InvalidParams,
+            "Missing required parameter 'uri'",
+          );
+        }
+        const entry = this._resources.get(uri);
+        if (!entry) {
+          return this._makeError(
+            reqId,
+            MCP_ERROR_CODES.InvalidParams,
+            `Resource not found: '${uri}'`,
+          );
+        }
+        return this._makeSuccess(reqId, {
+          contents: [entry.content],
+          _meta: {
+            "io.modelcontextprotocol/serverInfo": this.serverInfo,
+          },
+        });
       }
 
       case "tasks/get": {

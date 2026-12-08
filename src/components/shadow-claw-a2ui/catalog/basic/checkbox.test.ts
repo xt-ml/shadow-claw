@@ -80,4 +80,30 @@ describe("renderCheckBox", () => {
 
     expect(ctx.dispatchAction).toHaveBeenCalledWith("test-action");
   });
+
+  it("supports nested @path binding in CheckBox", () => {
+    const spec: CheckBoxSpec = {
+      id: "cb_v1",
+      component: "CheckBox",
+      label: "Subscribe",
+      value: { "@path": "/prefs/newsletter" } as any,
+    };
+    const ctx = {
+      dispatchAction: jest.fn(),
+      updateDataModelPointer: jest.fn(),
+    } as any;
+    const el = renderCheckBox(
+      spec,
+      { dataModel: { prefs: { newsletter: true } } } as any,
+      ctx,
+    );
+    const input = el.querySelector("input")!;
+    expect(input.checked).toBe(true);
+    input.checked = false;
+    input.dispatchEvent(new Event("change"));
+    expect(ctx.updateDataModelPointer).toHaveBeenCalledWith(
+      "/prefs/newsletter",
+      false,
+    );
+  });
 });

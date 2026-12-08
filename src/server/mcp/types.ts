@@ -65,8 +65,28 @@ export interface McpServerCapabilities {
     listChanged?: boolean;
     [key: string]: unknown;
   };
+  resources?: {
+    subscribe?: boolean;
+    listChanged?: boolean;
+    [key: string]: unknown;
+  };
   extensions?: Record<string, unknown>;
   [key: string]: unknown;
+}
+
+export interface McpResourceDescriptor {
+  uri: string;
+  name: string;
+  description?: string;
+  mimeType: string;
+  _meta?: McpMeta;
+}
+
+export interface McpResourceContent {
+  uri: string;
+  mimeType: string;
+  text?: string;
+  blob?: string;
 }
 
 export interface McpMeta {

@@ -16,15 +16,16 @@ This ensures that whether a response originates from a local agent, a remote pee
 
 When an LLM streams a response, events bubble up from the [StreamAccumulator](../architecture/streaming.md) through the orchestrator to the `AGUIAdapter`.
 
-| Internal Event (EventBus)                   | AG-UI Event Emitted (`shadow-claw-agui-event`)   | Purpose                                                            |
-| ------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------ |
-| `streaming-start`                           | `RUN_STARTED` <br> `TEXT_MESSAGE_START`          | Indicates the agent has begun its response cycle.                  |
-| `streaming-chunk`                           | `TEXT_MESSAGE_CONTENT`                           | Delivers incremental text tokens to the UI.                        |
-| `tool-activity` <br> _(status: running)_    | `TOOL_CALL_START`                                | Notifies the UI that the agent invoked a tool.                     |
-| `tool-activity` <br> _(status: done/error)_ | `TOOL_CALL_END`                                  | Notifies the UI that tool execution completed.                     |
-| `streaming-end`                             | `TEXT_MESSAGE_END`                               | Closes the open text message (often to transition to a tool call). |
-| `streaming-done`                            | `TEXT_MESSAGE_END` (if open) <br> `RUN_FINISHED` | Finalizes the run. The agent has fully completed its turn.         |
-| `streaming-error`                           | `TEXT_MESSAGE_END` (if open) <br> `RUN_ERROR`    | Aborts the run due to an exception.                                |
+| Internal Event (EventBus)                   | AG-UI Event Emitted (`shadow-claw-agui-event`)       | Purpose                                                                   |
+| ------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------- |
+| `streaming-start`                           | `RUN_STARTED` <br> `TEXT_MESSAGE_START`              | Indicates the agent has begun its response cycle.                         |
+| `streaming-chunk`                           | `TEXT_MESSAGE_CONTENT`                               | Delivers incremental text tokens to the UI.                               |
+| `tool-activity` <br> _(status: running)_    | `TOOL_CALL_START`                                    | Notifies the UI that the agent invoked a tool.                            |
+| `tool-activity` <br> _(status: done/error)_ | `TOOL_CALL_END`                                      | Notifies the UI that tool execution completed.                            |
+| `streaming-end`                             | `TEXT_MESSAGE_END`                                   | Closes the open text message (often to transition to a tool call).        |
+| `streaming-done`                            | `TEXT_MESSAGE_END` (if open) <br> `RUN_FINISHED`     | Finalizes the run. The agent has fully completed its turn.                |
+| `streaming-error`                           | `TEXT_MESSAGE_END` (if open) <br> `RUN_ERROR`        | Aborts the run due to an exception.                                       |
+| `a2ui-surface`                              | `ACTIVITY_SNAPSHOT` (`activityType: "a2ui-surface"`) | Emits canonical A2UI v1.0 surface snapshots for external AG-UI frontends. |
 
 ## Data Flow
 

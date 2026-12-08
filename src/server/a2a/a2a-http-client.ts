@@ -19,14 +19,29 @@ import { URL } from "node:url";
 
 import type {
   AgentCard,
+  A2AMessage,
   A2ATask,
+  Part,
   SendMessageRequest,
   SendMessageResponse,
   A2AJsonRpcRequest,
   A2AJsonRpcResponse,
 } from "../../subsystems/channels/peer-protocol.js";
 
-import { A2A_METHOD } from "../../subsystems/channels/peer-protocol.js";
+import {
+  A2A_METHOD,
+  Role,
+  isDataPart,
+} from "../../subsystems/channels/peer-protocol.js";
+import { decodeAgentToRendererMessage } from "../../ui/a2ui/protocol/codec.js";
+import {
+  A2UI_A2A_EXTENSION_URI,
+  A2UI_MIME_TYPE,
+  type A2UIAgentToRendererMessage,
+  type A2UIRendererCapabilities,
+  type A2UIRendererDataModel,
+  type A2UIRendererToAgentMessage,
+} from "../../ui/a2ui/types.js";
 
 import { ulid } from "../../utils/ulid.js";
 import {
@@ -40,12 +55,17 @@ export interface A2AHttpClientOptions {
   token?: string;
   /** Timeout for request/response operations in milliseconds. */
   timeoutMs?: number;
+  /** Advertise A2UI v1.0 extension support via X-A2A-Extensions header. */
+  enableA2UI?: boolean;
+  /** Additional A2A extension URIs to send in X-A2A-Extensions header. */
+  extensions?: string[];
 }
 
 export class A2AHttpClient {
   readonly baseUrl: string;
   private readonly _token?: string;
   private readonly _timeoutMs: number;
+  private readonly _extensions: string[];
   private _cachedAgentCard?: AgentCard;
   /** Returns the most recently discovered AgentCard, if any. */
   get cachedAgentCard(): AgentCard | undefined {
@@ -57,6 +77,11 @@ export class A2AHttpClient {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this._token = options.token;
     this._timeoutMs = options.timeoutMs ?? 30_000;
+    const exts = new Set(options.extensions ?? []);
+    if (options.enableA2UI) {
+      exts.add(A2UI_A2A_EXTENSION_URI);
+    }
+    this._extensions = Array.from(exts);
   }
 
   /**
@@ -69,6 +94,9 @@ export class A2AHttpClient {
     };
     if (this._token) {
       headers["x-control-token"] = this._token;
+    }
+    if (this._extensions.length > 0) {
+      headers["X-A2A-Extensions"] = this._extensions.join(", ");
     }
 
     const res = await this._request({
@@ -107,6 +135,88 @@ export class A2AHttpClient {
   async sendMessage(request: SendMessageRequest): Promise<SendMessageResponse> {
     const res = await this._rpc(A2A_METHOD.SEND_MESSAGE, request);
     return res as SendMessageResponse;
+  }
+
+  /**
+   * Send canonical A2UI v1.0 renderer-to-agent event(s) via A2A DataPart.
+   */
+  async sendA2UIAction(
+    events: A2UIRendererToAgentMessage | A2UIRendererToAgentMessage[],
+    options: {
+      contextId?: string;
+      taskId?: string;
+      capabilities?: A2UIRendererCapabilities;
+      rendererDataModel?: A2UIRendererDataModel;
+    } = {},
+  ): Promise<SendMessageResponse> {
+    const list = Array.isArray(events) ? events : [events];
+    const message: A2AMessage = {
+      messageId: ulid(),
+      role: Role.USER,
+      contextId: options.contextId,
+      taskId: options.taskId,
+      extensions: [A2UI_A2A_EXTENSION_URI],
+      parts: [
+        {
+          data: list,
+          mediaType: A2UI_MIME_TYPE,
+          metadata: { mimeType: A2UI_MIME_TYPE },
+        },
+      ],
+      ...(options.capabilities || options.rendererDataModel
+        ? {
+            metadata: {
+              ...(options.capabilities
+                ? { a2uiRendererCapabilities: options.capabilities }
+                : {}),
+              ...(options.rendererDataModel
+                ? { a2uiRendererDataModel: options.rendererDataModel }
+                : {}),
+            },
+          }
+        : {}),
+    };
+    return await this.sendMessage({ message });
+  }
+
+  /**
+   * Extract decoded canonical A2UI v1.0 agent-to-renderer messages from an A2A Task.
+   */
+  extractA2UIMessagesFromTask(
+    task: A2ATask | undefined,
+  ): A2UIAgentToRendererMessage[] {
+    if (!task) return [];
+    const parts: Part[] = [];
+    if (task.status?.message?.parts) {
+      parts.push(...task.status.message.parts);
+    }
+    for (const msg of task.history ?? []) {
+      if (msg.role === Role.AGENT && msg.parts) {
+        parts.push(...msg.parts);
+      }
+    }
+    for (const art of task.artifacts ?? []) {
+      if (art.parts) {
+        parts.push(...art.parts);
+      }
+    }
+
+    const out: A2UIAgentToRendererMessage[] = [];
+    for (const part of parts) {
+      if (!isDataPart(part)) continue;
+      const isA2UI =
+        part.mediaType === A2UI_MIME_TYPE ||
+        part.metadata?.mimeType === A2UI_MIME_TYPE;
+      if (!isA2UI) continue;
+      const list = Array.isArray(part.data) ? part.data : [part.data];
+      for (const item of list) {
+        const dec = decodeAgentToRendererMessage(item);
+        if (dec) {
+          out.push(dec.message);
+        }
+      }
+    }
+    return out;
   }
 
   /**
@@ -152,6 +262,9 @@ export class A2AHttpClient {
     };
     if (this._token) {
       headers["x-control-token"] = this._token;
+    }
+    if (this._extensions.length > 0) {
+      headers["X-A2A-Extensions"] = this._extensions.join(", ");
     }
 
     let aborted = false;
@@ -284,6 +397,9 @@ export class A2AHttpClient {
     };
     if (this._token) {
       headers["x-control-token"] = this._token;
+    }
+    if (this._extensions.length > 0) {
+      headers["X-A2A-Extensions"] = this._extensions.join(", ");
     }
 
     const res = await this._request({

@@ -252,4 +252,43 @@ describe("A2A HTTP Routes", () => {
     expect(receivedChunks.join("")).toContain("statusUpdate");
     expect(receivedChunks.join("")).toContain(TaskState.COMPLETED);
   });
+
+  it("exposes X-A2A-Extensions in CORS and forwards active extension header on POST /a2a", async () => {
+    const { A2UI_A2A_EXTENSION_URI } = await import("../../ui/a2ui/types.js");
+    const optRes = await makeHttpRequest({
+      method: "OPTIONS",
+      path: "/a2a",
+      port,
+    });
+    expect(optRes.status).toBe(204);
+    expect(optRes.headers["access-control-allow-headers"]).toContain(
+      "X-A2A-Extensions",
+    );
+
+    const postRes = await makeHttpRequest({
+      method: "POST",
+      path: "/a2a",
+      port,
+      headers: {
+        "x-control-token": testToken,
+        "x-a2a-extensions": A2UI_A2A_EXTENSION_URI,
+      },
+      body: {
+        jsonrpc: "2.0",
+        id: "req-a2ui-ext",
+        method: A2A_METHOD.SEND_MESSAGE,
+        params: {
+          message: {
+            messageId: "m-ext-1",
+            role: Role.USER,
+            parts: [{ text: "hello" }],
+          },
+        },
+      },
+    });
+    expect(postRes.status).toBe(200);
+    expect(postRes.headers["x-a2a-extensions"]).toContain(
+      A2UI_A2A_EXTENSION_URI,
+    );
+  });
 });

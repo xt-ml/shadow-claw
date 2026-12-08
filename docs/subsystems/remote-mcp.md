@@ -75,6 +75,10 @@ When a connection is established, ShadowClaw automatically calls `tools/list` to
 
 Discovered tools are registered with the agent's tool registry and appear in `remote_mcp_list_tools` results.
 
+### A2UI Surface Extraction
+
+When remote MCP tools return A2UI payloads via `EmbeddedResource` items (`type: "resource"` with `mimeType: "application/a2ui+json"`) or `_meta["org.a2ui/ui"].messages`, `extractA2UIMessagesFromMcpResult()` (`src/subsystems/mcp/remote-mcp-client.ts`) decodes them to canonical A2UI v1.0 messages for inline chat rendering.
+
 ## Agent Integration
 
 ### `remote_mcp_list_tools`

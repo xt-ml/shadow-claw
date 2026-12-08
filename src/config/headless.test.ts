@@ -2,9 +2,11 @@ import { describe, it, expect, beforeEach } from "@jest/globals";
 
 describe("headless mode flag", () => {
   beforeEach(async () => {
-    // Reset to non-headless before each test
-    const { setHeadlessMode } = await import("./headless.js");
+    // Reset to non-headless and clear A2UI sink before each test
+    const { setHeadlessMode, setHeadlessA2UISink } =
+      await import("./headless.js");
     setHeadlessMode(false);
+    setHeadlessA2UISink(null);
   });
 
   it("isHeadlessMode returns false by default", async () => {
@@ -73,5 +75,52 @@ describe("headless mode flag", () => {
     ];
     const filtered = filterHeadlessTools(input as any);
     expect(filtered.map((t: any) => t.name)).toEqual(["read_file", "bash"]);
+  });
+
+  it("exports A2UI_TOOLS and allows them headlessly when a sink is attached", async () => {
+    const {
+      A2UI_TOOLS,
+      BROWSER_ONLY_TOOLS,
+      filterHeadlessTools,
+      getHeadlessA2UISink,
+      hasHeadlessA2UISink,
+      isToolHeadlessSafe,
+      setHeadlessA2UISink,
+    } = await import("./headless.js");
+
+    expect(A2UI_TOOLS.has("render_component")).toBe(true);
+    expect(A2UI_TOOLS.has("list_components")).toBe(true);
+    expect(A2UI_TOOLS.has("call_renderer_function")).toBe(true);
+    // Still present in BROWSER_ONLY_TOOLS for backwards compatibility
+    expect(BROWSER_ONLY_TOOLS.has("render_component")).toBe(true);
+
+    expect(hasHeadlessA2UISink()).toBe(false);
+    expect(getHeadlessA2UISink()).toBeNull();
+    expect(isToolHeadlessSafe("render_component")).toBe(false);
+
+    const sink = () => {};
+    setHeadlessA2UISink(sink);
+    expect(hasHeadlessA2UISink()).toBe(true);
+    expect(getHeadlessA2UISink()).toBe(sink);
+    expect(isToolHeadlessSafe("render_component")).toBe(true);
+    expect(isToolHeadlessSafe("list_components")).toBe(true);
+    expect(isToolHeadlessSafe("call_renderer_function")).toBe(true);
+    expect(isToolHeadlessSafe("clear_chat")).toBe(false);
+
+    const filtered = filterHeadlessTools([
+      { name: "read_file" },
+      { name: "render_component" },
+      { name: "call_renderer_function" },
+      { name: "clear_chat" },
+    ]);
+    expect(filtered.map((t) => t.name)).toEqual([
+      "read_file",
+      "render_component",
+      "call_renderer_function",
+    ]);
+
+    setHeadlessA2UISink(null);
+    expect(hasHeadlessA2UISink()).toBe(false);
+    expect(isToolHeadlessSafe("render_component")).toBe(false);
   });
 });

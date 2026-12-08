@@ -19,6 +19,7 @@ import { runMcpCommand } from "./commands/mcp.js";
 import { runSkillsIndexCommand } from "./commands/skills-index.js";
 import { resolveCacheDir } from "./utils/resolve-cache-dir.js";
 import { runAgentCommand } from "./commands/agent.js";
+import { runA2UICommand } from "./commands/a2ui.js";
 
 const toolchainRoot = getProjectRoot(import.meta.url);
 
@@ -908,6 +909,41 @@ program
   });
 
 program
+  .command("a2ui <subcommand> [file]")
+  .description(
+    "Validate, send, or render A2UI v1.0 streams (validate | send | render)",
+  )
+  .optionsGroup("Target Options:")
+  .option("--client <id>", "Target browser client ID")
+  .option("--group <groupId>", "Target conversation group ID")
+  .option("--transport <transport>", "Transport: http | webrtc", "http")
+  .option("--host <host>", "Control plane host")
+  .option("--port <port>", "Control plane port")
+  .option("--token <token>", "Control token")
+  .option("--https", "Connect to server via HTTPS", false)
+  .option("-k, --insecure", "Allow self-signed TLS certificates", true)
+  .option("--peer-id <id>", "Custom WebRTC CLI peer ID")
+  .option("--renew-peer-id", "Renew WebRTC CLI peer ID", false)
+  .option("--cache-dir <dir>", "Custom cache directory")
+  .option("--wait", "Stream inbound A2UI actions as JSONL after sending", false)
+  .option(
+    "--strict",
+    "Require strict canonical A2UI v1.0 without auto-upgrade",
+    false,
+  )
+  .option("--no-color", "Disable ANSI color output in TTY renderer")
+  .option(
+    "--non-interactive",
+    "Render surface snapshot without interactive prompt",
+    false,
+  )
+  .option("--timeout <seconds>", "Command timeout in seconds", "30")
+  .option("-q, --quiet", "Suppress non-error status output", false)
+  .action(async (subcommand, file, options) => {
+    await runA2UICommand(subcommand, file, options);
+  });
+
+program
   .command("send-file <file>")
   .description(
     "Transfer a file to a connected peer or client over WebRTC or HTTP",
@@ -1458,6 +1494,11 @@ program
     false,
   )
   .option("--query <query>", "Filter models by search query")
+  .option(
+    "--a2ui <mode>",
+    "Enable A2UI renderer sink in headless mode: tty | http | webrtc | none",
+  )
+  .option("--a2ui-client <id>", "Target client ID for --a2ui http|webrtc")
   .option("-q, --quiet", "Suppress all non-error output", false)
   .action(async (action, args, options) => {
     await runAgentCommand(action, args, options);

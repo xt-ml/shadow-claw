@@ -65,6 +65,7 @@ import { executeUpdateTask } from "../tools/tasks/update-task.js";
 import { executeAskUser } from "../tools/ui/ask-user.js";
 import { executeClearChat } from "../tools/ui/clear-chat.js";
 import { executeGetCurrentTime } from "../tools/ui/get-current-time.js";
+import { executeCallRendererFunction } from "../tools/ui/call-renderer-function.js";
 import { executeJavascript } from "../tools/ui/javascript.js";
 import { executeListComponents } from "../tools/ui/list-components.js";
 import { executeListToolProfiles } from "../tools/ui/list-tool-profiles.js";
@@ -423,6 +424,9 @@ for (const gitName of GIT_TOOL_NAMES) {
 TOOL_HANDLERS.set("list_components", () => executeListComponents());
 TOOL_HANDLERS.set("render_component", (_db, input, groupId) =>
   executeRenderComponent(input, groupId),
+);
+TOOL_HANDLERS.set("call_renderer_function", (_db, input, groupId) =>
+  executeCallRendererFunction(input, groupId),
 );
 TOOL_HANDLERS.set("spawn_subagent", async (_db, input, groupId, options) => {
   if (!options?.invokeContext) {

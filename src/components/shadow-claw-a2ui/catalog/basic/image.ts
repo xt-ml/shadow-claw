@@ -1,5 +1,5 @@
 import { resolveDynamicString } from "../../../../ui/a2ui/utils/resolve-dynamic-string.js";
-import { applyWeight } from "./shared.js";
+import { applyWeight, toDynamicResolveOptions } from "./shared.js";
 
 import type { ImageSpec } from "../../../../ui/a2ui/types.js";
 import type { RenderContext, SurfaceState } from "../../../types.js";
@@ -7,10 +7,15 @@ import type { RenderContext, SurfaceState } from "../../../types.js";
 export function renderImage(
   spec: ImageSpec,
   surface: SurfaceState,
-  ctx: Pick<RenderContext, "resolveMediaUrl">,
+  ctx: Pick<RenderContext, "resolveMediaUrl"> &
+    Partial<
+      Pick<RenderContext, "scopeContext" | "strictV1" | "surfaceCatalogId">
+    >,
 ): HTMLElement {
+  const opts = toDynamicResolveOptions(surface, ctx);
   const img = document.createElement("img");
   img.className = `a2ui__image a2ui__image--${spec.variant ?? "mediumFeature"}`;
+  img.loading = "lazy";
 
   let imageUrl =
     spec.url ??
@@ -18,7 +23,7 @@ export function renderImage(
     (spec as any).source ??
     (spec as any).imageUrl ??
     "";
-  imageUrl = resolveDynamicString(imageUrl, surface.dataModel);
+  imageUrl = resolveDynamicString(imageUrl, surface.dataModel, opts);
 
   const resolvedUrl = ctx.resolveMediaUrl(imageUrl);
   if (resolvedUrl.startsWith("/files/")) {
@@ -28,7 +33,7 @@ export function renderImage(
   }
 
   img.alt = spec.description
-    ? resolveDynamicString(spec.description, surface.dataModel)
+    ? resolveDynamicString(spec.description, surface.dataModel, opts)
     : "";
   img.style.objectFit = spec.fit ?? "fill";
   applyWeight(img, spec.weight);

@@ -20,7 +20,7 @@ export function renderRow(
 
   applyWeight(el, spec.weight);
 
-  renderChildrenList(spec.children, surface, ctx, (childEl) => {
+  renderChildrenList(spec.children, surface, ctx as any, (childEl) => {
     el.appendChild(childEl);
   });
 

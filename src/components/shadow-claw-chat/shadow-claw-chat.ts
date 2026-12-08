@@ -17,6 +17,11 @@ import {
   getModelAttachmentCapabilities,
 } from "../../content/attachment-capabilities.js";
 
+import {
+  forwardControlPlaneA2UIEvent,
+  isControlPlaneA2UISurface,
+} from "../../core/utils/init-control-plane.js";
+import { formatA2UIActionPrompt } from "../../ui/a2ui/utils/format-a2ui-action-prompt.js";
 import { renderMarkdown } from "../../content/markdown.js";
 
 import {
@@ -228,7 +233,7 @@ export class ShadowClawChat extends ShadowClawElement {
         "shadow-claw-a2ui-action",
         async (event: Event) => {
           const customEvent = event as CustomEvent;
-          const { groupId, action } = customEvent.detail;
+          const { groupId, action, message, metadata } = customEvent.detail;
 
           // Shared multi-party room surfaces are owner-authoritative: route the
           // action through the orchestrator, which either processes it locally
@@ -248,24 +253,33 @@ export class ShadowClawChat extends ShadowClawElement {
           if (groupId.startsWith("peer:")) {
             const router = orchestratorStore.orchestrator?.router;
             const channel = router?.findChannel(groupId);
-            if (channel && "sendA2UIAction" in channel) {
+            if (channel && "sendA2UIRendererMessages" in channel) {
+              await (channel as any).sendA2UIRendererMessages(
+                groupId,
+                [message ?? action],
+                metadata,
+              );
+            } else if (channel && "sendA2UIAction" in channel) {
               await (channel as any).sendA2UIAction(groupId, action);
             }
           }
 
+          const surfaceId = message?.action?.surfaceId ?? action?.surfaceId;
+          if (surfaceId && isControlPlaneA2UISurface(surfaceId)) {
+            forwardControlPlaneA2UIEvent({
+              groupId,
+              messages: [message ?? action],
+              metadata,
+            });
+            return;
+          }
+
           // Format and submit the action to our local or remote agent context.
-          const dataModelJson = JSON.stringify(action.dataModel, null, 2);
-          const textContent =
-            `[A2UI ACTION]\n` +
-            `surfaceId: "${action.surfaceId}"\n` +
-            `actionId: "${action.actionId}"\n` +
-            `dataModel:\n${dataModelJson}\n\n` +
-            `Instructions: The user triggered the "${action.actionId}" action on surface "${action.surfaceId}". ` +
-            `The dataModel above contains the current form values. ` +
-            `Use the appropriate tool(s) to fulfill the action based on the actionId and dataModel values. ` +
-            `After you have a result, call render_component with action "updateDataModel" on surfaceId "${action.surfaceId}" ` +
-            `to update the surface (e.g. patch the output field with the result). ` +
-            `Do NOT respond with plain text only — always update the surface via render_component.`;
+          const textContent = formatA2UIActionPrompt(
+            message ?? action,
+            undefined,
+            metadata?.a2uiRendererDataModel,
+          );
           orchestratorStore.sendMessage(textContent, [], action);
         },
       );
@@ -274,26 +288,74 @@ export class ShadowClawChat extends ShadowClawElement {
         "shadow-claw-a2ui-function-response",
         async (event: Event) => {
           const customEvent = event as CustomEvent;
-          const { groupId, response } = customEvent.detail;
+          const { groupId, message, response } = customEvent.detail;
 
-          // Room or Peer routing, similar to a2ui-action.
           if (groupId.startsWith("room:")) {
-            // Function responses from a room are currently not broadcasted natively,
-            // because they are responses to a specific agent's call.
-            // A full implementation would route this back to the caller.
-            // For now, assume single-agent scenarios in rooms.
             return;
           }
 
           if (groupId.startsWith("peer:")) {
             const router = orchestratorStore.orchestrator?.router;
             const channel = router?.findChannel(groupId);
-            if (channel && "sendA2UIAction" in channel) {
-              // reuse sendA2UIAction or similar if it takes raw envelopes
-              // If the channel has a method to send raw envelopes, we should use it.
-              // Assuming sendA2UIAction just sends the object.
+            if (channel && "sendA2UIRendererMessages" in channel && message) {
+              await (channel as any).sendA2UIRendererMessages(groupId, [
+                message,
+              ]);
+            } else if (channel && "sendA2UIAction" in channel) {
               await (channel as any).sendA2UIAction(groupId, response);
             }
+            return;
+          }
+
+          const surfaceId = response?.surfaceId;
+          if (surfaceId && isControlPlaneA2UISurface(surfaceId) && message) {
+            forwardControlPlaneA2UIEvent({ groupId, messages: [message] });
+          }
+        },
+      );
+
+      messagesEl.addEventListener(
+        "shadow-claw-a2ui-call-agent-function",
+        async (event: Event) => {
+          const customEvent = event as CustomEvent;
+          const { groupId, message } = customEvent.detail;
+          if (groupId.startsWith("peer:")) {
+            const router = orchestratorStore.orchestrator?.router;
+            const channel = router?.findChannel(groupId);
+            if (channel && "sendA2UIRendererMessages" in channel && message) {
+              await (channel as any).sendA2UIRendererMessages(groupId, [
+                message,
+              ]);
+            }
+            return;
+          }
+
+          const surfaceId = message?.callAgentFunction?.surfaceId;
+          if (surfaceId && isControlPlaneA2UISurface(surfaceId) && message) {
+            forwardControlPlaneA2UIEvent({ groupId, messages: [message] });
+          }
+        },
+      );
+
+      messagesEl.addEventListener(
+        "shadow-claw-a2ui-error",
+        async (event: Event) => {
+          const customEvent = event as CustomEvent;
+          const { groupId, message } = customEvent.detail;
+          if (groupId.startsWith("peer:")) {
+            const router = orchestratorStore.orchestrator?.router;
+            const channel = router?.findChannel(groupId);
+            if (channel && "sendA2UIRendererMessages" in channel && message) {
+              await (channel as any).sendA2UIRendererMessages(groupId, [
+                message,
+              ]);
+            }
+            return;
+          }
+
+          const surfaceId = message?.error?.surfaceId;
+          if (surfaceId && isControlPlaneA2UISurface(surfaceId) && message) {
+            forwardControlPlaneA2UIEvent({ groupId, messages: [message] });
           }
         },
       );
@@ -1373,8 +1435,12 @@ export class ShadowClawChat extends ShadowClawElement {
               );
               const a2uiEl = document.createElement("shadow-claw-a2ui");
               (a2uiEl as any).groupId = msg.groupId;
-              for (const envelope of msg.a2uiEnvelopes) {
-                (a2uiEl as any).applyEnvelope(envelope);
+              if (typeof (a2uiEl as any).applyMessages === "function") {
+                (a2uiEl as any).applyMessages(msg.a2uiEnvelopes);
+              } else {
+                for (const envelope of msg.a2uiEnvelopes) {
+                  (a2uiEl as any).applyEnvelope(envelope);
+                }
               }
 
               interceptorEl.appendChild(a2uiEl);

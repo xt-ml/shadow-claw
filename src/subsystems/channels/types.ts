@@ -1,5 +1,5 @@
 import type { MessageAttachment } from "../../content/types.js";
-import type { A2UIAction, A2UIEnvelope } from "../../ui/a2ui/types.js";
+import type { A2UIAction, A2UIAnyAgentMessage } from "../../ui/a2ui/types.js";
 
 export type ChannelDisplayCallback = (
   groupId: string,
@@ -45,7 +45,7 @@ export interface InboundMessage {
   timestamp: number;
   channel: ChannelType;
   attachments?: MessageAttachment[];
-  a2uiEnvelopes?: A2UIEnvelope[];
+  a2uiEnvelopes?: A2UIAnyAgentMessage[];
   a2uiAction?: A2UIAction;
   contextId?: string;
   taskId?: string;

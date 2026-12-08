@@ -449,7 +449,8 @@ describe("PeerJsChannel", () => {
               role: "agent",
               parts: [
                 expect.objectContaining({
-                  kind: "a2ui",
+                  kind: "data",
+                  metadata: { mimeType: "application/a2ui+json" },
                 }),
               ],
             }),
@@ -473,7 +474,8 @@ describe("PeerJsChannel", () => {
               role: "user",
               parts: [
                 expect.objectContaining({
-                  kind: "a2ui-action",
+                  kind: "data",
+                  metadata: { mimeType: "application/a2ui+json" },
                 }),
               ],
             }),

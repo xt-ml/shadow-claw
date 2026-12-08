@@ -1,7 +1,22 @@
-import type { A2UIComponentSpec, TextFieldSpec } from "../ui/a2ui/types.js";
+import type {
+  A2UIComponentSpec,
+  A2UIFunctionCall,
+  A2UIScopeContext,
+  TextFieldSpec,
+} from "../ui/a2ui/types.js";
 
 export type AttachModalOverlayFn = (overlay: HTMLElement) => void;
 export type DispatchActionFn = (actionId: string) => void;
+export type DispatchActionMetaFn = (eventSpec: {
+  name: string;
+  sourceComponentId: string;
+  context?: Record<string, unknown>;
+  userMessage?: unknown;
+}) => void;
+export type ExecuteFunctionCallFn = (
+  call: A2UIFunctionCall,
+  isUserActivation?: boolean,
+) => unknown;
 
 export type PageHeaderLikeElement = HTMLElement & {
   isMainCollapsed?: () => boolean;
@@ -14,10 +29,11 @@ export type ProviderHelpType =
   | "provider-unreachable"
   | "rate-limited";
 
-export interface ScopeContext {
+export interface ScopeContext extends A2UIScopeContext {
   arrayPath: string;
   index: number;
   itemValue: unknown;
+  parentScope?: ScopeContext;
 }
 
 export type RenderComponentFn = (
@@ -63,10 +79,15 @@ export interface PdfFile {
 export interface RenderContext {
   renderComponent: RenderComponentFn;
   dispatchAction: DispatchActionFn;
+  dispatchActionMeta?: DispatchActionMetaFn;
+  executeFunctionCall?: ExecuteFunctionCallFn;
   updateDataModelKey: UpdateDataModelKeyFn;
   updateDataModelPointer: UpdateDataModelPointerFn;
   resolveMediaUrl: ResolveMediaUrlFn;
   attachModalOverlay?: AttachModalOverlayFn;
+  scopeContext?: ScopeContext;
+  strictV1?: boolean;
+  surfaceCatalogId?: string;
 }
 
 export interface ResolveConnectionTestAuthInput {
@@ -79,6 +100,8 @@ export interface ResolveConnectionTestAuthInput {
 
 export interface SurfaceState {
   surfaceId: string;
+  catalogId?: string;
+  strictV1?: boolean;
   components: Record<string, A2UIComponentSpec>;
   dataModel: Record<string, unknown>;
   rootComponentId: string;

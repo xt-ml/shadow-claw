@@ -15,7 +15,11 @@
  * - https://docs.ag-ui.com/concepts/events
  */
 
-import type { A2UIAction, A2UIEnvelope } from "../../ui/a2ui/types.js";
+import type {
+  A2UIAction,
+  A2UIAnyAgentMessage,
+  A2UIAnyRendererMessage,
+} from "../../ui/a2ui/types.js";
 import type { RoomMember } from "./types.js";
 
 // =============================================================================
@@ -368,6 +372,15 @@ export interface AGUIMessagesSnapshot {
   timestamp?: number;
 }
 
+export interface AGUIActivitySnapshot {
+  type: "ACTIVITY_SNAPSHOT";
+  messageId: string;
+  activityType: string;
+  content: Record<string, unknown>;
+  replace?: boolean;
+  timestamp?: number;
+}
+
 // --- Custom ---
 
 export interface AGUICustomEvent {
@@ -394,6 +407,7 @@ export type AGUIEvent =
   | AGUIStateSnapshot
   | AGUIStateDelta
   | AGUIMessagesSnapshot
+  | AGUIActivitySnapshot
   | AGUICustomEvent;
 
 // =============================================================================
@@ -572,8 +586,8 @@ export interface RoomA2UIEnvelope {
   ownerPeerId: string;
   /** The peer that emitted this notification. */
   senderPeerId: string;
-  /** The A2UI surface envelope (createSurface / updateDataModel / …). */
-  envelope: A2UIEnvelope;
+  /** The A2UI surface envelope (canonical v1.0 or legacy). */
+  envelope: A2UIAnyAgentMessage;
 }
 
 /**
@@ -589,8 +603,8 @@ export interface RoomA2UIActionEnvelope {
   /** The peer that fired the action. */
   senderPeerId: string;
   senderAlias?: string;
-  /** The A2UI action (surfaceId, actionId, dataModel). */
-  action: A2UIAction;
+  /** The A2UI action (canonical v1.0 ActionMessage or legacy A2UIAction). */
+  action: A2UIAction | A2UIAnyRendererMessage;
 }
 
 // =============================================================================

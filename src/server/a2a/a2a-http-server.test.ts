@@ -192,4 +192,92 @@ describe("A2AHttpServer", () => {
     expect(res.error).toBeUndefined();
     expect(res.id).toBeNull();
   });
+
+  it("extracts inbound A2UI DataParts and allows taskExecutor to emit A2UI DataPart surfaces", async () => {
+    const { A2UI_A2A_EXTENSION_URI, A2UI_MIME_TYPE } =
+      await import("../../ui/a2ui/types.js");
+
+    let receivedCtx: any = null;
+    const customServer = new A2AHttpServer({
+      agentCard,
+      taskStore,
+      taskExecutor: async (_task, emitStatus, ctx) => {
+        receivedCtx = ctx;
+        emitStatus(TaskState.WORKING);
+        emitStatus(TaskState.COMPLETED, {
+          messageId: "agent-a2ui-1",
+          role: Role.AGENT,
+          parts: [
+            {
+              data: [
+                {
+                  version: "1.0",
+                  createSurface: {
+                    surfaceId: "http_surf_1",
+                    components: [
+                      { id: "root", component: "Text", text: "Server UI" },
+                    ],
+                  },
+                },
+              ],
+              mediaType: A2UI_MIME_TYPE,
+              metadata: { mimeType: A2UI_MIME_TYPE },
+            },
+          ],
+        });
+      },
+    });
+
+    const res = await customServer.handleRequest(
+      {
+        jsonrpc: "2.0",
+        id: "req-a2ui-1",
+        method: A2A_METHOD.SEND_MESSAGE,
+        params: {
+          message: {
+            messageId: "m-a2ui-action",
+            role: Role.USER,
+            parts: [
+              {
+                data: [
+                  {
+                    version: "1.0",
+                    action: {
+                      name: "ping",
+                      surfaceId: "http_surf_1",
+                      sourceComponentId: "btn",
+                      timestamp: "2026-01-01T00:00:00Z",
+                      context: { ok: true },
+                    },
+                  },
+                ],
+                mediaType: A2UI_MIME_TYPE,
+                metadata: { mimeType: A2UI_MIME_TYPE },
+              },
+            ],
+            metadata: {
+              a2uiRendererCapabilities: { version: "1.0" },
+              a2uiRendererDataModel: {
+                version: "1.0",
+                surfaces: { http_surf_1: { x: 1 } },
+              },
+            },
+          },
+        },
+      },
+      { extensions: [A2UI_A2A_EXTENSION_URI] },
+    );
+
+    expect(res.error).toBeUndefined();
+    expect(receivedCtx?.a2uiActive).toBe(true);
+    expect(receivedCtx?.a2uiMessages).toHaveLength(1);
+    expect(receivedCtx?.a2uiMessages[0].action.name).toBe("ping");
+    expect(receivedCtx?.a2uiRendererDataModel?.surfaces?.http_surf_1).toEqual({
+      x: 1,
+    });
+    const result = res.result as any;
+    expect(result.task.status.message.parts[0].metadata.mimeType).toBe(
+      A2UI_MIME_TYPE,
+    );
+  });
 });

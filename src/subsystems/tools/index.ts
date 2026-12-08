@@ -19,7 +19,11 @@ import { remote_mcp_call_tool, remote_mcp_list_tools } from "./mcp.js";
 import { list_tool_profiles, manage_tools } from "./manage-tools.js";
 import { update_memory } from "./memory.js";
 import { send_notification, show_toast } from "./notifications.js";
-import { list_components, render_component } from "./a2ui.js";
+import {
+  call_renderer_function,
+  list_components,
+  render_component,
+} from "./a2ui.js";
 import { spawn_subagent } from "./subagent.js";
 import { get_current_time } from "./time.js";
 import {
@@ -154,6 +158,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   invite_to_room,
   javascript,
   leave_room,
+  call_renderer_function,
   list_components,
   list_files,
   list_peers,

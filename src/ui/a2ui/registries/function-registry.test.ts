@@ -36,4 +36,47 @@ describe("function-registry", () => {
   it("provides globalFunctionRegistry instance", () => {
     expect(globalFunctionRegistry).toBeInstanceOf(FunctionRegistry);
   });
+
+  it("enforces allowedCallers boundaries and requiresUserActivation", () => {
+    const registry = new FunctionRegistry();
+    registry.register({
+      name: "clientSecret",
+      allowedCallers: "rendererOnly",
+      evaluate: () => "ok",
+    });
+    registry.register({
+      name: "openExternal",
+      allowedCallers: "rendererOrAgent",
+      requiresUserActivation: true,
+      evaluate: () => "opened",
+    });
+
+    expect(() =>
+      registry.execute("clientSecret", {}, { dataModel: {}, caller: "agent" }),
+    ).toThrow("INVALID_FUNCTION_CALL");
+
+    expect(
+      registry.execute(
+        "clientSecret",
+        {},
+        { dataModel: {}, caller: "renderer" },
+      ),
+    ).toBe("ok");
+
+    expect(() =>
+      registry.execute(
+        "openExternal",
+        {},
+        { dataModel: {}, caller: "renderer", isUserActivation: false },
+      ),
+    ).toThrow("EXPRESSION_ERROR");
+
+    expect(
+      registry.execute(
+        "openExternal",
+        {},
+        { dataModel: {}, caller: "renderer", isUserActivation: true },
+      ),
+    ).toBe("opened");
+  });
 });

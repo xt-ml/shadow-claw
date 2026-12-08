@@ -193,4 +193,33 @@ export const controlPaths: Record<string, OpenApiPathItem> = {
       },
     },
   },
+  "/api/control/a2ui/events": {
+    get: {
+      tags: ["Control Plane"],
+      summary: "A2UI Client Events SSE Stream",
+      description:
+        "Subscribes to inbound A2UI renderer-to-agent events (actions, RPC responses, errors) emitted by connected clients over text/event-stream.",
+      security: [{ ControlTokenAuth: [] }, { BearerAuth: [] }],
+      parameters: [
+        {
+          name: "clientId",
+          in: "query",
+          description: "Optional client ID filter for streamed A2UI events",
+          required: false,
+          schema: { type: "string" },
+        },
+      ],
+      responses: {
+        "200": {
+          description: "Active A2UI SSE event stream",
+          content: {
+            "text/event-stream": {
+              schema: { type: "string" },
+            },
+          },
+        },
+        "401": { description: "Unauthorized" },
+      },
+    },
+  },
 };

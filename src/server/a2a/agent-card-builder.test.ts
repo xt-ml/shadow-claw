@@ -4,9 +4,15 @@ import {
   A2A_HTTP_PROTOCOL_BINDING,
 } from "./agent-card-builder.js";
 import { A2A_PROTOCOL_VERSION } from "../../subsystems/channels/peer-protocol.js";
+import {
+  A2UI_A2A_EXTENSION_URI,
+  A2UI_BASIC_CATALOG_ID,
+  A2UI_MIME_TYPE,
+  A2UI_SHADOWCLAW_CATALOG_ID,
+} from "../../ui/a2ui/types.js";
 
 describe("A2A HTTP Agent Card Builder", () => {
-  it("builds an AgentCard with default values for HTTP JSON-RPC binding", () => {
+  it("builds an AgentCard with default values and A2UI v1.0 extension for HTTP JSON-RPC binding", () => {
     const card = buildHttpAgentCard({
       baseUrl: "http://127.0.0.1:4000",
       name: "ShadowClaw Node 1",
@@ -21,12 +27,30 @@ describe("A2A HTTP Agent Card Builder", () => {
       protocolBinding: A2A_HTTP_PROTOCOL_BINDING,
       protocolVersion: A2A_PROTOCOL_VERSION,
     });
-    expect(card.capabilities).toEqual({
-      streaming: true,
-      pushNotifications: false,
-    });
-    expect(card.defaultInputModes).toEqual(["text/plain", "application/json"]);
-    expect(card.defaultOutputModes).toEqual(["text/plain", "application/json"]);
+    expect(card.capabilities.streaming).toBe(true);
+    expect(card.capabilities.pushNotifications).toBe(false);
+    expect(card.capabilities.extensions).toEqual([
+      expect.objectContaining({
+        uri: A2UI_A2A_EXTENSION_URI,
+        params: {
+          supportedCatalogIds: [
+            A2UI_BASIC_CATALOG_ID,
+            A2UI_SHADOWCLAW_CATALOG_ID,
+          ],
+          acceptsInlineCatalogs: false,
+        },
+      }),
+    ]);
+    expect(card.defaultInputModes).toEqual([
+      "text/plain",
+      "application/json",
+      A2UI_MIME_TYPE,
+    ]);
+    expect(card.defaultOutputModes).toEqual([
+      "text/plain",
+      "application/json",
+      A2UI_MIME_TYPE,
+    ]);
     expect(card.skills).toEqual([]);
   });
 

@@ -125,6 +125,21 @@ export class ControlPlaneClient {
     this._handlers.delete(action);
   }
 
+  public sendA2UIEvent(payload: {
+    groupId?: string;
+    messages: unknown[];
+    metadata?: Record<string, unknown>;
+  }): void {
+    this._sendMessage({
+      id: ulid(),
+      type: "a2ui:event",
+      payload: {
+        clientId: this._clientId,
+        ...payload,
+      },
+    });
+  }
+
   public getState(): "disconnected" | "connecting" | "connected" {
     return this._state;
   }

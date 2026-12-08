@@ -1,5 +1,8 @@
 import { registerBasicFunctions } from "../registries/basic-functions.js";
-import { evaluateCheckRule } from "./evaluate-check-rule.js";
+import {
+  evaluateCheckRule,
+  evaluateCheckRuleDetailed,
+} from "./evaluate-check-rule.js";
 
 import type { CheckRule } from "../types.js";
 
@@ -83,5 +86,46 @@ describe("evaluateCheckRule", () => {
     };
     expect(evaluateCheckRule(rule, { age: 17 })).toBe("Age out of range");
     expect(evaluateCheckRule(rule, { age: 25 })).toBeNull();
+  });
+
+  it("evaluates v1.0 CheckRule { condition, message } and ValidationResult", () => {
+    const v1Rule = {
+      condition: {
+        "@call": "required",
+        args: { value: { "@path": "/email" } },
+      },
+      message: "Email required",
+    };
+    expect(evaluateCheckRule(v1Rule as any, { email: "" })).toBe(
+      "Email required",
+    );
+    expect(evaluateCheckRule(v1Rule as any, { email: "a@b.com" })).toBeNull();
+
+    const detailed = evaluateCheckRuleDetailed(v1Rule as any, { email: "" });
+    expect(detailed).toEqual({
+      valid: false,
+      code: "REQUIRED",
+      message: "Email required",
+      severity: "error",
+    });
+
+    // Dynamic ValidationResult message fallback
+    const dynamicRule = {
+      condition: { "@path": "/checkState" },
+      message: "Fallback warning",
+    };
+    expect(
+      evaluateCheckRuleDetailed(dynamicRule as any, {
+        checkState: {
+          valid: false,
+          message: "Server rule failed",
+          severity: "warning",
+        },
+      }),
+    ).toEqual({
+      valid: false,
+      message: "Server rule failed",
+      severity: "warning",
+    });
   });
 });

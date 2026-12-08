@@ -15,7 +15,18 @@ import { ulid } from "../../utils/ulid.js";
 
 import type { DataConnection, Peer, PeerError } from "peerjs";
 import type { MessageAttachment } from "../../content/types.js";
-import type { A2UIAction, A2UIEnvelope } from "../../ui/a2ui/types.js";
+import {
+  decodeAgentToRendererMessage,
+  decodeRendererToAgentMessage,
+  getDefaultRendererCapabilities,
+} from "../../ui/a2ui/protocol/codec.js";
+import {
+  A2UI_MIME_TYPE,
+  type A2UIAction,
+  type A2UIAnyAgentMessage,
+  type A2UIAnyRendererMessage,
+  type A2UIRendererDataModel,
+} from "../../ui/a2ui/types.js";
 import type {
   Channel,
   ChannelMessageCallback,
@@ -753,9 +764,13 @@ export class PeerJsChannel implements Channel {
   }
 
   /**
-   * Send an A2UI surface envelope to a peer as a `kind: "a2ui"` A2A part.
+   * Send one or more A2UI surface envelopes to a peer as an A2A v1.0 `DataPart`
+   * with `metadata: { mimeType: "application/a2ui+json" }`.
    */
-  async sendA2UI(groupId: string, envelope: A2UIEnvelope): Promise<void> {
+  async sendA2UI(
+    groupId: string,
+    envelopeOrMessages: A2UIAnyAgentMessage | A2UIAnyAgentMessage[],
+  ): Promise<void> {
     const remotePeerId = groupId.replace(/^peer:/, "");
     const conn = this._getOrOpenConnection(remotePeerId);
 
@@ -767,6 +782,14 @@ export class PeerJsChannel implements Channel {
       return;
     }
 
+    const inputList = Array.isArray(envelopeOrMessages)
+      ? envelopeOrMessages
+      : [envelopeOrMessages];
+    const encodedList = inputList.map((item) => {
+      const dec = decodeAgentToRendererMessage(item);
+      return dec ? dec.message : item;
+    });
+
     try {
       await this._waitForOpen(conn);
 
@@ -777,7 +800,13 @@ export class PeerJsChannel implements Channel {
         params: {
           message: {
             role: "agent",
-            parts: [{ kind: "a2ui", envelope }],
+            parts: [
+              {
+                kind: "data",
+                data: encodedList,
+                metadata: { mimeType: A2UI_MIME_TYPE },
+              },
+            ],
           },
         },
       };
@@ -788,42 +817,73 @@ export class PeerJsChannel implements Channel {
   }
 
   /**
-   * Send an A2UI action back to the peer (fired when the local user interacts
-   * with a rendered surface — e.g. clicks a Button).
+   * Send renderer-to-agent A2UI messages (`action`, `rendererFunctionResponse`,
+   * `callAgentFunction`, `error`) to a peer as an A2A v1.0 `DataPart`.
    */
-  async sendA2UIAction(groupId: string, action: A2UIAction): Promise<void> {
+  async sendA2UIRendererMessages(
+    groupId: string,
+    messages: Array<A2UIAnyRendererMessage | A2UIAction | unknown>,
+    metadata?: Record<string, unknown>,
+  ): Promise<void> {
     const remotePeerId = groupId.replace(/^peer:/, "");
     const conn = this._getOrOpenConnection(remotePeerId);
 
     if (!conn) {
       console.warn(
-        `PeerJsChannel.sendA2UIAction: no connection available for ${remotePeerId}`,
+        `PeerJsChannel.sendA2UIRendererMessages: no connection available for ${remotePeerId}`,
       );
-
       return;
     }
+
+    const encodedList = messages.map((item) => {
+      const dec = decodeRendererToAgentMessage(item);
+      return dec ? dec.message : item;
+    });
+
+    const msgMetadata: Record<string, unknown> = {
+      a2uiRendererCapabilities: getDefaultRendererCapabilities(),
+      ...(metadata ?? {}),
+    };
 
     try {
       await this._waitForOpen(conn);
 
-      const actionEnvelope = {
+      conn.send({
         jsonrpc: "2.0",
         method: "message/send",
         id: ulid(),
         params: {
           message: {
             role: "user",
-            parts: [{ kind: "a2ui-action", action }],
+            metadata: msgMetadata,
+            parts: [
+              {
+                kind: "data",
+                data: encodedList,
+                metadata: { mimeType: A2UI_MIME_TYPE },
+              },
+            ],
           },
         },
-      };
-      conn.send(actionEnvelope);
+      });
     } catch (err) {
       console.error(
-        `PeerJsChannel.sendA2UIAction: failed for ${remotePeerId}:`,
+        `PeerJsChannel.sendA2UIRendererMessages: failed for ${remotePeerId}:`,
         err,
       );
     }
+  }
+
+  /**
+   * Send an A2UI action back to the peer (fired when the local user interacts
+   * with a rendered surface — e.g. clicks a Button).
+   */
+  async sendA2UIAction(
+    groupId: string,
+    action: A2UIAction | A2UIAnyRendererMessage,
+    metadata?: Record<string, unknown>,
+  ): Promise<void> {
+    await this.sendA2UIRendererMessages(groupId, [action], metadata);
   }
 
   // ---------------------------------------------------------------------------
@@ -1092,6 +1152,9 @@ export class PeerJsChannel implements Channel {
           this._processInboundA2AEnvelope(
             remotePeerId,
             params.message.parts,
+            undefined,
+            undefined,
+            params.message.metadata,
           ).catch((err) =>
             console.error(
               "PeerJsChannel: failed to process inbound A2A envelope",
@@ -1121,12 +1184,17 @@ export class PeerJsChannel implements Channel {
       [A2A_STREAM_METHOD.ARTIFACT_UPDATE]: () => {},
       "message/send": (p, params: any) => {
         if (params?.message?.parts && Array.isArray(params.message.parts)) {
-          this._processInboundA2AEnvelope(p, params.message.parts).catch(
-            (err) =>
-              console.error(
-                "PeerJsChannel: failed to process inbound A2A envelope",
-                err,
-              ),
+          this._processInboundA2AEnvelope(
+            p,
+            params.message.parts,
+            undefined,
+            undefined,
+            params.message.metadata,
+          ).catch((err) =>
+            console.error(
+              "PeerJsChannel: failed to process inbound A2A envelope",
+              err,
+            ),
           );
         }
       },
@@ -1185,6 +1253,7 @@ export class PeerJsChannel implements Channel {
         params.message.parts,
         response.task?.id,
         response.task?.contextId,
+        params.message.metadata,
       ).catch((err) =>
         console.error("PeerJsChannel: failed to process A2A SendMessage", err),
       );
@@ -1921,13 +1990,16 @@ export class PeerJsChannel implements Channel {
     parts: any[],
     taskId?: string,
     contextId?: string,
+    messageMetadata?: Record<string, unknown>,
   ): Promise<void> {
     const groupId = `peer:${remotePeerId}`;
 
     let text = "";
     const inboundAttachments: MessageAttachment[] = [];
-    const a2uiEnvelopes: A2UIEnvelope[] = [];
+    const a2uiEnvelopes: A2UIAnyAgentMessage[] = [];
     let a2uiAction: A2UIAction | undefined;
+    const rendererDataModel = messageMetadata?.["a2uiRendererDataModel"] as
+      A2UIRendererDataModel | undefined;
 
     // The sender has already transmitted the raw binary buffers sequentially and
     // saved them into OPFS in `_handleInboundData`. Here we just compile the metadata
@@ -1972,9 +2044,40 @@ export class PeerJsChannel implements Channel {
           size: part.size || 0,
         });
       } else if (part.kind === "a2ui" && part.envelope) {
-        a2uiEnvelopes.push(part.envelope as A2UIEnvelope);
+        a2uiEnvelopes.push(part.envelope as A2UIAnyAgentMessage);
       } else if (part.kind === "a2ui-action" && part.action) {
         a2uiAction = part.action as A2UIAction;
+      } else if (
+        (part.kind === "data" || (!part.kind && "data" in part)) &&
+        (part.metadata?.mimeType === A2UI_MIME_TYPE ||
+          part.mediaType === A2UI_MIME_TYPE) &&
+        Array.isArray(part.data)
+      ) {
+        for (const item of part.data) {
+          const agentDec = decodeAgentToRendererMessage(item);
+          if (agentDec) {
+            a2uiEnvelopes.push(agentDec.message);
+            continue;
+          }
+          const rendDec = decodeRendererToAgentMessage(item);
+          if (rendDec && "action" in rendDec.message) {
+            const act = rendDec.message.action;
+            const dm =
+              rendererDataModel?.surfaces?.[act.surfaceId] ??
+              rendDec.dataModel ??
+              {};
+            a2uiAction = {
+              type: "a2ui-action",
+              surfaceId: act.surfaceId,
+              actionId: act.name,
+              dataModel: dm,
+              sourceComponentId: act.sourceComponentId,
+              timestamp: act.timestamp,
+              context: act.context,
+              ...(act.userMessage ? { userMessage: act.userMessage } : {}),
+            };
+          }
+        }
       }
     }
 

@@ -22,9 +22,14 @@ import type {
   AGUITextMessageEnd,
   AGUIToolCallStart,
   AGUIToolCallEnd,
+  AGUIActivitySnapshot,
 } from "../subsystems/channels/peer-protocol.js";
 
 import { ulid } from "../utils/ulid.js";
+import {
+  decodeAgentToRendererMessage,
+  getAgentMessageSurfaceId,
+} from "./a2ui/protocol/codec.js";
 
 // =============================================================================
 // Types
@@ -64,6 +69,7 @@ export class AGUIAdapter {
     this._listen("streaming-done", this._onStreamingDone);
     this._listen("streaming-error", this._onStreamingError);
     this._listen("tool-activity", this._onToolActivity);
+    this._listen("a2ui-surface", this._onA2UISurface);
   }
 
   /** Stop listening and clean up. */
@@ -259,5 +265,38 @@ export class AGUIAdapter {
         } satisfies AGUIToolCallEnd);
       }
     }
+  };
+
+  private _onA2UISurface = ({
+    groupId,
+    envelope,
+    messages,
+  }: {
+    groupId: string;
+    envelope?: unknown;
+    messages?: unknown[];
+  }): void => {
+    const rawList = Array.isArray(messages)
+      ? messages
+      : envelope !== undefined
+        ? [envelope]
+        : [];
+    const normalized = rawList
+      .map((item) => decodeAgentToRendererMessage(item)?.message)
+      .filter((m): m is NonNullable<typeof m> => Boolean(m));
+    if (normalized.length === 0) return;
+
+    const surfaceId = getAgentMessageSurfaceId(normalized[0]) ?? "";
+    this._emit(groupId, {
+      type: "ACTIVITY_SNAPSHOT",
+      messageId: ulid(),
+      activityType: "a2ui-surface",
+      content: {
+        surfaceId,
+        messages: normalized,
+      },
+      replace: true,
+      timestamp: Date.now(),
+    } satisfies AGUIActivitySnapshot);
   };
 }

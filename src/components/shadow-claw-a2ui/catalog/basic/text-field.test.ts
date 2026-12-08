@@ -111,4 +111,35 @@ describe("renderTextField", () => {
 
     expect(ctx.updateDataModelKey).toHaveBeenCalledWith(spec, "Jane");
   });
+
+  it("supports @path binding, placeholder, and @checks validation display", () => {
+    const spec: TextFieldSpec = {
+      id: "email_f",
+      component: "TextField",
+      label: "Email",
+      placeholder: "you@example.com",
+      value: { "@path": "/user/email" } as any,
+      "@checks": [
+        {
+          condition: {
+            "@call": "required",
+            args: { value: { "@path": "/user/email" } },
+          },
+          message: "Email is required",
+        },
+      ],
+    } as any;
+
+    const el = renderTextField(
+      spec,
+      { surfaceId: "s1", dataModel: { user: { email: "" } } } as any,
+      { updateDataModelKey: jest.fn() } as any,
+    );
+    const inp = el.querySelector("input")!;
+    expect(inp.placeholder).toBe("you@example.com");
+    expect(inp.getAttribute("aria-invalid")).toBe("true");
+    expect(el.querySelector(".a2ui__validation--error")?.textContent).toBe(
+      "Email is required",
+    );
+  });
 });

@@ -1404,3 +1404,148 @@ export const Modal: Story = {
       dataModel: {},
     }),
 };
+
+export const V1CanonicalFormWithChecks: Story = {
+  render: () =>
+    renderA2UIEnvelope({
+      version: "1.0",
+      createSurface: {
+        surfaceId: "story_v1_checks",
+        catalogId:
+          "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        sendDataModel: true,
+        components: [
+          {
+            id: "root",
+            component: "Column",
+            children: ["hdr", "email_field", "submit_btn"],
+          },
+          {
+            id: "hdr",
+            component: "Text",
+            text: "## A2UI v1.0 Canonical Form",
+          },
+          {
+            id: "email_field",
+            component: "TextField",
+            label: "Contact Email",
+            value: { "@path": "/email" },
+            "@accessibility": { label: "Contact email address" },
+            "@checks": [
+              {
+                condition: {
+                  "@call": "required",
+                  args: { value: { "@path": "/email" } },
+                },
+                message: "Email is required.",
+              },
+            ],
+          },
+          {
+            id: "submit_btn",
+            component: "Button",
+            child: "submit_txt",
+            action: {
+              event: {
+                name: "submit_contact",
+                context: { email: { "@path": "/email" } },
+              },
+            },
+          },
+          { id: "submit_txt", component: "Text", text: "Save Contact" },
+        ],
+        dataModel: { email: "dev@example.com" },
+      },
+    } as any),
+};
+
+export const V1MixedShadowClawCatalog: Story = {
+  render: () =>
+    renderA2UIEnvelope(
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "story_v1_mixed",
+          catalogId:
+            "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+          components: [
+            {
+              id: "root",
+              component: "Column",
+              children: ["status_badge", "file_chip", "snippet", "metrics"],
+            },
+            {
+              id: "status_badge",
+              component: "Badge",
+              "@catalogId":
+                "https://xt-ml.github.io/shadow-claw/a2ui/v1_0/catalog.json",
+              label: "Build Passing",
+              tone: "success",
+            },
+            {
+              id: "file_chip",
+              component: "FileLink",
+              "@catalogId":
+                "https://xt-ml.github.io/shadow-claw/a2ui/v1_0/catalog.json",
+              path: "src/ui/a2ui/protocol/codec.ts",
+              line: 42,
+            },
+            {
+              id: "snippet",
+              component: "CodeBlock",
+              "@catalogId":
+                "https://xt-ml.github.io/shadow-claw/a2ui/v1_0/catalog.json",
+              title: "codec.ts",
+              language: "typescript",
+              code: 'export const version = "1.0";',
+            },
+            {
+              id: "metrics",
+              component: "DataTable",
+              "@catalogId":
+                "https://xt-ml.github.io/shadow-claw/a2ui/v1_0/catalog.json",
+              title: "Transport Coverage",
+              columns: [
+                { key: "transport", label: "Transport" },
+                { key: "status", label: "Status" },
+              ],
+              rows: [
+                { transport: "WebRTC PeerJS", status: "Active" },
+                { transport: "Control Plane HTTP/SSE", status: "Active" },
+                { transport: "A2A HTTP", status: "Active" },
+              ],
+            },
+          ],
+        },
+      } as any,
+      "100%",
+    ),
+};
+
+export const V1ErrorAndFallbackStates: Story = {
+  render: () =>
+    renderA2UIEnvelope({
+      version: "1.0",
+      createSurface: {
+        surfaceId: "story_v1_fallback",
+        catalogId:
+          "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        components: [
+          {
+            id: "root",
+            component: "Column",
+            children: ["warn_txt", "unknown_comp"],
+          },
+          {
+            id: "warn_txt",
+            component: "Text",
+            text: "Graceful degradation for unknown catalog components:",
+          },
+          {
+            id: "unknown_comp",
+            component: "ExperimentalChartWidget",
+          },
+        ],
+      },
+    } as any),
+};

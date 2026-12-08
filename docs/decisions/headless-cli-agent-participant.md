@@ -47,3 +47,7 @@ Introduce a **headless runtime target** for the agent loop that is a full partic
 - `src/storage/storage.ts` adds `setStorageRootFromPath()`.
 - `src/worker/utils/execute-tool.ts` adds the `BROWSER_ONLY_TOOLS` capability gate.
 - `bin/cli.mjs` provides the `agent` command group.
+
+## A2UI Sink Addendum
+
+- `src/config/headless.ts` defines `A2UI_TOOLS` (`render_component`, `list_components`, `call_renderer_function`) and `setHeadlessA2UISink()` / `hasHeadlessA2UISink()`, keeping A2UI tools blocked headlessly unless a renderer sink (`--a2ui tty|http|webrtc`) is attached (see [A2UI v1.0 Wire & Transports](a2ui-v1-wire-and-transports.md)).

@@ -1,4 +1,11 @@
-import { applyWeight, renderChildrenList, variantToTag } from "./shared.js";
+import {
+  applyAccessibility,
+  applyWeight,
+  extractBoundPointer,
+  renderChildrenList,
+  renderSafeMarkdownToFragment,
+  variantToTag,
+} from "./shared.js";
 
 describe("catalog/basic/shared", () => {
   describe("variantToTag", () => {
@@ -112,6 +119,58 @@ describe("catalog/basic/shared", () => {
       );
 
       expect(rendered).toHaveLength(0);
+    });
+  });
+
+  describe("applyAccessibility", () => {
+    it("maps @accessibility attributes to ARIA attributes and overrides defaults", () => {
+      const btn = document.createElement("button");
+      btn.setAttribute("aria-label", "Submit");
+      applyAccessibility(
+        btn,
+        {
+          "@accessibility": {
+            label: { "@path": "/label" },
+            description: "Sends your message",
+            live: "polite",
+            hidden: false,
+          },
+        },
+        { label: "Send Form" },
+      );
+
+      expect(btn.getAttribute("aria-label")).toBe("Send Form");
+      expect(btn.getAttribute("aria-live")).toBe("polite");
+      expect(btn.getAttribute("aria-hidden")).toBe("false");
+      const descId = btn.getAttribute("aria-describedby");
+      expect(descId).toBeTruthy();
+      expect(btn.querySelector(`#${descId}`)?.textContent).toBe(
+        "Sends your message",
+      );
+    });
+  });
+
+  describe("renderSafeMarkdownToFragment", () => {
+    it("renders Markdown headings, bold, code, and safe https links without innerHTML", () => {
+      const frag = renderSafeMarkdownToFragment(
+        "## Welcome\nHello **Ada** with `code` and [docs](https://a2ui.org) and [bad](javascript:alert(1))",
+      );
+      const wrap = document.createElement("div");
+      wrap.appendChild(frag);
+      expect(wrap.querySelector("h2")?.textContent).toBe("Welcome");
+      expect(wrap.querySelector("strong")?.textContent).toBe("Ada");
+      expect(wrap.querySelector("code")?.textContent).toBe("code");
+      const links = wrap.querySelectorAll("a");
+      expect(links).toHaveLength(1);
+      expect(links[0].getAttribute("href")).toBe("https://a2ui.org");
+    });
+  });
+
+  describe("extractBoundPointer", () => {
+    it("extracts @path in strictV1 mode and ignores plain {path}", () => {
+      expect(extractBoundPointer({ "@path": "/a" }, true)).toBe("/a");
+      expect(extractBoundPointer({ path: "/a" }, true)).toBeNull();
+      expect(extractBoundPointer({ path: "/a" }, false)).toBe("/a");
     });
   });
 });

@@ -67,7 +67,20 @@ export type CommandAction =
   | "trigger-backup"
   | "invoke-tool"
   | "list-tools"
-  | "read-state";
+  | "read-state"
+  | "render-a2ui";
+
+export interface A2UIRenderCommandArgs {
+  groupId?: string;
+  messages: unknown[];
+}
+
+export interface A2UIClientEventPayload {
+  clientId: string;
+  groupId?: string;
+  messages: unknown[];
+  metadata?: Record<string, unknown>;
+}
 
 export interface RemoteToolDescription {
   name: string;

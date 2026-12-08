@@ -15,6 +15,11 @@ import type {
   TaskArtifactUpdateEvent,
   AGUIEvent,
 } from "../../subsystems/channels/peer-protocol.js";
+import type {
+  A2UIRendererCapabilities,
+  A2UIRendererDataModel,
+  A2UIRendererToAgentMessage,
+} from "../../ui/a2ui/types.js";
 
 /** Protocol binding identifier for standard HTTP JSON-RPC 2.0 per A2A spec */
 export const A2A_HTTP_PROTOCOL_BINDING = "JSONRPC";
@@ -45,6 +50,12 @@ export interface HttpAgentCardOptions {
   iconUrl?: string;
   /** Documentation URL */
   documentationUrl?: string;
+  /** Whether to advertise the A2UI v1.0 extension (default true) */
+  enableA2UI?: boolean;
+  /** Catalog URIs advertised for A2UI surfaces */
+  supportedCatalogIds?: string[];
+  /** Whether inline A2UI catalogs are accepted */
+  acceptsInlineCatalogs?: boolean;
 }
 
 /** Options for A2ATaskStore */
@@ -78,8 +89,18 @@ export interface A2ATaskEvent {
 
 export type A2ATaskEventListener = (event: A2ATaskEvent) => void;
 
+/** Request-scoped A2A extension & A2UI context extracted from headers/message */
+export interface A2ARequestContext {
+  extensions?: string[];
+  a2uiActive?: boolean;
+  a2uiMessages?: A2UIRendererToAgentMessage[];
+  a2uiRendererCapabilities?: A2UIRendererCapabilities;
+  a2uiRendererDataModel?: A2UIRendererDataModel;
+}
+
 /** Inbound task executor handler */
 export type A2ATaskExecutor = (
   task: A2ATask,
   emitStatus: (state: TaskState, message?: A2AMessage) => void,
+  context?: A2ARequestContext,
 ) => Promise<void>;

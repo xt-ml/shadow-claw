@@ -53,4 +53,26 @@ describe("renderSlider", () => {
 
     expect(ctx.updateDataModelPointer).toHaveBeenCalledWith("/sliderVal", 85);
   });
+
+  it("supports nested @path binding in Slider", () => {
+    const spec: SliderSpec = {
+      id: "sl_v1",
+      component: "Slider",
+      min: 0,
+      max: 10,
+      steps: 1,
+      value: { "@path": "/prefs/rating" } as any,
+    };
+    const ctx = { updateDataModelPointer: jest.fn() } as any;
+    const el = renderSlider(
+      spec,
+      { dataModel: { prefs: { rating: 7 } } } as any,
+      ctx,
+    );
+    const input = el.querySelector("input")!;
+    expect(input.value).toBe("7");
+    input.value = "9";
+    input.dispatchEvent(new Event("input"));
+    expect(ctx.updateDataModelPointer).toHaveBeenCalledWith("/prefs/rating", 9);
+  });
 });

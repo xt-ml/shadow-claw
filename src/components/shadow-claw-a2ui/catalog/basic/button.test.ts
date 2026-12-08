@@ -76,4 +76,52 @@ describe("renderButton", () => {
 
     expect(ctx.dispatchAction).toHaveBeenCalledWith("action-id");
   });
+
+  it("executes local action.functionCall with user activation and supports @checks gating", () => {
+    const executeFunctionCall = jest.fn();
+    const dispatchAction = jest.fn();
+
+    const bLocal = renderButton(
+      {
+        id: "open_btn",
+        component: "Button",
+        text: "Open",
+        action: {
+          functionCall: {
+            "@call": "openUrl",
+            args: { url: "https://a2ui.org" },
+          },
+        },
+      } as any,
+      { components: {}, dataModel: {} } as any,
+      { dispatchAction, executeFunctionCall } as any,
+    );
+    bLocal.click();
+    expect(executeFunctionCall).toHaveBeenCalledWith(
+      { "@call": "openUrl", args: { url: "https://a2ui.org" } },
+      true,
+    );
+    expect(dispatchAction).not.toHaveBeenCalled();
+
+    // Button gated by failing @checks
+    const bBlocked = renderButton(
+      {
+        id: "submit_btn",
+        component: "Button",
+        text: "Submit",
+        "@checks": [
+          {
+            condition: { "@path": "/canSubmit" },
+            message: "Fix errors first",
+          },
+        ],
+        action: { event: { name: "submit" } },
+      } as any,
+      { components: {}, dataModel: { canSubmit: false } } as any,
+      { dispatchAction } as any,
+    );
+    expect((bBlocked as HTMLButtonElement).disabled).toBe(true);
+    bBlocked.click();
+    expect(dispatchAction).not.toHaveBeenCalled();
+  });
 });

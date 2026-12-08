@@ -16,4 +16,19 @@ describe("component-registry", () => {
   it("provides globalComponentRegistry instance", () => {
     expect(globalComponentRegistry).toBeInstanceOf(ComponentRegistry);
   });
+
+  it("supports catalog-scoped component registration and strict resolution", () => {
+    const registry = new ComponentRegistry();
+    const basicBtn = () => document.createElement("button");
+    const customBtn = () => document.createElement("a");
+
+    registry.register("Button", basicBtn, "catalog:basic");
+    registry.register("Button", customBtn, "catalog:custom");
+
+    expect(registry.get("Button", "catalog:basic")).toBe(basicBtn);
+    expect(registry.get("Button", "catalog:custom")).toBe(customBtn);
+    expect(
+      registry.get("Button", "catalog:unknown", { strictCatalog: true }),
+    ).toBeUndefined();
+  });
 });

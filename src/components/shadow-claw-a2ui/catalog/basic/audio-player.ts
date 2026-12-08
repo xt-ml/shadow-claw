@@ -1,5 +1,5 @@
 import { resolveDynamicString } from "../../../../ui/a2ui/utils/resolve-dynamic-string.js";
-import { applyWeight } from "./shared.js";
+import { applyWeight, toDynamicResolveOptions } from "./shared.js";
 
 import type { AudioPlayerSpec } from "../../../../ui/a2ui/types.js";
 import type { RenderContext, SurfaceState } from "../../../types.js";
@@ -7,8 +7,12 @@ import type { RenderContext, SurfaceState } from "../../../types.js";
 export function renderAudioPlayer(
   spec: AudioPlayerSpec,
   surface: SurfaceState,
-  ctx: Pick<RenderContext, "resolveMediaUrl">,
+  ctx: Pick<RenderContext, "resolveMediaUrl"> &
+    Partial<
+      Pick<RenderContext, "scopeContext" | "strictV1" | "surfaceCatalogId">
+    >,
 ): HTMLElement {
+  const opts = toDynamicResolveOptions(surface, ctx);
   const wrapper = document.createElement("div");
   wrapper.className = "a2ui__audio";
 
@@ -21,7 +25,7 @@ export function renderAudioPlayer(
     (spec as any).source ??
     (spec as any).audioUrl ??
     "";
-  audioUrl = resolveDynamicString(audioUrl, surface.dataModel);
+  audioUrl = resolveDynamicString(audioUrl, surface.dataModel, opts);
 
   const resolvedUrl = ctx.resolveMediaUrl(audioUrl);
   if (resolvedUrl.startsWith("/files/")) {
@@ -39,6 +43,7 @@ export function renderAudioPlayer(
     desc.textContent = resolveDynamicString(
       spec.description,
       surface.dataModel,
+      opts,
     );
     wrapper.appendChild(desc);
   }

@@ -91,13 +91,14 @@ interface ControlMessage {
 
 ### Message Types
 
-| Message Type        | Direction       | Description                                                                                               |
-| :------------------ | :-------------- | :-------------------------------------------------------------------------------------------------------- |
-| `client:register`   | Client → Server | Client registration with ID, device label, version, transport, and capabilities                           |
-| `server:registered` | Server → Client | Acknowledgement of successful registration                                                                |
-| `client:heartbeat`  | Client → Server | Periodic heartbeat to refresh active client timestamp                                                     |
-| `command:execute`   | Server → Client | Dispatches a command action (`send-message`, `list-tasks`, `invoke-tool`, `read-state`, `trigger-backup`) |
-| `command:result`    | Client → Server | Response containing execution status, result data, or error message                                       |
+| Message Type        | Direction       | Description                                                                                                                                                                         |
+| :------------------ | :-------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `client:register`   | Client → Server | Client registration with ID, device label, version, transport, and capabilities                                                                                                     |
+| `server:registered` | Server → Client | Acknowledgement of successful registration                                                                                                                                          |
+| `client:heartbeat`  | Client → Server | Periodic heartbeat to refresh active client timestamp                                                                                                                               |
+| `command:execute`   | Server → Client | Dispatches a command action (`send-message`, `render-a2ui`, `list-tasks`, `invoke-tool`, `read-state`, `trigger-backup`)                                                            |
+| `command:result`    | Client → Server | Response containing execution status, result data, or error message                                                                                                                 |
+| `a2ui:event`        | Client → Server | Streams canonical A2UI v1.0 renderer-to-agent events (`action`, `rendererFunctionResponse`, `callAgentFunction`, `error`) back to SSE subscribers on `GET /api/control/a2ui/events` |
 
 ### Command Payloads
 
@@ -108,6 +109,7 @@ interface CommandExecutePayload {
   commandId: string;
   action:
     | "send-message"
+    | "render-a2ui"
     | "list-tasks"
     | "trigger-backup"
     | "invoke-tool"
@@ -153,6 +155,7 @@ Users can toggle between transports in **Settings $\rightarrow$ Integrations $\r
 ### Registered Command Handlers
 
 - `send-message`: Submits message/prompt into Orchestrator queue (supports optional `groupId` e.g. `br:main` or `peer:<peerId>`).
+- `render-a2ui`: Decodes A2UI messages to canonical v1.0, emits `"a2ui-surface"` into the local orchestrator, and forwards subsequent `action`/`error`/RPC events back over `a2ui:event` (`forwardControlPlaneA2UIEvent` → `GET /api/control/a2ui/events`).
 - `list-tasks`: Queries scheduled tasks from IndexedDB.
 - `read-state`: Returns current active conversation group and state.
 - `invoke-tool`: Invokes WebMCP (`document.modelContext`) tools directly, validating results against tool output schemas when defined.

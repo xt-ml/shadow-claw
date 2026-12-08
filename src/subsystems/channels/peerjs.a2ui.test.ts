@@ -141,7 +141,7 @@ describe("PeerJsChannel.sendA2UI", () => {
     jest.clearAllMocks();
   });
 
-  it("sends a JSON-RPC message/send envelope with kind:'a2ui' part", async () => {
+  it("sends a JSON-RPC message/send with A2A v1.0 DataPart (application/a2ui+json)", async () => {
     const { ch, conn } = await setupConnectedChannel();
 
     const envelope = {
@@ -161,7 +161,25 @@ describe("PeerJsChannel.sendA2UI", () => {
         params: expect.objectContaining({
           message: expect.objectContaining({
             role: "agent",
-            parts: [{ kind: "a2ui", envelope }],
+            parts: [
+              {
+                kind: "data",
+                data: [
+                  {
+                    version: "1.0",
+                    createSurface: {
+                      surfaceId: "test-surface",
+                      catalogId:
+                        "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                      components: [
+                        { id: "root", component: "Text", text: "Hello" },
+                      ],
+                    },
+                  },
+                ],
+                metadata: { mimeType: "application/a2ui+json" },
+              },
+            ],
           }),
         }),
       }),
@@ -172,9 +190,9 @@ describe("PeerJsChannel.sendA2UI", () => {
     const { ch, conn } = await setupConnectedChannel();
 
     await ch.sendA2UI("peer:remote-peer", {
-      type: "deleteSurface",
-      surfaceId: "s1",
-    });
+      version: "1.0",
+      deleteSurface: { surfaceId: "s1" },
+    } as any);
 
     const calls = (conn.send as jest.Mock).mock.calls;
     const callArg = calls[calls.length - 1][0] as any;
@@ -183,7 +201,7 @@ describe("PeerJsChannel.sendA2UI", () => {
 });
 
 // ---------------------------------------------------------------------------
-// sendA2UIAction
+// sendA2UIAction & sendA2UIRendererMessages
 // ---------------------------------------------------------------------------
 
 describe("PeerJsChannel.sendA2UIAction", () => {
@@ -192,7 +210,7 @@ describe("PeerJsChannel.sendA2UIAction", () => {
     jest.clearAllMocks();
   });
 
-  it("sends a JSON-RPC message/send envelope with kind:'a2ui-action' part", async () => {
+  it("sends a JSON-RPC message/send with A2A v1.0 DataPart and metadata", async () => {
     const { ch, conn } = await setupConnectedChannel();
 
     const action = {
@@ -211,11 +229,117 @@ describe("PeerJsChannel.sendA2UIAction", () => {
         params: expect.objectContaining({
           message: expect.objectContaining({
             role: "user",
-            parts: [{ kind: "a2ui-action", action }],
+            metadata: expect.objectContaining({
+              a2uiRendererCapabilities: expect.objectContaining({
+                "1.0": expect.any(Object),
+              }),
+            }),
+            parts: [
+              expect.objectContaining({
+                kind: "data",
+                metadata: { mimeType: "application/a2ui+json" },
+                data: [
+                  expect.objectContaining({
+                    version: "1.0",
+                    action: expect.objectContaining({
+                      name: "submit",
+                      surfaceId: "test-surface",
+                    }),
+                  }),
+                ],
+              }),
+            ],
           }),
         }),
       }),
     );
+  });
+
+  it("decodes inbound canonical A2A DataPart (application/a2ui+json) for both agent and renderer messages", async () => {
+    const { ch, conn } = await setupConnectedChannel();
+    const received: any[] = [];
+    ch.onMessage((msg) => received.push(msg));
+
+    conn.emit("data", {
+      jsonrpc: "2.0",
+      method: "message/send",
+      id: "v1-in",
+      params: {
+        message: {
+          role: "agent",
+          parts: [
+            {
+              kind: "data",
+              metadata: { mimeType: "application/a2ui+json" },
+              data: [
+                {
+                  version: "1.0",
+                  createSurface: { surfaceId: "s_v1" },
+                },
+                {
+                  version: "1.0",
+                  updateComponents: {
+                    surfaceId: "s_v1",
+                    components: [{ id: "root", component: "Text", text: "Hi" }],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+
+    await flushMicrotasks();
+    expect(received).toHaveLength(1);
+    expect(received[0].a2uiEnvelopes).toHaveLength(2);
+    expect(received[0].a2uiEnvelopes[0].createSurface.surfaceId).toBe("s_v1");
+
+    // Inbound canonical v1.0 action DataPart with a2uiRendererDataModel metadata
+    conn.emit("data", {
+      jsonrpc: "2.0",
+      method: "message/send",
+      id: "v1-act",
+      params: {
+        message: {
+          role: "user",
+          metadata: {
+            a2uiRendererDataModel: {
+              version: "1.0",
+              surfaces: { s_v1: { name: "Ada" } },
+            },
+          },
+          parts: [
+            {
+              kind: "data",
+              metadata: { mimeType: "application/a2ui+json" },
+              data: [
+                {
+                  version: "1.0",
+                  action: {
+                    name: "save",
+                    surfaceId: "s_v1",
+                    sourceComponentId: "btn_save",
+                    timestamp: "2026-01-15T12:00:00Z",
+                    context: { step: 1 },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+
+    await flushMicrotasks();
+    expect(received).toHaveLength(2);
+    expect(received[1].a2uiAction).toMatchObject({
+      type: "a2ui-action",
+      surfaceId: "s_v1",
+      actionId: "save",
+      dataModel: { name: "Ada" },
+      context: { step: 1 },
+    });
   });
 
   it("uses user role in the action envelope", async () => {

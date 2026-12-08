@@ -34,6 +34,20 @@ describe("applyDataModelUpdate", () => {
     expect(result.b).toBe(2);
   });
 
+  it("deletes a key when value is null (v1.0 spec §updateDataModel)", () => {
+    const result = applyDataModelUpdate({ a: 1, b: 2 }, "/a", null);
+    expect(result).not.toHaveProperty("a");
+    expect(result.b).toBe(2);
+  });
+
+  it("updates nested array items without turning arrays into objects", () => {
+    const original = { users: [{ name: "Alice" }, { name: "Bob" }] };
+    const result = applyDataModelUpdate(original, "/users/1/name", "Bobby");
+    expect(Array.isArray(result.users)).toBe(true);
+    expect((result.users as any)[1].name).toBe("Bobby");
+    expect((original.users as any)[1].name).toBe("Bob");
+  });
+
   it("does not mutate the original data model", () => {
     const original = { count: 0 };
     applyDataModelUpdate(original, "/count", 99);

@@ -28,6 +28,7 @@ import type {
   CommandAction,
   CommandExecutePayload,
   ClientInfo,
+  A2UIClientEventPayload,
 } from "./control-plane-types.js";
 
 export interface ControlPlaneOptions {
@@ -59,6 +60,12 @@ export interface ControlPlane {
     args?: Record<string, unknown>,
     timeoutMs?: number,
   ) => Promise<CommandResultPayload[]>;
+  sendA2UI: (
+    clientId: string,
+    messages: unknown[],
+    groupId?: string,
+    timeoutMs?: number,
+  ) => Promise<CommandResultPayload>;
   isClientConnected: (clientId: string) => boolean;
   getConnectedClients: () => ClientInfo[];
   getActiveClientId?: () => string;
@@ -87,6 +94,7 @@ export function createControlPlane(options: ControlPlaneOptions): ControlPlane {
   const sseClientsByClientId = new Map<string, Response>();
   const pendingCommands = new Map<string, PendingCommand>();
   const sseClients = new Set<Response>();
+  const a2uiSseSubscribers = new Set<{ res: Response; clientId?: string }>();
 
   // Heartbeat stale client pruner interval
   const prunerInterval = setInterval(
@@ -324,6 +332,17 @@ export function createControlPlane(options: ControlPlaneOptions): ControlPlane {
         pending.resolve(res);
         log(`Command ${res.commandId} resolved: success=${res.success}`);
       }
+    } else if (type === "a2ui:event") {
+      const evt = (payload || {}) as A2UIClientEventPayload;
+      const serialized = `event: a2ui:event\ndata: ${JSON.stringify(evt)}\n\n`;
+      for (const sub of a2uiSseSubscribers) {
+        if (sub.clientId && evt.clientId && sub.clientId !== evt.clientId) {
+          continue;
+        }
+        if (!sub.res.writableEnded) {
+          sub.res.write(serialized);
+        }
+      }
     }
   }
 
@@ -498,6 +517,40 @@ export function createControlPlane(options: ControlPlaneOptions): ControlPlane {
         });
       },
     );
+
+    // A2UI Events SSE Stream (admin / CLI listeners)
+    app.get(
+      "/api/control/a2ui/events",
+      adminAuthMiddleware,
+      (req: Request, res: Response) => {
+        const host = req.headers.host || "127.0.0.1";
+        const parsedUrl = new URL(req.url, `http://${host}`);
+        const clientId = parsedUrl.searchParams.get("clientId") || undefined;
+
+        res.setHeader("Content-Type", "text/event-stream");
+        res.setHeader("Cache-Control", "no-cache");
+        res.setHeader("Connection", "keep-alive");
+        res.flushHeaders?.();
+
+        const subscriber = { res, clientId };
+        a2uiSseSubscribers.add(subscriber);
+
+        res.write(
+          `event: ready\ndata: ${JSON.stringify({ status: "ok", serverTime: Date.now() })}\n\n`,
+        );
+
+        const keepAlive = setInterval(() => {
+          if (!res.writableEnded) {
+            res.write(": ping\n\n");
+          }
+        }, 15_000);
+
+        req.on("close", () => {
+          clearInterval(keepAlive);
+          a2uiSseSubscribers.delete(subscriber);
+        });
+      },
+    );
   }
 
   /**
@@ -588,6 +641,23 @@ export function createControlPlane(options: ControlPlaneOptions): ControlPlane {
     return Promise.all(promises);
   }
 
+  function sendA2UI(
+    clientId: string,
+    messages: unknown[],
+    groupId?: string,
+    timeoutMs?: number,
+  ): Promise<CommandResultPayload> {
+    return sendCommand(
+      clientId,
+      "render-a2ui",
+      {
+        messages,
+        ...(groupId ? { groupId } : {}),
+      },
+      timeoutMs,
+    );
+  }
+
   function isClientConnected(clientId: string): boolean {
     const ws = activeSockets.get(clientId);
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -644,6 +714,12 @@ export function createControlPlane(options: ControlPlaneOptions): ControlPlane {
     }
     sseClients.clear();
     sseClientsByClientId.clear();
+    for (const sub of a2uiSseSubscribers) {
+      try {
+        sub.res.end();
+      } catch (_) {}
+    }
+    a2uiSseSubscribers.clear();
 
     try {
       wss.close();
@@ -653,6 +729,7 @@ export function createControlPlane(options: ControlPlaneOptions): ControlPlane {
   return {
     sendCommand,
     broadcastCommand,
+    sendA2UI,
     isClientConnected,
     getConnectedClients,
     getActiveClientId,

@@ -20,6 +20,10 @@ import type {
 } from "./peer-protocol.js";
 
 import {
+  A2UI_A2A_EXTENSION_URI,
+  A2UI_BASIC_CATALOG_ID,
+} from "../../ui/a2ui/types.js";
+import {
   A2A_PROTOCOL_BINDING,
   A2A_PROTOCOL_VERSION,
   A2A_METHOD,
@@ -60,6 +64,17 @@ export function buildAgentCard(options: AgentCardOptions): AgentCard {
   const capabilities: AgentCapabilities = {
     streaming: options.streaming ?? true,
     pushNotifications: false, // WebRTC DataChannel handles real-time delivery
+    extensions: [
+      {
+        uri: A2UI_A2A_EXTENSION_URI,
+        description: "Ability to render and produce A2UI v1.0 surfaces",
+        required: false,
+        params: {
+          supportedCatalogIds: [A2UI_BASIC_CATALOG_ID],
+          acceptsInlineCatalogs: false,
+        },
+      },
+    ],
   };
 
   return {
@@ -184,4 +199,12 @@ export class PeerCardStore {
 
     return card?.capabilities?.streaming ?? false;
   }
+}
+
+export function peerSupportsA2UI(card?: AgentCard): boolean {
+  const extensions = card?.capabilities?.extensions;
+  if (!Array.isArray(extensions)) {
+    return false;
+  }
+  return extensions.some((ext) => ext.uri === A2UI_A2A_EXTENSION_URI);
 }

@@ -1901,3 +1901,255 @@ describe("Basic catalog components unit tests", () => {
     document.body.removeChild(el);
   });
 });
+
+describe("ShadowClawA2UI v1.0 protocol compliance", () => {
+  it("renders single-message v1.0 createSurface with @path, Markdown Text, @accessibility, and relative collection scope + @index", async () => {
+    const el = document.createElement("shadow-claw-a2ui") as any;
+    el.groupId = "peer:v1";
+    document.body.appendChild(el);
+    await el.onTemplateReady;
+
+    el.applyMessages([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "v1_flight_surface",
+          catalogId: A2UI_BASIC_CATALOG_ID,
+          sendDataModel: true,
+          components: [
+            {
+              id: "root",
+              component: "Column",
+              children: ["heading", "users_list", "btn_go"],
+            },
+            {
+              id: "heading",
+              component: "Text",
+              text: "## Passengers",
+              "@accessibility": {
+                label: "Passenger list heading",
+                live: "polite",
+              },
+            },
+            {
+              id: "users_list",
+              component: "List",
+              children: { path: "/users", componentId: "user_row" },
+            },
+            {
+              id: "user_row",
+              component: "Text",
+              text: {
+                "@call": "formatString",
+                args: { value: "#${@index}: ${firstName}" },
+              },
+            },
+            { id: "btn_lbl", component: "Text", text: "Confirm" },
+            {
+              id: "btn_go",
+              component: "Button",
+              child: "btn_lbl",
+              "@accessibility": { label: "Confirm Passengers" },
+              action: {
+                event: {
+                  name: "confirm_passengers",
+                  userMessage: {
+                    "@call": "formatString",
+                    args: { value: "Confirmed ${/tripId}" },
+                  },
+                  context: { tripId: { "@path": "/tripId" } },
+                },
+              },
+            },
+          ],
+          dataModel: {
+            tripId: "TR-9",
+            users: [{ firstName: "Alice" }, { firstName: "Bob" }],
+          },
+        },
+      },
+    ]);
+
+    await new Promise((r) => setTimeout(r, 20));
+    const root = el.shadowRoot!;
+    const h2 = root.querySelector("h2");
+    expect(h2?.textContent).toBe("Passengers");
+    expect(h2?.getAttribute("aria-label")).toBe("Passenger list heading");
+    expect(h2?.getAttribute("aria-live")).toBe("polite");
+
+    const items = root.querySelectorAll(".a2ui__list-item");
+    expect(items).toHaveLength(2);
+    expect(items[0].textContent).toBe("#0: Alice");
+    expect(items[1].textContent).toBe("#1: Bob");
+
+    // Dispatch canonical v1.0 action with metadata
+    let actionDetail: any = null;
+    el.addEventListener("shadow-claw-a2ui-action", (evt: CustomEvent) => {
+      actionDetail = evt.detail;
+    });
+    const btn = root.querySelector("button")!;
+    expect(btn.getAttribute("aria-label")).toBe("Confirm Passengers");
+    btn.click();
+
+    expect(actionDetail).not.toBeNull();
+    expect(actionDetail.message).toMatchObject({
+      version: "1.0",
+      action: {
+        name: "confirm_passengers",
+        surfaceId: "v1_flight_surface",
+        sourceComponentId: "btn_go",
+        userMessage: "Confirmed TR-9",
+        context: { tripId: "TR-9" },
+      },
+    });
+    expect(
+      actionDetail.metadata.a2uiRendererCapabilities["1.0"].supportedCatalogIds,
+    ).toContain(A2UI_BASIC_CATALOG_ID);
+    expect(actionDetail.metadata.a2uiRendererDataModel).toEqual({
+      version: "1.0",
+      surfaces: {
+        v1_flight_surface: {
+          tripId: "TR-9",
+          users: [{ firstName: "Alice" }, { firstName: "Bob" }],
+        },
+      },
+    });
+
+    document.body.removeChild(el);
+  });
+
+  it("handles canonical callRendererFunction and emits shadow-claw-a2ui-error on duplicate v1.0 createSurface", async () => {
+    const el = document.createElement("shadow-claw-a2ui") as any;
+    document.body.appendChild(el);
+    await el.onTemplateReady;
+
+    el.applyEnvelope({
+      version: "1.0",
+      createSurface: {
+        surfaceId: "rpc_surface",
+        catalogId: A2UI_BASIC_CATALOG_ID,
+        sendDataModel: false,
+        components: [{ id: "root", component: "Text", text: "Ready" }],
+        dataModel: { city: "Berlin" },
+      },
+    } as any);
+
+    let fnDetail: any = null;
+    el.addEventListener(
+      "shadow-claw-a2ui-function-response",
+      (e: CustomEvent) => {
+        fnDetail = e.detail;
+      },
+    );
+
+    el.applyEnvelope({
+      version: "1.0",
+      callRendererFunction: {
+        surfaceId: "rpc_surface",
+        functionCallId: "call_99",
+        callFunction: {
+          "@call": "formatString",
+          args: { value: "City: ${/city}" },
+        },
+      },
+    } as any);
+
+    expect(fnDetail?.message).toEqual({
+      version: "1.0",
+      rendererFunctionResponse: {
+        functionCallId: "call_99",
+        value: "City: Berlin",
+      },
+    });
+
+    // Duplicate v1.0 createSurface emits error
+    let errorDetail: any = null;
+    el.addEventListener("shadow-claw-a2ui-error", (e: CustomEvent) => {
+      errorDetail = e.detail;
+    });
+    el.applyEnvelope({
+      version: "1.0",
+      createSurface: {
+        surfaceId: "rpc_surface",
+        catalogId: A2UI_BASIC_CATALOG_ID,
+      },
+    } as any);
+    expect(errorDetail?.message?.error?.code).toBe("INTEGRITY_ERROR");
+
+    document.body.removeChild(el);
+  });
+
+  it("mixes Basic and ShadowClaw extension components on a single v1.0 surface via @catalogId", async () => {
+    const { A2UI_SHADOWCLAW_CATALOG_ID } =
+      await import("../../ui/a2ui/types.js");
+    const el = document.createElement("shadow-claw-a2ui") as any;
+    document.body.appendChild(el);
+    let dispatchedAction: any = null;
+    el.addEventListener("shadow-claw-a2ui-action", (e: CustomEvent) => {
+      dispatchedAction = e.detail;
+    });
+
+    el.applyEnvelope({
+      version: "1.0",
+      createSurface: {
+        surfaceId: "mixed_cat",
+        catalogId: A2UI_BASIC_CATALOG_ID,
+        components: [
+          {
+            id: "root",
+            component: "Column",
+            children: ["b1", "cb1", "fl1", "dt1"],
+          },
+          {
+            id: "b1",
+            component: "Badge",
+            "@catalogId": A2UI_SHADOWCLAW_CATALOG_ID,
+            label: "v1.0 Mixed",
+            tone: "info",
+          },
+          {
+            id: "cb1",
+            component: "CodeBlock",
+            "@catalogId": A2UI_SHADOWCLAW_CATALOG_ID,
+            language: "ts",
+            code: "export const ok = true;",
+          },
+          {
+            id: "fl1",
+            component: "FileLink",
+            "@catalogId": A2UI_SHADOWCLAW_CATALOG_ID,
+            path: "src/index.ts",
+            line: 12,
+          },
+          {
+            id: "dt1",
+            component: "DataTable",
+            "@catalogId": A2UI_SHADOWCLAW_CATALOG_ID,
+            columns: [{ key: "k", label: "Key" }],
+            rows: [{ k: "val1" }],
+          },
+        ],
+      },
+    } as any);
+
+    await new Promise((r) => setTimeout(r, 0));
+    const sr = el.shadowRoot!;
+    expect(sr.querySelector(".a2ui__badge--info")?.textContent).toBe(
+      "v1.0 Mixed",
+    );
+    expect(sr.querySelector(".a2ui__code-block code")?.textContent).toBe(
+      "export const ok = true;",
+    );
+    expect(sr.querySelector(".a2ui__data-table td")?.textContent).toBe("val1");
+
+    const fileBtn = sr.querySelector(".a2ui__file-link") as HTMLButtonElement;
+    fileBtn.click();
+    expect(dispatchedAction?.message?.action?.name).toBe("open_file");
+    expect(dispatchedAction?.message?.action?.context).toEqual({
+      path: "src/index.ts",
+      line: 12,
+    });
+
+    document.body.removeChild(el);
+  });
+});

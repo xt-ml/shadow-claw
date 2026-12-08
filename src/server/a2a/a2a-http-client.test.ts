@@ -201,4 +201,57 @@ describe("A2AHttpClient & Server-to-Server Collaboration", () => {
     expect(errors).toHaveLength(1);
     expect(errors[0].message).toMatch(/SSE request failed with status 404/);
   });
+
+  it("sends A2UI actions with X-A2A-Extensions and extracts A2UI surfaces from task", async () => {
+    const client = new A2AHttpClient({
+      baseUrl: `http://127.0.0.1:${port}`,
+      token,
+      enableA2UI: true,
+    });
+
+    const card = await client.discover();
+    expect(
+      card.capabilities.extensions?.some((e) => e.uri.includes("a2ui")),
+    ).toBe(true);
+
+    const res = await (client as any).sendA2UIAction({
+      version: "1.0",
+      action: {
+        name: "refresh",
+        surfaceId: "s1",
+        sourceComponentId: "b1",
+        timestamp: "2026-01-01T00:00:00Z",
+        context: {},
+      },
+    });
+    expect(res.task).toBeDefined();
+
+    const { A2UI_MIME_TYPE } = await import("../../ui/a2ui/types.js");
+    const extracted = (client as any).extractA2UIMessagesFromTask({
+      ...res.task,
+      status: {
+        state: TaskState.COMPLETED,
+        message: {
+          messageId: "m-out",
+          role: Role.AGENT,
+          parts: [
+            {
+              data: [
+                {
+                  version: "1.0",
+                  createSurface: {
+                    surfaceId: "s1",
+                    components: [{ id: "root", component: "Text", text: "OK" }],
+                  },
+                },
+              ],
+              metadata: { mimeType: A2UI_MIME_TYPE },
+            },
+          ],
+        },
+      },
+    });
+    expect(extracted).toHaveLength(1);
+    expect(extracted[0].createSurface.surfaceId).toBe("s1");
+  });
 });

@@ -107,3 +107,59 @@ describe("resolveDynamicString — pluralize", () => {
     ).toBe("items");
   });
 });
+
+describe("resolveDynamicString — v1.0 @path, @call, relative scope, @index & strictV1", () => {
+  it("resolves canonical {@path} and {@call}", () => {
+    expect(
+      resolveDynamicString(
+        {
+          "@call": "formatString",
+          args: { value: "Hello ${/user/name}" },
+        } as any,
+        { user: { name: "Ada" } },
+      ),
+    ).toBe("Hello Ada");
+
+    expect(
+      resolveDynamicString({ "@path": "/user/name" } as any, {
+        user: { name: "Ada" },
+      }),
+    ).toBe("Ada");
+  });
+
+  it("resolves relative paths and @index inside collection scope", () => {
+    const scope = {
+      arrayPath: "/items",
+      index: 2,
+      itemValue: { label: "Third" },
+    };
+    expect(
+      resolveDynamicString(
+        {
+          "@call": "formatString",
+          args: { value: "#${@index}: ${label}" },
+        } as any,
+        { items: [{}, {}, { label: "Third" }] },
+        { scopeContext: scope, strictV1: true },
+      ),
+    ).toBe("#2: Third");
+
+    expect(
+      resolveDynamicString(
+        { "@path": "label" } as any,
+        {},
+        { scopeContext: scope, strictV1: true },
+      ),
+    ).toBe("Third");
+  });
+
+  it("treats plain {path} as literal when strictV1 is true", () => {
+    expect(
+      resolveDynamicString(
+        { path: "/name" } as any,
+        { name: "Alice" },
+        { strictV1: true },
+      ),
+    ).toBe("");
+  });
+});

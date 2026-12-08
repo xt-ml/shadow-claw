@@ -1,5 +1,12 @@
+import { resolveDynamicNumber } from "../../../../ui/a2ui/utils/resolve-dynamic-number.js";
 import { resolveDynamicString } from "../../../../ui/a2ui/utils/resolve-dynamic-string.js";
-import { applyWeight } from "./shared.js";
+import {
+  applyWeight,
+  evaluateComponentChecks,
+  extractBoundPointer,
+  renderValidationMessages,
+  toDynamicResolveOptions,
+} from "./shared.js";
 
 import type { SliderSpec } from "../../../../ui/a2ui/types.js";
 import type { RenderContext, SurfaceState } from "../../../types.js";
@@ -7,8 +14,12 @@ import type { RenderContext, SurfaceState } from "../../../types.js";
 export function renderSlider(
   spec: SliderSpec,
   surface: SurfaceState,
-  ctx: Pick<RenderContext, "updateDataModelPointer">,
+  ctx: Pick<RenderContext, "updateDataModelPointer"> &
+    Partial<
+      Pick<RenderContext, "scopeContext" | "strictV1" | "surfaceCatalogId">
+    >,
 ): HTMLElement {
+  const opts = toDynamicResolveOptions(surface, ctx);
   const wrapper = document.createElement("div");
   wrapper.className = "a2ui__slider";
   applyWeight(wrapper, spec.weight);
@@ -19,7 +30,11 @@ export function renderSlider(
     const labelEl = document.createElement("label");
     labelEl.className = "a2ui__slider-label";
     labelEl.htmlFor = inputId;
-    labelEl.textContent = resolveDynamicString(spec.label, surface.dataModel);
+    labelEl.textContent = resolveDynamicString(
+      spec.label,
+      surface.dataModel,
+      opts,
+    );
     wrapper.appendChild(labelEl);
   }
 
@@ -35,26 +50,25 @@ export function renderSlider(
   if (typeof spec.value === "number") {
     input.value = String(spec.value);
   } else if (spec.value !== undefined) {
-    input.value = resolveDynamicString(spec.value, surface.dataModel);
+    input.value = String(
+      resolveDynamicNumber(spec.value as any, surface.dataModel, opts),
+    );
   }
 
+  const boundPointer = extractBoundPointer(spec.value, opts.strictV1);
+
   input.addEventListener("input", () => {
-    if (typeof spec.value === "object" && "path" in spec.value) {
-      // Spec-canonical: { "path": "/key" }
-      ctx.updateDataModelPointer(
-        (spec.value as { path: string }).path,
-        Number(input.value),
-      );
-    } else if (typeof spec.value === "object" && "$dataModel" in spec.value) {
-      // Deprecated: { "$dataModel": "/key" }
-      ctx.updateDataModelPointer(
-        (spec.value as { $dataModel: string }).$dataModel,
-        Number(input.value),
-      );
+    if (boundPointer) {
+      ctx.updateDataModelPointer(boundPointer, Number(input.value));
     }
   });
 
   wrapper.appendChild(input);
+
+  const failures = evaluateComponentChecks(spec as any, surface, ctx);
+  if (failures.length > 0) {
+    renderValidationMessages(wrapper, input, failures);
+  }
 
   return wrapper;
 }

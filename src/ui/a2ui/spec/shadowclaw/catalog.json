@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xt-ml.github.io/shadow-claw/a2ui/v1_0/catalog.json",
+  "title": "ShadowClaw Extension Catalog",
+  "description": "ShadowClaw workspace and developer extension components (mixed with Basic via @catalogId).",
+  "protocolVersion": "1.0",
+  "components": {
+    "CodeBlock": {
+      "type": "object",
+      "description": "Syntax-labeled code block with safe copy action and horizontal overflow handling.",
+      "properties": {
+        "code": { "description": "Source code text or dynamic @path" },
+        "language": { "description": "Language label or dynamic @path" },
+        "title": {
+          "description": "Optional filename or title or dynamic @path"
+        }
+      },
+      "required": ["code"]
+    },
+    "FileLink": {
+      "type": "object",
+      "description": "Interactive link chip referencing a workspace file and optional line number.",
+      "properties": {
+        "path": { "description": "Workspace file path or dynamic @path" },
+        "label": { "description": "Display label (defaults to path)" },
+        "line": {
+          "type": "number",
+          "description": "Optional 1-based line number"
+        },
+        "action": {
+          "type": "object",
+          "description": "Optional custom A2UI action"
+        }
+      },
+      "required": ["path"]
+    },
+    "DataTable": {
+      "type": "object",
+      "description": "Responsive scrollable tabular view rendered with semantic table markup.",
+      "properties": {
+        "title": { "description": "Optional table caption or @path" },
+        "columns": {
+          "type": "array",
+          "description": "Column definitions ({key, label} or strings)"
+        },
+        "rows": {
+          "description": "Row array or dynamic @path pointing to row objects"
+        }
+      },
+      "required": ["columns", "rows"]
+    },
+    "Badge": {
+      "type": "object",
+      "description": "Compact status or tag badge.",
+      "properties": {
+        "label": { "description": "Badge text or dynamic @path" },
+        "tone": {
+          "type": "string",
+          "enum": ["neutral", "info", "success", "warning", "danger"]
+        }
+      },
+      "required": ["label"]
+    }
+  },
+  "functions": {}
+}

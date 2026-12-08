@@ -7,7 +7,8 @@
 Run instantly without cloning the repo:
 
 - `npx shadow-claw dev --open` — Start local services and launch the assistant in your browser immediately.
-- `npx shadow-claw agent run "prompt"` — Run autonomous headless agent prompts directly on the server or host CLI (backed by SQLite, host OS tools, streaming stdout, multi-turn history, and isolated `--no-history`, `--tools none` / `--no-tools`, `--no-system-prompt` pure completion flags, `-f / --file` repeatable local file attachments, and `--max-image-size <MB>` configurable inline image size limit).
+- `npx shadow-claw agent run "prompt"` — Run autonomous headless agent prompts directly on the server or host CLI (backed by SQLite, host OS tools, streaming stdout, multi-turn history, `--a2ui <tty|http|webrtc>` sink rendering, and isolated `--no-history`, `--tools none` / `--no-tools`, `--no-system-prompt` pure completion flags, `-f / --file` repeatable local file attachments, and `--max-image-size <MB>` configurable inline image size limit).
+- `npx shadow-claw a2ui <validate|send|render> [file|-]` — Validate A2UI v1.0 streams against vendored JSON schemas, dispatch surfaces to connected browsers over HTTP/WebRTC (streaming actions via `--wait`), or render interactively in the terminal with the zero-dependency `A2UITtyRenderer`.
 - `npx shadow-claw agent model list` — List local cached ONNX/GGUF models, context lengths, and active defaults.
 - `npx shadow-claw agent model download [id]` — Pre-download model weights from Hugging Face with an interactive terminal progress bar.
 - `npx shadow-claw agent model set [id]` — Set the default model for headless CLI execution in workspace config.
@@ -22,10 +23,10 @@ Run instantly without cloning the repo:
 - `npx shadow-claw agent init <dir>` — Scaffold a headless agent workspace with interactive model selection, paginated and searchable Hugging Face model browsing, and prewarming.
 - `npx shadow-claw init <dir>` — Scaffold a custom template or knowledge hub.
 - `npx shadow-claw server` — Run headless 24/7 backend services (task scheduler, MCP, REST API).
-- `npx shadow-claw server --a2a` — Expose the A2A v1.0 agent card, JSON-RPC, and SSE endpoints.
+- `npx shadow-claw server --a2a` — Expose the A2A v1.0 agent card (with A2UI extension advertisement), JSON-RPC (`application/a2ui+json` `DataPart`), and SSE endpoints.
 - `npx shadow-claw send "prompt"` — Dispatch prompts to connected clients or peer agents directly from your terminal (supports -f, --file).
 - `npx shadow-claw send-file <file> --client <peerId>` — Transfer files directly to connected peers over WebRTC with optional prompt instructions.
-- `npx shadow-claw mcp [--workspace <dir>]` — Run the official Stateless Model Context Protocol (2026-07-28) server over STDIO or HTTP, exposing host-native CLI agent tools (`read_file`, `write_file`, `bash`, `git_*`) and server control plane tools with tri-tier naming and sandbox isolation.
+- `npx shadow-claw mcp [--workspace <dir>]` — Run the official Stateless Model Context Protocol (2026-07-28) server over STDIO or HTTP, exposing host-native CLI agent tools (`read_file`, `write_file`, `bash`, `git_*`), A2UI v1.0 MCP extension (`org.a2ui/ui`, `a2ui://` resources, `a2ui_action`/`a2ui_error`), and server control plane tools with tri-tier naming and sandbox isolation.
 - [CLI Reference](https://xt-ml.github.io/shadow-claw/docs/subsystems/cli.md) — Complete guide to all CLI commands, flags, and control plane options.
 
 ## When to Use This
@@ -39,7 +40,8 @@ ShadowClaw is best suited for:
 - **Direct tool & skill inspection:** Executing agent tools (`shadow-claw agent tool <name> '{"arg":"val"}'`) and declarative skill toolchains directly from scripts or shell pipelines without invoking model inference.
 - **Zero-install instant launch & CLI driving:** Starting immediately with `npx shadow-claw dev --open`, scaffolding custom templates with `npx shadow-claw init`, or driving connected browser sessions, tasks, and backups through the `shadow-claw` CLI.
 - **Ultra-safe sandboxed execution:** Client-side shell commands use `just-bash` POSIX emulation by default; WebVM is disabled until enabled in **Settings → Environment → WebVM**. The optional in-browser WebVM uses Unkernel Alpine aarch64 as its default backend (with offline-first `CacheStorage` runtime caching and Settings **Download for Offline** / **Clear Runtime Cache** controls), or v86 for compatibility; selecting and saving `auto` enables on-demand boot. Unkernel supports configurable guest RAM, a persistent `kwdata` ext4 data disk, default-deny outbound networking gated by **Settings → Networking → Allow full internet access**, built-in Wisp v1 / Gateway WebSocket bridges, zero-server Alpine `packages` fallback, and rootless X11 GUI forwarding over `vsock` into floating `<shadow-claw-x11-window>` `<dialog>` canvases with shared window controls and an opt-in desktop backdrop. The default loopback TCP `DISPLAY=127.0.0.1:0` uses BusyBox `nc`; Unix socket `DISPLAY=:0` is also available via `socat`/`x11-up`. v86 supports automatic local `/ws/wisp` probing with relay fallback. The floating `<dialog>` `@xterm/xterm` terminal has shared window controls, light/dark theme sync, PTY resize, and a special-key toolbar across all views, preserves minimized/open window state across route navigation, keeps WebVM running in the background when closed/minimized, and cleanly shuts down WebVM and resets Boot Mode to `disabled` when explicitly exiting the shell process. Workspace storage uses OPFS and IndexedDB.
-- **Control plane & client bridge:** Driving browser and Electron execution surfaces from external tools, scripts, or CLI commands via real-time SSE, WebSockets, or WebRTC.
+- **Control plane & client bridge:** Driving browser and Electron execution surfaces from external tools, scripts, or CLI commands via real-time SSE, WebSockets, or WebRTC (including `render-a2ui` commands and `GET /api/control/a2ui/events` A2UI event streaming).
+- **A2UI v1.0 cross-platform surfaces:** Authoring interactive UI surfaces once on the DOM-free `A2UIMessageProcessor` (`version: "1.0"`, `@path`, `@call`, `@accessibility`, `@checks`, `@catalogId` catalog mixing across 18 Basic + 4 ShadowClaw components `CodeBlock`, `FileLink`, `DataTable`, `Badge`) with indefinite legacy envelope compatibility, rendering identically in `<shadow-claw-a2ui>` Web Components and the zero-dependency CLI `A2UITtyRenderer`, and transporting over WebRTC `DataPart`, Control Plane HTTP/SSE, A2A HTTP (`X-A2A-Extensions`), MCP (`org.a2ui/ui`), and AG-UI (`ACTIVITY_SNAPSHOT`).
 - **Peer-to-peer agent collaboration & file sharing:** Connecting multiple headless CLI agents and browser clients over WebRTC DataChannels, dispatching peer prompts, transferring files directly from the Files browser and File Viewer UI or terminal CLI (`send-file`, `send --file`), and allowing agents to autonomously discover and prompt peers via built-in tools (`prompt_peer`, `list_peers`, `send_file`).
 - **Headless server & background services:** Running a persistent 24/7 Node backend (`shadow-claw server`) to manage client schedules in SQLite, tick cron schedules, wake dormant clients via Web Push, and serve REST APIs and MCP endpoints.
 - **Model Context Protocol (MCP) integrations:** Interfacing with external coding agents (Claude Desktop, Cursor, Goose) via STDIO or Streamable HTTP, exposing host-native CLI agent tools against real workspace files with strict root traversal security, isolated bash execution, and tri-tier tool hierarchy.
@@ -64,6 +66,8 @@ When to look elsewhere:
 - [Context Management](https://xt-ml.github.io/shadow-claw/docs/architecture/context-management.md)
 - [Streaming](https://xt-ml.github.io/shadow-claw/docs/architecture/streaming.md)
 - [Control Plane & Client Bridge](https://xt-ml.github.io/shadow-claw/docs/subsystems/control-plane.md)
+- [A2UI Interactive Surfaces](https://xt-ml.github.io/shadow-claw/docs/subsystems/a2ui.md)
+- [A2UI v1.0 Wire Protocol & Transports ADR](https://xt-ml.github.io/shadow-claw/docs/decisions/a2ui-v1-wire-and-transports.md)
 - [Web Share Target](https://xt-ml.github.io/shadow-claw/docs/subsystems/share-target.md)
 - [Headless CLI Agent Participant](https://xt-ml.github.io/shadow-claw/docs/decisions/headless-cli-agent-participant.md)
 

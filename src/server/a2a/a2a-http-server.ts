@@ -17,6 +17,7 @@ import type {
   AgentCard,
   A2AJsonRpcResponse,
   A2AMessage,
+  DataPart,
   SendMessageRequest,
 } from "../../subsystems/channels/peer-protocol.js";
 
@@ -25,12 +26,63 @@ import {
   A2A_ERROR_CODE,
   Role,
   TaskState,
+  isDataPart,
   isJsonRpcRequest,
 } from "../../subsystems/channels/peer-protocol.js";
+import { decodeRendererToAgentMessage } from "../../ui/a2ui/protocol/codec.js";
+import {
+  A2UI_A2A_EXTENSION_URI,
+  A2UI_MIME_TYPE,
+  type A2UIAgentToRendererMessage,
+  type A2UIRendererCapabilities,
+  type A2UIRendererDataModel,
+  type A2UIRendererToAgentMessage,
+} from "../../ui/a2ui/types.js";
 
 import { ulid } from "../../utils/ulid.js";
 import { A2ATaskStore } from "./a2a-task-store.js";
-import type { A2ATaskExecutor } from "./types.js";
+import type { A2ARequestContext, A2ATaskExecutor } from "./types.js";
+
+export function buildA2UIDataPart(
+  messages: A2UIAgentToRendererMessage[],
+): DataPart {
+  return {
+    data: messages,
+    mediaType: A2UI_MIME_TYPE,
+    metadata: { mimeType: A2UI_MIME_TYPE },
+  };
+}
+
+export function extractA2UIFromMessage(message: A2AMessage): {
+  a2uiMessages: A2UIRendererToAgentMessage[];
+  a2uiRendererCapabilities?: A2UIRendererCapabilities;
+  a2uiRendererDataModel?: A2UIRendererDataModel;
+} {
+  const a2uiMessages: A2UIRendererToAgentMessage[] = [];
+  for (const part of message.parts || []) {
+    if (!isDataPart(part)) continue;
+    const isA2UIPart =
+      part.mediaType === A2UI_MIME_TYPE ||
+      part.metadata?.mimeType === A2UI_MIME_TYPE;
+    if (!isA2UIPart) continue;
+    const list = Array.isArray(part.data) ? part.data : [part.data];
+    for (const item of list) {
+      const dec = decodeRendererToAgentMessage(item);
+      if (dec) {
+        a2uiMessages.push(dec.message);
+      }
+    }
+  }
+
+  const meta = message.metadata as Record<string, unknown> | undefined;
+  return {
+    a2uiMessages,
+    a2uiRendererCapabilities: meta?.a2uiRendererCapabilities as
+      A2UIRendererCapabilities | undefined,
+    a2uiRendererDataModel: meta?.a2uiRendererDataModel as
+      A2UIRendererDataModel | undefined,
+  };
+}
 
 export interface A2AHttpServerOptions {
   agentCard: AgentCard;
@@ -52,7 +104,10 @@ export class A2AHttpServer {
   /**
    * Handle an incoming A2A JSON-RPC 2.0 request.
    */
-  async handleRequest(request: unknown): Promise<A2AJsonRpcResponse> {
+  async handleRequest(
+    request: unknown,
+    context: { extensions?: string[] } = {},
+  ): Promise<A2AJsonRpcResponse> {
     if (!isJsonRpcRequest(request)) {
       return {
         jsonrpc: "2.0",
@@ -90,21 +145,44 @@ export class A2AHttpServer {
           }
 
           const task = this.taskStore.createTask(sendReq);
+          const extracted = extractA2UIFromMessage(sendReq.message);
+          const allExtensions = [
+            ...(context.extensions ?? []),
+            ...(sendReq.message.extensions ?? []),
+          ];
+          const a2uiActive =
+            allExtensions.includes(A2UI_A2A_EXTENSION_URI) ||
+            extracted.a2uiMessages.length > 0 ||
+            Boolean(extracted.a2uiRendererCapabilities) ||
+            Boolean(extracted.a2uiRendererDataModel);
+
+          const reqContext: A2ARequestContext = {
+            extensions: allExtensions,
+            a2uiActive,
+            ...extracted,
+          };
 
           if (this._taskExecutor) {
-            await this._taskExecutor(task, (state, message) => {
-              this.taskStore.updateTaskStatus(task.id, state, message);
-            });
+            await this._taskExecutor(
+              task,
+              (state, message) => {
+                this.taskStore.updateTaskStatus(task.id, state, message);
+              },
+              reqContext,
+            );
           } else {
             // Default task execution stub: SUBMITTED -> WORKING -> COMPLETED
             this.taskStore.updateTaskStatus(task.id, TaskState.WORKING);
 
+            const summaryText =
+              extracted.a2uiMessages.length > 0
+                ? `A2A task ${task.id} processed ${extracted.a2uiMessages.length} A2UI event(s).`
+                : `A2A task ${task.id} acknowledged and processed.`;
+
             const responseMsg: A2AMessage = {
               messageId: ulid(),
               role: Role.AGENT,
-              parts: [
-                { text: `A2A task ${task.id} acknowledged and processed.` },
-              ],
+              parts: [{ text: summaryText }],
               taskId: task.id,
               contextId: task.contextId,
             };

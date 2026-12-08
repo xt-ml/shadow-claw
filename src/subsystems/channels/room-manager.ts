@@ -22,7 +22,17 @@ import { roomGroupId } from "../../db/rooms.js";
 import { ulid } from "../../utils/ulid.js";
 
 import type { MessageAttachment } from "../../content/types.js";
-import type { A2UIAction, A2UIEnvelope } from "../../ui/a2ui/types.js";
+import {
+  decodeAgentToRendererMessage,
+  decodeRendererToAgentMessage,
+  getAgentMessageSurfaceId,
+  getRendererMessageSurfaceId,
+} from "../../ui/a2ui/protocol/codec.js";
+import type {
+  A2UIAction,
+  A2UIAnyAgentMessage,
+  A2UIAnyRendererMessage,
+} from "../../ui/a2ui/types.js";
 import type { InboundMessage, RoomMember, RoomMeta } from "./types.js";
 
 import type {
@@ -165,15 +175,21 @@ export class RoomManager {
    * member. Records the local peer as the surface owner so subsequent actions
    * route back here. Returns the broadcast id used (null if not a member).
    */
-  broadcastA2UI(roomId: string, envelope: A2UIEnvelope): string | null {
+  broadcastA2UI(roomId: string, envelope: A2UIAnyAgentMessage): string | null {
     const room = this._rooms.get(roomId);
     if (!room) {
       return null;
     }
 
+    const decoded = decodeAgentToRendererMessage(envelope);
+    const wireEnvelope = decoded ? decoded.message : envelope;
+    const surfaceId = getAgentMessageSurfaceId(wireEnvelope) ?? "";
+
     const me = this._myPeerId;
     // The local peer authored this surface — record (or refresh) ownership.
-    this._surfaceOwners.set(envelope.surfaceId, me);
+    if (surfaceId) {
+      this._surfaceOwners.set(surfaceId, me);
+    }
 
     const broadcastId = ulid();
     const payload: RoomA2UIEnvelope = {
@@ -181,7 +197,7 @@ export class RoomManager {
       broadcastId,
       ownerPeerId: me,
       senderPeerId: me,
-      envelope,
+      envelope: wireEnvelope,
     };
 
     this._markSeen(roomId, broadcastId);
@@ -196,14 +212,20 @@ export class RoomManager {
    * resulting data-model update). Returns the broadcast id (null if not a
    * member).
    */
-  broadcastA2UIAction(roomId: string, action: A2UIAction): string | null {
+  broadcastA2UIAction(
+    roomId: string,
+    action: A2UIAction | A2UIAnyRendererMessage,
+  ): string | null {
     const room = this._rooms.get(roomId);
     if (!room) {
       return null;
     }
 
     const me = this._opts.getLocalMember();
-    const ownerPeerId = this._surfaceOwners.get(action.surfaceId) ?? "";
+    const surfaceId = getRendererMessageSurfaceId(action) ?? "";
+    const ownerPeerId = this._surfaceOwners.get(surfaceId) ?? "";
+    const decoded = decodeRendererToAgentMessage(action);
+    const wireAction = decoded ? decoded.message : action;
     const broadcastId = ulid();
     const payload: RoomA2UIActionEnvelope = {
       roomId,
@@ -211,7 +233,7 @@ export class RoomManager {
       ownerPeerId,
       senderPeerId: me.peerId,
       senderAlias: me.alias,
-      action,
+      action: wireAction,
     };
 
     this._markSeen(roomId, broadcastId);
@@ -537,8 +559,8 @@ export class RoomManager {
     // Record ownership so any action we fire on this surface routes to its
     // authoritative owner. Never let an inbound broadcast claim ownership of a
     // surface we authored locally.
-    const surfaceId = payload.envelope.surfaceId;
-    if (this._surfaceOwners.get(surfaceId) !== this._myPeerId) {
+    const surfaceId = getAgentMessageSurfaceId(payload.envelope) ?? "";
+    if (surfaceId && this._surfaceOwners.get(surfaceId) !== this._myPeerId) {
       this._surfaceOwners.set(surfaceId, payload.ownerPeerId);
     }
 
@@ -585,18 +607,41 @@ export class RoomManager {
 
     // Owner-authoritative: only process actions for surfaces we locally own.
     // Trust our own ownership map over any self-reported `ownerPeerId`.
-    if (this._surfaceOwners.get(payload.action.surfaceId) !== this._myPeerId) {
+    const surfaceId = getRendererMessageSurfaceId(payload.action) ?? "";
+    if (this._surfaceOwners.get(surfaceId) !== this._myPeerId) {
       return;
     }
+
+    const decoded = decodeRendererToAgentMessage(payload.action);
+    const canonical =
+      decoded && "action" in decoded.message ? decoded.message : null;
+    const legacyAction: A2UIAction =
+      decoded && decoded.sourceVersion !== "legacy" && canonical
+        ? {
+            type: "a2ui-action",
+            surfaceId: canonical.action.surfaceId,
+            actionId: canonical.action.name,
+            dataModel: decoded?.dataModel ?? canonical.action.context ?? {},
+            sourceComponentId: canonical.action.sourceComponentId,
+            timestamp: canonical.action.timestamp,
+            context: canonical.action.context,
+            ...(canonical.action.userMessage
+              ? { userMessage: canonical.action.userMessage }
+              : {}),
+          }
+        : (payload.action as A2UIAction);
 
     const inbound: InboundMessage = {
       id: payload.broadcastId,
       groupId: roomGroupId(payload.roomId),
       sender: payload.senderAlias || payload.senderPeerId,
-      content: formatA2UIActionPrompt(payload.action, payload.senderAlias),
+      content: formatA2UIActionPrompt(
+        canonical ?? legacyAction,
+        payload.senderAlias,
+      ),
       timestamp: Date.now(),
       channel: "room",
-      a2uiAction: payload.action,
+      a2uiAction: legacyAction,
     };
 
     this._opts.onMessage(inbound);

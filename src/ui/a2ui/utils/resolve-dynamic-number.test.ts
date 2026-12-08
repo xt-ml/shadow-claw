@@ -24,4 +24,18 @@ describe("resolveDynamicNumber", () => {
     expect(resolveDynamicNumber({} as any, {})).toBe(0);
     expect(resolveDynamicNumber("not-a-number" as any, {})).toBe(0);
   });
+
+  it("resolves canonical {@path} and {@call: '@index', args: { offset }} in scope", () => {
+    expect(resolveDynamicNumber({ "@path": "/n" } as any, { n: 12 })).toBe(12);
+    expect(
+      resolveDynamicNumber(
+        { "@call": "@index", args: { offset: 1 } } as any,
+        {},
+        {
+          scopeContext: { arrayPath: "/items", index: 2, itemValue: {} },
+          strictV1: true,
+        },
+      ),
+    ).toBe(3);
+  });
 });

@@ -613,7 +613,7 @@ Storage integration tests (`storage.test.ts`) and migration tests (`migrate-lega
 
 ### Visual Verification with Storybook
 
-In addition to Playwright end-to-end integration tests, ShadowClaw uses Storybook (`npm run storybook`, `npm run build:storybook`) with `@storybook/web-components-vite` to test and document UI components in isolation (e.g., toasts, dialogs, cards, empty states, page headers, provider settings, and all 18 A2UI basic catalog components in `shadow-claw-a2ui.stories.ts`). Component stories (`*.stories.ts`) verify reactive attribute reflection, custom events, inline rendering, and light/dark themes.
+In addition to Playwright end-to-end integration tests, ShadowClaw uses Storybook (`npm run storybook`, `npm run build:storybook`) with `@storybook/web-components-vite` to test and document UI components in isolation (e.g., toasts, dialogs, cards, empty states, page headers, provider settings, all 18 A2UI basic catalog components plus the 4 ShadowClaw extension components `CodeBlock`, `FileLink`, `DataTable`, and `Badge` with v1.0 `@path`/`@checks`/`@catalogId` stories in `shadow-claw-a2ui.stories.ts`, paired with deterministic conformance evals in `src/ui/a2ui/evals/a2ui-conformance.test.ts`). Component stories (`*.stories.ts`) verify reactive attribute reflection, custom events, inline rendering, and light/dark themes.
 
 ### Extending Fixtures
 
@@ -633,7 +633,7 @@ export const test = base.extend({
 
 ShadowClaw's Control Plane and Stateless MCP Server bridges (`POST /mcp` and `shadow-claw mcp`) connect browser tabs to external tooling and agent hosts:
 
-- **Browser Integration:** When testing browser-side control plane handlers, `createDefaultControlPlaneClient` registers handlers for `list-tools`, `invoke-tool`, `send-message`, `read-state`, and `list-tasks`.
+- **Browser Integration:** When testing browser-side control plane handlers, `createDefaultControlPlaneClient` registers handlers for `list-tools`, `invoke-tool`, `send-message`, `read-state`, `list-tasks`, `trigger-backup`, and `render-a2ui` (with `GET /api/control/a2ui/events` streaming inbound `a2ui:event` payloads from browser surfaces back to CLI callers).
 - **E2E Tool Execution:** The MCP server dynamic relay (`src/server/mcp/tools/client-tool-relay.ts`) invokes tools via the Control Plane, which dispatches into the browser's Web Worker (`executeTool`), accessing live OPFS workspaces and returning structured JSON-RPC responses.
 - **Tool Naming Convention:** Built-in server and CLI tools are prefixed with `shadowclaw_server_` (`MCP_SERVER_TOOL_PREFIX`), while live tools relayed from connected browser clients are prefixed with `shadowclaw_client_` (`MCP_CLIENT_TOOL_PREFIX`, e.g. `shadowclaw_client_read_file`, `shadowclaw_client_list_files`), with legacy aliases supported for backward compatibility.
 - **Multi-Client Targeting & Execution Guards:** Relayed tools expose a `clientId` enum parameter limited to connected clients supporting each tool. Calls route to explicit clients or the active client (`shadowclaw_server_set_active_client`), with server-side client capability validation and client-side execution guards (`allowedTools` / conversation tool tags). Interactive tools like `ask_user` support human-in-the-loop responses with extended timeouts.

@@ -50,4 +50,31 @@ describe("formatA2UIActionPrompt", () => {
     expect(prompt).toContain("dataModel:");
     expect(prompt).toContain("{}");
   });
+
+  it("formats canonical v1.0 ActionMessage with userMessage, sourceComponentId, context, and optional rendererDataModel", () => {
+    const prompt = formatA2UIActionPrompt(
+      {
+        version: "1.0",
+        action: {
+          name: "select_flight",
+          surfaceId: "flight_search",
+          sourceComponentId: "btn_lh458",
+          timestamp: "2026-11-02T10:15:30.000Z",
+          userMessage: "Selected flight LH458",
+          context: { flightId: "LH458", price: 680 },
+        },
+      },
+      undefined,
+      {
+        version: "1.0",
+        surfaces: { flight_search: { passengers: 2 } },
+      },
+    );
+    expect(prompt).toContain('surfaceId: "flight_search"');
+    expect(prompt).toContain('actionId: "select_flight"');
+    expect(prompt).toContain('sourceComponentId: "btn_lh458"');
+    expect(prompt).toContain('userMessage: "Selected flight LH458"');
+    expect(prompt).toContain('"flightId": "LH458"');
+    expect(prompt).toContain('"passengers": 2');
+  });
 });

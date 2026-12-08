@@ -13,10 +13,9 @@ export const availableCatalogs = {
 export const list_components: ToolDefinition = {
   name: "list_components",
   description:
-    "List all available A2UI v1.0 Basic catalog components and their schemas. " +
+    "List all available A2UI v1.0 Basic catalog components, functions, and schemas. " +
     "Returns a human-readable reference of component types, their required/optional properties, " +
-    "data binding syntax, and examples. Call this before render_component to understand " +
-    "what components are available and how to structure the input correctly.",
+    "@path / @call data binding syntax, and canonical v1.0 examples. Call this before render_component.",
   input_schema: {
     type: "object",
     properties: {},
@@ -27,18 +26,12 @@ export const list_components: ToolDefinition = {
 export const render_component: ToolDefinition = {
   name: "render_component",
   description:
-    "Render an interactive A2UI v1.0 UI surface in the peer's chat window using the Basic catalog. " +
-    "The surface appears inline in the conversation on the remote peer's side (or locally if no peer). " +
+    "Render an interactive A2UI v1.0 UI surface in the conversation or peer window using the Basic catalog. " +
     "Components: Text, Row, Column, Button, TextField, Image, Icon, Video, AudioPlayer, " +
     "List, Card, Tabs, Modal, Divider, CheckBox, ChoicePicker, Slider, DateTimeInput. " +
-    "Use list_components first to understand available components and their schemas. " +
-    "All user input (button clicks, form field changes) automatically routes back to the agent. " +
-    "For media components (Image/Video/AudioPlayer), use workspace file paths (e.g. 'song.mp3') or HTTPS URLs. " +
-    "\n\nactions:\n" +
-    "  createSurface — render a new surface (requires components array with a root component)\n" +
-    "  updateComponents — add or replace components on an existing surface\n" +
-    "  updateDataModel — update a single path in the data model (re-renders bound components)\n" +
-    "  deleteSurface — remove the surface from the chat",
+    "Use list_components first to inspect component schemas and @path/@call syntax. " +
+    "Either provide (action + surfaceId) OR a batched `messages` array of canonical A2UI v1.0 envelopes. " +
+    "All payloads are schema-validated before delivery; validation errors return VALIDATION_FAILED with exact JSON pointers.",
   input_schema: {
     type: "object",
     properties: {
@@ -50,24 +43,30 @@ export const render_component: ToolDefinition = {
           "updateDataModel",
           "deleteSurface",
         ],
-        description: "The A2UI operation to perform",
+        description:
+          "The A2UI operation to perform (when not passing `messages`)",
       },
       surfaceId: {
         type: "string",
         description:
           "Unique identifier for this surface. Use a stable ID so you can update it later.",
       },
+      catalogId: {
+        type: "string",
+        description:
+          "Optional default catalog ID for the surface (defaults to Basic catalog).",
+      },
+      sendDataModel: {
+        type: "boolean",
+        description:
+          "When true, the renderer includes the full surface data model in metadata on every action.",
+      },
       components: {
         type: "array",
         description:
-          "Flat array of component objects (required for createSurface/updateComponents). " +
-          "Each object MUST have an 'id' field and a 'component' field. " +
-          "The component with id 'root' is the tree root (required for createSurface). " +
-          "Component field values: Text | Row | Column | Button | TextField | Image | Icon | Video | AudioPlayer | " +
-          "List | Card | Tabs | Modal | Divider | CheckBox | ChoicePicker | Slider | DateTimeInput. " +
-          "Put all properties at the TOP LEVEL alongside 'component' and 'id'. " +
-          "DO NOT nest properties under a 'properties' key. " +
-          "Children arrays contain other component ID strings, not nested objects.",
+          "Flat array of component objects (for createSurface/updateComponents). " +
+          "Each object MUST have a UAX #31 'id' field and a 'component' field. " +
+          "The root component MUST have id 'root'. Put all properties at the top level.",
         items: {
           type: "object",
           additionalProperties: true,
@@ -77,31 +76,82 @@ export const render_component: ToolDefinition = {
         type: "object",
         description:
           "Initial data model for the surface (used with createSurface). " +
-          'Components can reference values via { "path": "/key" }.',
+          'Components reference values via { "@path": "/key" }.',
         properties: {},
         additionalProperties: true,
       },
       path: {
         type: "string",
         description:
-          "JSON Pointer path to update (required for updateDataModel). " +
-          'Examples: "/result", "/user/name", "/count". ' +
-          'Use "/" to replace the entire data model.',
+          "JSON Pointer path to update (used with updateDataModel). " +
+          'Examples: "/result", "/user/name". Use "/" to replace the entire data model.',
       },
       value: {
-        type: "string",
         description:
-          "New value to set at the specified path (used with updateDataModel). " +
-          "Omit to delete the key at the given path.",
+          "New JSON value to set at `path` (any type: string, number, boolean, object, array, or null to delete). " +
+          "Omitting `value` deletes the key via null.",
+      },
+      metadata: {
+        type: "object",
+        description:
+          "Optional surface-level extensions metadata ({ extensions: { ... } }).",
+        properties: {},
+        additionalProperties: true,
       },
       surfaceProperties: {
         type: "object",
         description:
-          "Optional display/branding properties for this surface (e.g. agentDisplayName).",
+          "Optional legacy display properties (mapped into surface metadata.extensions).",
+        properties: {},
+        additionalProperties: true,
+      },
+      messages: {
+        type: "array",
+        description:
+          "Optional array of raw canonical A2UI v1.0 agent-to-renderer messages to validate and emit as a batch.",
+        items: {
+          type: "object",
+          additionalProperties: true,
+        },
+      },
+    },
+    required: [],
+  },
+};
+
+export const call_renderer_function: ToolDefinition = {
+  name: "call_renderer_function",
+  description:
+    "Invoke a registered A2UI v1.0 catalog function on the client renderer via `callRendererFunction` " +
+    "(only functions with allowedCallers of 'agentOnly' or 'rendererOrAgent').",
+  input_schema: {
+    type: "object",
+    properties: {
+      surfaceId: {
+        type: "string",
+        description:
+          "Optional surface ID whose data model provides evaluation context.",
+      },
+      functionCallId: {
+        type: "string",
+        description:
+          "Optional correlation ID (auto-generated ULID if omitted).",
+      },
+      functionName: {
+        type: "string",
+        description: "The catalog function name to execute on the renderer.",
+      },
+      catalogId: {
+        type: "string",
+        description: "Catalog ID containing the target function.",
+      },
+      args: {
+        type: "object",
+        description: "Arguments object passed to the function.",
         properties: {},
         additionalProperties: true,
       },
     },
-    required: ["action", "surfaceId"],
+    required: ["functionName"],
   },
 };

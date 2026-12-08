@@ -4,7 +4,11 @@ import type {
 } from "../content/types.js";
 
 import type { ChannelType } from "../subsystems/channels/types.js";
-import type { A2UIAction, A2UIEnvelope } from "../ui/a2ui/types.js";
+import type {
+  A2UIAction,
+  A2UIAnyAgentMessage,
+  A2UIAnyRendererMessage,
+} from "../ui/a2ui/types.js";
 import type { ShadowClawSqliteDatabase } from "./sqlite/types.js";
 
 export type ShadowClawDatabase = IDBDatabase | ShadowClawSqliteDatabase | null;
@@ -60,8 +64,8 @@ export interface Session {
 }
 
 export interface StoredMessage {
-  a2uiAction?: A2UIAction;
-  a2uiEnvelopes?: A2UIEnvelope[];
+  a2uiAction?: A2UIAction | A2UIAnyRendererMessage;
+  a2uiEnvelopes?: A2UIAnyAgentMessage[];
   attachments?: MessageAttachment[];
   channel: ChannelType;
   content: string;

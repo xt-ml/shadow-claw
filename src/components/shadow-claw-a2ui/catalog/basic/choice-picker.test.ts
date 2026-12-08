@@ -102,4 +102,27 @@ describe("renderChoicePicker", () => {
     expect(inputs[0].value).toBe("Apple");
     expect(inputs[1].value).toBe("Banana");
   });
+
+  it("supports nested @path binding in ChoicePicker", () => {
+    const spec: ChoicePickerSpec = {
+      id: "cp_v1",
+      component: "ChoicePicker",
+      variant: "mutuallyExclusive",
+      options: [{ label: "Email", value: "email" }],
+      value: { "@path": "/contact/pref" } as any,
+    };
+    const ctx = { updateDataModelPointer: jest.fn() } as any;
+    const el = renderChoicePicker(
+      spec,
+      { surfaceId: "s1", dataModel: { contact: { pref: "email" } } } as any,
+      ctx,
+    );
+    const input = el.querySelector("input")!;
+    expect(input.checked).toBe(true);
+    input.dispatchEvent(new Event("change"));
+    expect(ctx.updateDataModelPointer).toHaveBeenCalledWith(
+      "/contact/pref",
+      "email",
+    );
+  });
 });

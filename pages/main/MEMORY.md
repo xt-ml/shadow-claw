@@ -35,4 +35,5 @@ slug: "agent-memory"
 
 - **Declarative Tool Format**: JSON with `"name"`, `"description"`, `"execution"` (e.g. `{ "type": "javascript", "code": "..." }`), `"input_schema"`, and optional `"output_schema"` (validated against tool execution results).
 - **Open Agent Skills & Discovery**: Install community skills from [skills.sh](https://skills.sh) via `npx shadow-claw skills add <owner/repo>` (or `npx skills add`), search via `npx shadow-claw skills find <term>`, and publish RFC v0.2.0 discovery indexes via `npx shadow-claw skills:index` (`.well-known/agent-skills/index.json`).
+- **A2UI v1.0 Surfaces**: Render interactive UI in Chat with `list_components`, `render_component` (`version: "1.0"`, `@path`, `@call`, `@accessibility`, `@checks`, `@catalogId`), and `call_renderer_function`; mix Basic catalog components with ShadowClaw extensions (`CodeBlock`, `FileLink`, `DataTable`, `Badge`).
 - **Authoring**: Use `create_directory` before writing new directories, then `write_file`.

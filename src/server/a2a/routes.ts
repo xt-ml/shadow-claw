@@ -13,6 +13,7 @@
 
 import type { Express, Request, Response, NextFunction } from "express";
 import type { A2AHttpServer } from "./a2a-http-server.js";
+import { A2UI_A2A_EXTENSION_URI } from "../../ui/a2ui/types.js";
 
 export interface A2ARouteOptions {
   httpServer: A2AHttpServer;
@@ -31,7 +32,7 @@ export function registerA2ARoutes(
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     res.setHeader(
       "Access-Control-Allow-Headers",
-      "Content-Type, Authorization, x-control-token, Accept",
+      "Content-Type, Authorization, x-control-token, Accept, X-A2A-Extensions",
     );
     res.setHeader("Access-Control-Allow-Private-Network", "true");
   }
@@ -94,8 +95,20 @@ export function registerA2ARoutes(
     setCorsHeaders(req, res);
     res.setHeader("Content-Type", "application/json");
 
+    const rawExtensionsHeader = req.headers["x-a2a-extensions"];
+    const headerExtensions = Array.isArray(rawExtensionsHeader)
+      ? rawExtensionsHeader.flatMap((v) => v.split(","))
+      : typeof rawExtensionsHeader === "string"
+        ? rawExtensionsHeader.split(",")
+        : [];
+    const extensions = headerExtensions.map((s) => s.trim()).filter(Boolean);
+
+    if (extensions.includes(A2UI_A2A_EXTENSION_URI)) {
+      res.setHeader("X-A2A-Extensions", A2UI_A2A_EXTENSION_URI);
+    }
+
     try {
-      const result = await httpServer.handleRequest(req.body);
+      const result = await httpServer.handleRequest(req.body, { extensions });
       res.status(200).json(result);
     } catch (err: any) {
       res.status(500).json({

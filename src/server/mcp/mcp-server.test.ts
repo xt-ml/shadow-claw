@@ -437,4 +437,143 @@ describe("McpServer", () => {
       warnSpy.mockRestore();
     });
   });
+
+  describe("A2UI MCP extension (org.a2ui/ui)", () => {
+    it("advertises org.a2ui/ui extension and resources capability, and serves a2ui:// resources", async () => {
+      const { A2UI_MIME_TYPE, A2UI_PROTOCOL_VERSION } =
+        await import("../../ui/a2ui/types.js");
+      const server = createServer();
+      expect(server.capabilities.extensions?.["org.a2ui/ui"]).toEqual({
+        mimeType: A2UI_MIME_TYPE,
+        version: A2UI_PROTOCOL_VERSION,
+      });
+      expect(server.capabilities.resources).toBeDefined();
+
+      const a2uiMsgs = [
+        {
+          version: "1.0",
+          createSurface: {
+            surfaceId: "mcp_surf_1",
+            components: [{ id: "root", component: "Text", text: "From MCP" }],
+          },
+        },
+      ];
+      (server as any).registerA2UIResource("a2ui://dashboard", a2uiMsgs, {
+        name: "Dashboard Layout",
+      });
+
+      const listRes = await server.handleRequest({
+        jsonrpc: "2.0",
+        id: "res-list",
+        method: "resources/list",
+      });
+      expect((listRes as any).result.resources).toEqual([
+        expect.objectContaining({
+          uri: "a2ui://dashboard",
+          mimeType: A2UI_MIME_TYPE,
+          name: "Dashboard Layout",
+        }),
+      ]);
+
+      const readRes = await server.handleRequest({
+        jsonrpc: "2.0",
+        id: "res-read",
+        method: "resources/read",
+        params: { uri: "a2ui://dashboard" },
+      });
+      expect((readRes as any).result.contents[0]).toEqual(
+        expect.objectContaining({
+          uri: "a2ui://dashboard",
+          mimeType: A2UI_MIME_TYPE,
+        }),
+      );
+      expect(JSON.parse((readRes as any).result.contents[0].text)).toEqual(
+        a2uiMsgs,
+      );
+    });
+
+    it("preserves _meta[org.a2ui/ui] and handles reserved a2ui_action / a2ui_error tools", async () => {
+      const { A2UI_MIME_TYPE } = await import("../../ui/a2ui/types.js");
+      const receivedEvents: any[] = [];
+      const server = createServer([
+        {
+          name: "show_card",
+          description: "Show card",
+          inputSchema: { type: "object", properties: {} },
+        },
+      ]);
+      server.registerToolHandler("show_card", async () => ({
+        content: [
+          {
+            type: "resource",
+            resource: {
+              uri: "a2ui://card",
+              mimeType: A2UI_MIME_TYPE,
+              text: JSON.stringify([
+                { version: "1.0", deleteSurface: { surfaceId: "s1" } },
+              ]),
+            },
+          },
+        ],
+        _meta: {
+          "org.a2ui/ui": { resourceUri: "a2ui://card" },
+        },
+      }));
+      (server as any).registerA2UIActionTools((evt: unknown) => {
+        receivedEvents.push(evt);
+      });
+
+      const callRes = await server.handleRequest({
+        jsonrpc: "2.0",
+        id: "call-ui",
+        method: "tools/call",
+        params: { name: "show_card" },
+      });
+      expect((callRes as any).result._meta["org.a2ui/ui"]).toEqual({
+        resourceUri: "a2ui://card",
+      });
+
+      const actionRes = await server.handleRequest({
+        jsonrpc: "2.0",
+        id: "call-act",
+        method: "tools/call",
+        params: {
+          name: "a2ui_action",
+          arguments: {
+            version: "1.0",
+            action: {
+              name: "approve",
+              surfaceId: "mcp_surf_1",
+              sourceComponentId: "btn_1",
+              timestamp: "2026-01-01T00:00:00Z",
+              context: {},
+            },
+          },
+        },
+      });
+      expect((actionRes as any).result.isError).toBe(false);
+      expect(receivedEvents).toHaveLength(1);
+      expect(receivedEvents[0].action.name).toBe("approve");
+
+      const errorRes = await server.handleRequest({
+        jsonrpc: "2.0",
+        id: "call-err",
+        method: "tools/call",
+        params: {
+          name: "a2ui_error",
+          arguments: {
+            version: "1.0",
+            error: {
+              code: "VALIDATION_FAILED",
+              path: "/components/0/text",
+              message: "Bad field",
+              surfaceId: "mcp_surf_1",
+            },
+          },
+        },
+      });
+      expect((errorRes as any).result.isError).toBe(false);
+      expect(receivedEvents).toHaveLength(2);
+    });
+  });
 });

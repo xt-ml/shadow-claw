@@ -1,6 +1,11 @@
 import { resolveRemoteMcpConnectionAuth } from "./mcp-connection-auth.js";
 
 import type { ShadowClawDatabase } from "../../db/types.js";
+import { decodeAgentToRendererMessage } from "../../ui/a2ui/protocol/codec.js";
+import {
+  A2UI_MIME_TYPE,
+  type A2UIAgentToRendererMessage,
+} from "../../ui/a2ui/types.js";
 
 interface RemoteMcpSession {
   sessionId: string;
@@ -737,4 +742,50 @@ export async function testRemoteMcpConnection(
       steps,
     };
   }
+}
+
+/**
+ * Extract canonical A2UI v1.0 messages from a remote MCP tool result
+ * (`content` resource items with `mimeType: "application/a2ui+json"` or
+ * `_meta["org.a2ui/ui"].messages`).
+ */
+export function extractA2UIMessagesFromMcpResult(
+  result: unknown,
+): A2UIAgentToRendererMessage[] {
+  if (!result || typeof result !== "object") return [];
+  const obj = result as Record<string, any>;
+  const out: A2UIAgentToRendererMessage[] = [];
+
+  const pushDecoded = (raw: unknown) => {
+    const items = Array.isArray(raw) ? raw : [raw];
+    for (const item of items) {
+      const dec = decodeAgentToRendererMessage(item);
+      if (dec) out.push(dec.message);
+    }
+  };
+
+  if (Array.isArray(obj.content)) {
+    for (const item of obj.content) {
+      if (
+        item &&
+        typeof item === "object" &&
+        item.type === "resource" &&
+        item.resource?.mimeType === A2UI_MIME_TYPE &&
+        typeof item.resource?.text === "string"
+      ) {
+        try {
+          pushDecoded(JSON.parse(item.resource.text));
+        } catch {
+          // ignore malformed JSON resource text
+        }
+      }
+    }
+  }
+
+  const metaUi = obj._meta?.["org.a2ui/ui"];
+  if (metaUi && typeof metaUi === "object" && metaUi.messages) {
+    pushDecoded(metaUi.messages);
+  }
+
+  return out;
 }

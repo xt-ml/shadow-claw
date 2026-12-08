@@ -1096,4 +1096,35 @@ describe("testRemoteMcpConnection", () => {
       (err as InstanceType<typeof McpReauthRequiredError>).connectionId,
     ).toBe("conn-3");
   });
+
+  it("extracts A2UI v1.0 surfaces from MCP EmbeddedResource and _meta[org.a2ui/ui] tool results", async () => {
+    const mod = await import("./remote-mcp-client.js");
+    const { A2UI_MIME_TYPE } = await import("../../ui/a2ui/types.js");
+    const extract = (mod as any).extractA2UIMessagesFromMcpResult;
+    expect(typeof extract).toBe("function");
+
+    const extracted = extract({
+      content: [
+        { type: "text", text: "Rendered surface" },
+        {
+          type: "resource",
+          resource: {
+            uri: "a2ui://panel",
+            mimeType: A2UI_MIME_TYPE,
+            text: JSON.stringify([
+              {
+                version: "1.0",
+                createSurface: {
+                  surfaceId: "mcp_panel",
+                  components: [{ id: "root", component: "Text", text: "Hi" }],
+                },
+              },
+            ]),
+          },
+        },
+      ],
+    });
+    expect(extracted).toHaveLength(1);
+    expect(extracted[0].createSurface.surfaceId).toBe("mcp_panel");
+  });
 });

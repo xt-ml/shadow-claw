@@ -11,10 +11,13 @@ const {
   createGetAgentCardRequest,
   createGetAgentCardResponse,
   parseAgentCardResponse,
+  peerSupportsA2UI,
   PeerCardStore,
 } = await import("./peer-agent-card.js");
 const { A2A_PROTOCOL_BINDING, A2A_PROTOCOL_VERSION, A2A_METHOD } =
   await import("./peer-protocol.js");
+const { A2UI_A2A_EXTENSION_URI, A2UI_BASIC_CATALOG_ID } =
+  await import("../../ui/a2ui/types.js");
 
 describe("peer-agent-card", () => {
   beforeEach(() => {
@@ -89,6 +92,22 @@ describe("peer-agent-card", () => {
       expect(card.defaultInputModes).toContain("text/plain");
       expect(card.defaultInputModes).toContain("application/json");
       expect(card.defaultOutputModes).toContain("text/plain");
+    });
+
+    it("advertises A2UI v1.0 extension in capabilities.extensions and detects support", () => {
+      const card = buildAgentCard({ peerId: "peer-a2ui", name: "UI Agent" });
+      const ext = card.capabilities.extensions?.find(
+        (e) => e.uri === A2UI_A2A_EXTENSION_URI,
+      );
+      expect(ext).toBeDefined();
+      expect(ext?.params?.supportedCatalogIds).toContain(A2UI_BASIC_CATALOG_ID);
+      expect(peerSupportsA2UI(card)).toBe(true);
+      expect(
+        peerSupportsA2UI({
+          ...card,
+          capabilities: { streaming: true },
+        }),
+      ).toBe(false);
     });
   });
 

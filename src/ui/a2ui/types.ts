@@ -22,24 +22,17 @@
  *   The `rootComponentId` wire field has been removed.
  */
 
-// ---------------------------------------------------------------------------
-// Catalog identifiers
-// ---------------------------------------------------------------------------
-
-/**
- * The official A2UI v1.0 Basic catalog.
- * @see https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json
- */
-export const A2UI_BASIC_CATALOG_ID =
-  "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
+export * from "./protocol/types.js";
+import {
+  A2UI_BASIC_CATALOG_ID,
+  type A2UIAgentToRendererMessage,
+  type A2UIRendererToAgentMessage,
+} from "./protocol/types.js";
 
 /**
  * Catalog identifiers shipped with ShadowClaw.
- * Currently only the official Basic catalog is available.
- *
- * Future ShadowClaw-specific catalogs should be added here alongside their
- * dedicated `A2UI_SHADOWCLAW_*_CATALOG_ID` constants so the renderer and
- * tooling can enumerate them automatically.
+ * Currently only the official Basic catalog is available (ShadowClaw catalog
+ * is added in Milestone 3).
  */
 export const A2UI_AVAILABLE_CATALOGS = [A2UI_BASIC_CATALOG_ID] as const;
 
@@ -57,112 +50,13 @@ export type A2UICatalogId = string;
 // Human-readable catalog reference (returned by the list_components tool)
 // ---------------------------------------------------------------------------
 
+import { formatCatalogReference } from "./utils/format-catalog-reference.js";
+
 /**
- * Human-readable reference for the A2UI Basic catalog.
- * This text is shown to the agent when it calls list_components.
+ * Human-readable reference for the A2UI v1.0 Basic catalog, generated directly
+ * from the vendored official `basic_catalog.json`.
  */
-export const BASIC_CATALOG_REFERENCE = `A2UI Basic Catalog — Component & Function Reference
-=====================================================
-
-Catalog ID: ${A2UI_BASIC_CATALOG_ID}
-
-CRITICAL AUTHORING RULES
--------------------------
-1. Put ALL properties at the TOP LEVEL of each component object alongside "component" and "id".
-   WRONG:  {"id":"t","component":"Text","properties":{"text":"Hello"}}
-   RIGHT:  {"id":"t","component":"Text","text":"Hello"}
-
-2. "components" is a FLAT ARRAY of objects, each with a required "id" field.
-   The root of the component tree MUST have id "root".
-   WRONG:  {"root": {"component":"Column","children":["title"]}}
-   RIGHT:  [{"id":"root","component":"Column","children":["title"]},{"id":"title","component":"Text","text":"Hello"}]
-
-3. To make a property UPDATABLE later via the "updateDataModel" action, bind it
-   using {"path": "/your_key"} and initialise that key in the dataModel.
-   STATIC (never changes): {"id":"t","component":"Text","text":"Result will appear here"}
-   DYNAMIC (updatable):    {"id":"t","component":"Text","text":{"path":"/result"}}
-
-4. "children" and "child" contain COMPONENT ID STRINGS, not nested objects.
-   WRONG:  {"id":"col","component":"Column","children":[{"component":"Text","text":"Hi"}]}
-   RIGHT:  [{"id":"col","component":"Column","children":["hi"]},{"id":"hi","component":"Text","text":"Hi"}]
-
-5. Button "child" must be the id of a Text component in the same components array.
-   Button "action" must be {"event":{"name":"myActionId"}}.
-
-6. Use updateDataModel with a single path and value per call:
-   action: "updateDataModel", surfaceId: "s", path: "/result", value: "done!"
-   To update multiple fields, call render_component once per field.
-
-7. To concatenate or inject data bindings into strings, use formatString:
-   {"call":"formatString","args":{"value":"Hello \${/user/name}"}}
-
-Components
-----------
-Text         — text (string or {"path":"/key"}, required), variant? ("caption"|"body")
-Row          — children (string[] or template {"path":"/list","componentId":"tmpl"}, required), justify?, align?
-Column       — children (string[] or template, required), justify?, align?
-Button       — child (string, required — id of a Text or Icon component),
-               action ({"event":{"name":"myActionId"}}, required), variant? ("default"|"primary"|"borderless")
-TextField    — label (required), value? ({"path":"/key"}), placeholder?,
-               variant? ("shortText"|"longText"|"number"|"obscured")
-Image        — url (required), description?, fit?, variant?
-Icon         — name (required; enum string, {"svgPath":"..."}, or {"path":"/key"})
-Video        — url (required), posterUrl?
-AudioPlayer  — url (required), description?
-List         — children (string[] or template, required), direction?, align?
-Card         — child (required; component id string)
-Tabs         — tabs[] (each: {title, child}, required)
-Modal        — trigger (component id, required), content (component id, required)
-Divider      — axis? ("horizontal"|"vertical")
-CheckBox     — label (required), value ({"path":"/key"} or boolean, required)
-ChoicePicker — label?, variant? ("mutuallyExclusive"|"multipleSelection"),
-               options[] (each: {label, value}, required), value ({"path":"/key"}, required),
-               displayStyle? ("checkbox"|"chips"), filterable?
-Slider       — max (required), value ({"path":"/key"} or number, required), label?, min?, steps?
-DateTimeInput — value (required; {"path":"/key"} or ISO 8601 string), enableDate?, enableTime?,
-                min?, max?, label?
-
-Functions (data binding & validation)
----------------------------------------
-formatString(value)          — string interpolation: {"call":"formatString","args":{"value":"Hi \${/name}"}}
-formatNumber(value,decimals?,grouping?)  — number formatting
-formatCurrency(value,currency,decimals?,grouping?) — currency formatting
-formatDate(value,format)     — date formatting using Unicode TR35 patterns
-pluralize(value,one,other,...) — CLDR plural-aware string selection
-openUrl(url)                 — open a URL (action function, no return value)
-required(value)              — validation: checks value is not empty
-regex(value,pattern)         — validation: checks value matches regex
-length(value,min?,max?)      — validation: checks string length
-numeric(value,min?,max?)     — validation: checks number range
-email(value)                 — validation: checks value is a valid email
-and(values[])                — logical AND of boolean values
-or(values[])                 — logical OR of boolean values
-not(value)                   — logical NOT of a boolean value
-
-NOTE: ShadowClaw additionally supports "capitalize" as an extension function
-(not in the official spec): {"call":"capitalize","args":{"value":{"path":"/name"}}}
-
-Validator / boolean functions evaluate to boolean and are used in "checks" rules;
-they do not produce a displayable string.
-
-Example (correct — createSurface)
-----------------------------------
-action: "createSurface"
-surfaceId: "my-surface"
-components: [
-  {"id":"root",    "component":"Column","children":["title","btn"]},
-  {"id":"title",   "component":"Text","text":"Hello World","variant":"body"},
-  {"id":"btn_lbl", "component":"Text","text":"Click Me"},
-  {"id":"btn",     "component":"Button","child":"btn_lbl","action":{"event":{"name":"submit"}},"variant":"primary"}
-]
-
-Example (updateDataModel)
---------------------------
-action: "updateDataModel"
-surfaceId: "my-surface"
-path: "/result"
-value: "done!"
-`;
+export const BASIC_CATALOG_REFERENCE = formatCatalogReference();
 
 // ---------------------------------------------------------------------------
 // Dynamic values (data binding)
@@ -758,6 +652,13 @@ export type A2UIEnvelope =
   | A2UICallFunction
   | A2UIActionResponse;
 
+/** Any Agent -> Renderer message (canonical v1.0 or legacy envelope). */
+export type A2UIAnyAgentMessage = A2UIAgentToRendererMessage | A2UIEnvelope;
+
+/** Any Renderer -> Agent message (canonical v1.0 or legacy action/response). */
+export type A2UIAnyRendererMessage =
+  A2UIRendererToAgentMessage | A2UIAction | A2UIFunctionResponse;
+
 // ---------------------------------------------------------------------------
 // Client → Server messages
 // ---------------------------------------------------------------------------
@@ -775,6 +676,11 @@ export interface A2UIAction {
   /** The event name from the component's `action.event.name`. */
   actionId: string;
   dataModel: Record<string, unknown>;
+  /** Optional v1.0 metadata carried alongside legacy actions. */
+  sourceComponentId?: string;
+  timestamp?: string;
+  context?: Record<string, unknown>;
+  userMessage?: string;
 }
 
 // ---------------------------------------------------------------------------

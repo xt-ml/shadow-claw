@@ -62,4 +62,32 @@ describe("resolveDynamicBoolean", () => {
       ),
     ).toBe(true);
   });
+
+  it("resolves canonical {@path}, {@call}, and coerces ValidationResult objects", () => {
+    expect(
+      resolveDynamicBoolean({ "@path": "/active" } as any, { active: true }),
+    ).toBe(true);
+
+    expect(
+      resolveDynamicBoolean(
+        {
+          "@call": "required",
+          args: { value: { "@path": "/email" } },
+        } as any,
+        { email: "a@b.com" },
+        { strictV1: true },
+      ),
+    ).toBe(true);
+
+    expect(
+      resolveDynamicBoolean(
+        {
+          "@call": "required",
+          args: { value: { "@path": "/email" } },
+        } as any,
+        { email: "" },
+        { strictV1: true },
+      ),
+    ).toBe(false);
+  });
 });

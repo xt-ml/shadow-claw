@@ -123,7 +123,11 @@ Response:
     "supportedProtocolVersions": ["2026-07-28", "2025-11-25", "2024-11-05"],
     "capabilities": {
       "tools": { "listChanged": true },
-      "extensions": { "io.modelcontextprotocol/tasks": {} }
+      "resources": { "listChanged": false },
+      "extensions": {
+        "io.modelcontextprotocol/tasks": {},
+        "org.a2ui/ui": { "mimeType": "application/a2ui+json", "version": "1.0" }
+      }
     },
     "serverInfo": {
       "name": "shadow-claw",
@@ -174,6 +178,12 @@ For interactive tools like `ask_user`, the server returns `resultType: "input_re
 ```
 
 The host client fulfills the request by calling `tools/call` with `inputResponses: { "response": "yes" }`.
+
+### A2UI MCP Extension (`org.a2ui/ui`)
+
+- **Capabilities & Resources:** `McpServer` advertises `extensions["org.a2ui/ui"]` and supports `registerA2UIResource(uri, messages, meta?)` exposed via `resources/list` and `resources/read` (`a2ui://...` templates with `mimeType: "application/a2ui+json"`).
+- **Tool Result Linkage:** `tools/call` preserves custom `_meta["org.a2ui/ui"]` entries and `EmbeddedResource` blocks (`{ type: "resource", resource: { uri, mimeType: "application/a2ui+json", text } }`).
+- **Renderer Event Tools:** `registerA2UIActionTools(handler)` registers `a2ui_action` and `a2ui_error` tools that validate incoming A2UI v1.0 renderer-to-agent payloads and forward them to the host handler.
 
 ---
 

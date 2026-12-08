@@ -584,5 +584,133 @@ describe("control-plane", () => {
 
       sseReq!.destroy();
     });
+
+    it("supports sendA2UI command and streams inbound a2ui:event payloads over GET /api/control/a2ui/events", async () => {
+      // 1. Subscribe to /api/control/a2ui/events SSE
+      let a2uiReq: http.ClientRequest;
+      const receivedA2UIEvents: any[] = [];
+
+      await new Promise<void>((resolve) => {
+        a2uiReq = http.get(
+          `http://127.0.0.1:${port}/api/control/a2ui/events?clientId=a2ui-client-1`,
+          { headers: { "x-control-token": token } },
+          (res) => {
+            expect(res.statusCode).toBe(200);
+            res.on("data", (chunk: Buffer) => {
+              const str = chunk.toString();
+              if (str.includes("event: ready")) {
+                resolve();
+              } else if (str.includes("event: a2ui:event")) {
+                const match = str.match(/data: (.*)\n/);
+                if (match) {
+                  receivedA2UIEvents.push(JSON.parse(match[1]));
+                }
+              }
+            });
+          },
+        );
+      });
+
+      // 2. Post an a2ui:event message from the client
+      const postRes = await makeHttpRequest({
+        port,
+        path: "/api/control/messages",
+        method: "POST",
+        headers: { "x-control-token": token },
+        body: {
+          id: "evt-1",
+          type: "a2ui:event",
+          payload: {
+            clientId: "a2ui-client-1",
+            groupId: "br:main",
+            messages: [
+              {
+                version: "1.0",
+                action: {
+                  name: "submit",
+                  surfaceId: "surf_1",
+                  sourceComponentId: "btn_1",
+                  timestamp: "2026-01-15T12:00:00Z",
+                  context: { ok: true },
+                },
+              },
+            ],
+          },
+        },
+      });
+      expect(postRes.status).toBe(200);
+
+      await new Promise((r) => setTimeout(r, 30));
+      expect(receivedA2UIEvents).toHaveLength(1);
+      expect(receivedA2UIEvents[0].clientId).toBe("a2ui-client-1");
+      expect(receivedA2UIEvents[0].messages[0].action.name).toBe("submit");
+
+      // 3. Connect an SSE client and verify sendA2UI dispatches render-a2ui
+      let cmdReq: http.ClientRequest;
+      await new Promise<void>((resolve) => {
+        cmdReq = http.get(
+          `http://127.0.0.1:${port}/api/control/events?clientId=a2ui-client-1`,
+          { headers: { "x-control-token": token } },
+          (res) => {
+            res.on("data", async (chunk: Buffer) => {
+              const str = chunk.toString();
+              if (str.includes("event: ready")) {
+                await makeHttpRequest({
+                  port,
+                  path: "/api/control/messages",
+                  method: "POST",
+                  headers: { "x-control-token": token },
+                  body: {
+                    id: "reg-a2ui",
+                    type: "client:register",
+                    payload: {
+                      clientId: "a2ui-client-1",
+                      deviceLabel: "A2UI Client",
+                      capabilities: ["a2ui"],
+                      version: "1.0.0",
+                      transport: "sse",
+                    },
+                  },
+                });
+                resolve();
+              } else if (str.includes("event: command:execute")) {
+                const match = str.match(/data: (.*)\n/);
+                if (match) {
+                  const msg = JSON.parse(match[1]);
+                  expect(msg.payload.action).toBe("render-a2ui");
+                  await makeHttpRequest({
+                    port,
+                    path: "/api/control/messages",
+                    method: "POST",
+                    headers: { "x-control-token": token },
+                    body: {
+                      id: "res-a2ui-1",
+                      type: "command:result",
+                      replyTo: msg.id,
+                      payload: {
+                        commandId: msg.payload.commandId,
+                        success: true,
+                        data: { rendered: 1 },
+                      },
+                    },
+                  });
+                }
+              }
+            });
+          },
+        );
+      });
+
+      const sendResult = await (controlPlane as any).sendA2UI(
+        "a2ui-client-1",
+        [{ version: "1.0", createSurface: { surfaceId: "surf_1" } }],
+        "br:main",
+      );
+      expect(sendResult.success).toBe(true);
+      expect(sendResult.data).toEqual({ rendered: 1 });
+
+      a2uiReq!.destroy();
+      cmdReq!.destroy();
+    });
   });
 });

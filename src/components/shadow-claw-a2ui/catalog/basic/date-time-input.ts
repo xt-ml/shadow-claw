@@ -1,5 +1,12 @@
 import { resolveDynamicString } from "../../../../ui/a2ui/utils/resolve-dynamic-string.js";
-import { applyWeight } from "./shared.js";
+import {
+  applyWeight,
+  evaluateComponentChecks,
+  extractBoundPointer,
+  renderValidationMessages,
+  resolveBoundValue,
+  toDynamicResolveOptions,
+} from "./shared.js";
 
 import type { DateTimeInputSpec } from "../../../../ui/a2ui/types.js";
 import type { RenderContext, SurfaceState } from "../../../types.js";
@@ -7,8 +14,12 @@ import type { RenderContext, SurfaceState } from "../../../types.js";
 export function renderDateTimeInput(
   spec: DateTimeInputSpec,
   surface: SurfaceState,
-  ctx: Pick<RenderContext, "updateDataModelPointer">,
+  ctx: Pick<RenderContext, "updateDataModelPointer"> &
+    Partial<
+      Pick<RenderContext, "scopeContext" | "strictV1" | "surfaceCatalogId">
+    >,
 ): HTMLElement {
+  const opts = toDynamicResolveOptions(surface, ctx);
   const wrapper = document.createElement("div");
   wrapper.className = "a2ui__datetime";
   applyWeight(wrapper, spec.weight);
@@ -19,7 +30,11 @@ export function renderDateTimeInput(
     const labelEl = document.createElement("label");
     labelEl.className = "a2ui__datetime-label";
     labelEl.htmlFor = inputId;
-    labelEl.textContent = resolveDynamicString(spec.label, surface.dataModel);
+    labelEl.textContent = resolveDynamicString(
+      spec.label,
+      surface.dataModel,
+      opts,
+    );
     wrapper.appendChild(labelEl);
   }
 
@@ -36,52 +51,36 @@ export function renderDateTimeInput(
     input.type = "text";
   }
 
-  // Resolve value: path ref, $dataModel ref, or static ISO 8601 string (spec §DateTimeInput)
-  const rawValue = spec.value;
-  if (rawValue && typeof rawValue === "object") {
-    let key: string | null = null;
-    if ("path" in rawValue) {
-      // Spec-canonical
-      key = (rawValue as { path: string }).path.replace(/^\//, "");
-    } else if ("$dataModel" in rawValue) {
-      // Deprecated
-      key = (rawValue as { $dataModel: string }).$dataModel.replace(/^\//, "");
+  const boundPointer = extractBoundPointer(spec.value, opts.strictV1);
+  if (boundPointer) {
+    const current = resolveBoundValue(spec.value, surface, ctx);
+    if (typeof current === "string") {
+      input.value = current;
     }
-    if (key !== null) {
-      const current = surface.dataModel[key];
-      if (typeof current === "string") {
-        input.value = current;
-      }
-    }
-  } else if (typeof rawValue === "string" && rawValue) {
-    input.value = rawValue;
+  } else if (typeof spec.value === "string" && spec.value) {
+    input.value = spec.value;
   }
 
   if (spec.min) {
-    input.min = resolveDynamicString(spec.min, surface.dataModel);
+    input.min = resolveDynamicString(spec.min, surface.dataModel, opts);
   }
 
   if (spec.max) {
-    input.max = resolveDynamicString(spec.max, surface.dataModel);
+    input.max = resolveDynamicString(spec.max, surface.dataModel, opts);
   }
 
   input.addEventListener("input", () => {
-    if (rawValue && typeof rawValue === "object") {
-      if ("path" in rawValue) {
-        ctx.updateDataModelPointer(
-          (rawValue as { path: string }).path,
-          input.value,
-        );
-      } else if ("$dataModel" in rawValue) {
-        ctx.updateDataModelPointer(
-          (rawValue as { $dataModel: string }).$dataModel,
-          input.value,
-        );
-      }
+    if (boundPointer) {
+      ctx.updateDataModelPointer(boundPointer, input.value);
     }
   });
 
   wrapper.appendChild(input);
+
+  const failures = evaluateComponentChecks(spec as any, surface, ctx);
+  if (failures.length > 0) {
+    renderValidationMessages(wrapper, input, failures);
+  }
 
   return wrapper;
 }

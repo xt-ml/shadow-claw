@@ -178,7 +178,7 @@ describe("shadow-claw-x11-window", () => {
       canvas.dispatchEvent(
         makePointerEv("pointermove", { clientX: 120, clientY: 75 }),
       );
-      expect(server.injectPointerMove).toHaveBeenCalledWith(30, 45);
+      expect(server.injectPointerMove).toHaveBeenCalledWith(68, 113);
 
       canvas.dispatchEvent(
         makePointerEv("pointerdown", {
@@ -927,7 +927,7 @@ describe("shadow-claw-x11-window", () => {
         action: "click",
         detail: expect.stringContaining("75, 50"),
       });
-      expect(server.injectPointerMove).toHaveBeenCalledWith(85, 70);
+      expect(server.injectPointerMove).toHaveBeenCalledWith(123, 138);
       expect(server.injectButton).toHaveBeenNthCalledWith(1, 1, true);
       expect(server.injectButton).toHaveBeenNthCalledWith(2, 1, false);
       expect(statusEl?.textContent).toContain("click");
@@ -943,7 +943,7 @@ describe("shadow-claw-x11-window", () => {
 
       (server.injectPointerMove as jest.Mock).mockClear();
       el.interactWithWindow({ action: "move", windowId: 101, x: 40, y: 45 });
-      expect(server.injectPointerMove).toHaveBeenCalledWith(50, 65);
+      expect(server.injectPointerMove).toHaveBeenCalledWith(88, 133);
 
       (server.injectButton as jest.Mock).mockClear();
       el.interactWithWindow({
@@ -1098,7 +1098,7 @@ describe("shadow-claw-x11-window", () => {
       );
       expect(focusSpy).toHaveBeenCalled();
       expect(setCaptureSpy).toHaveBeenCalledWith(7);
-      expect(server.injectPointerMove).toHaveBeenCalledWith(35, 40);
+      expect(server.injectPointerMove).toHaveBeenCalledWith(73, 108);
       expect(server.injectButton).toHaveBeenCalledWith(1, true);
 
       // Active touch pointermove updates coordinates
@@ -1112,7 +1112,7 @@ describe("shadow-claw-x11-window", () => {
           isPrimary: true,
         }),
       );
-      expect(server.injectPointerMove).toHaveBeenCalledWith(50, 55);
+      expect(server.injectPointerMove).toHaveBeenCalledWith(88, 123);
 
       // Secondary non-primary finger does not clobber active pointer
       (server.injectPointerMove as jest.Mock).mockClear();
@@ -1266,5 +1266,520 @@ describe("shadow-claw-x11-window", () => {
     expect(css).toContain("@media (pointer: coarse)");
     expect(css).toContain("2.75rem");
     expect(css).toContain("env(safe-area-inset-");
+  });
+
+  it("renders overrideRedirect and typed popup windows as chromeless popovers without titlebars, with ARIA roles and server coordinates", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as InstanceType<
+      typeof ShadowClawX11Window
+    >;
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 10));
+
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    try {
+      const server = createFakeServer();
+      server.atomsByName!.set("_NET_WM_WINDOW_TYPE", 300);
+      server.atomsByName!.set("_NET_WM_WINDOW_TYPE_COMBO", 306);
+      server.atomsByName!.set("_NET_WM_WINDOW_TYPE_TOOLTIP", 307);
+      server.atomsById!.set(300, "_NET_WM_WINDOW_TYPE");
+      server.atomsById!.set(306, "_NET_WM_WINDOW_TYPE_COMBO");
+      server.atomsById!.set(307, "_NET_WM_WINDOW_TYPE_TOOLTIP");
+
+      const makeTypeProps = (atomId: number) => {
+        const data = new Uint8Array(4);
+        new DataView(data.buffer).setUint32(0, atomId, true);
+        return new Map([[300, { type: 4, format: 32, data }]]);
+      };
+
+      const menuWin = {
+        ...server.win,
+        id: 201,
+        x: 240,
+        y: 180,
+        width: 160,
+        height: 90,
+        overrideRedirect: true,
+        properties: new Map(),
+      };
+      const comboWin = {
+        ...server.win,
+        id: 202,
+        x: 310,
+        y: 220,
+        width: 180,
+        height: 110,
+        overrideRedirect: true,
+        properties: makeTypeProps(306),
+      };
+      const tooltipWin = {
+        ...server.win,
+        id: 203,
+        x: 360,
+        y: 260,
+        width: 120,
+        height: 32,
+        overrideRedirect: true,
+        properties: makeTypeProps(307),
+      };
+
+      server.root.children!.push(menuWin, comboWin, tooltipWin);
+      el.attachServer(server);
+      await new Promise((r) => setTimeout(r, 30));
+
+      // Only the normal window gets a decorated <dialog>
+      expect(el.shadowRoot?.querySelectorAll("dialog.x11-dialog")).toHaveLength(
+        1,
+      );
+
+      const popups = Array.from(
+        el.shadowRoot?.querySelectorAll("div.x11-popup") ?? [],
+      ) as HTMLDivElement[];
+      expect(popups).toHaveLength(3);
+
+      const [menuEl, comboEl, tooltipEl] = popups;
+      for (const popup of popups) {
+        expect(popup.getAttribute("popover")).toBe("manual");
+        expect(
+          popup.hasAttribute("open") || popup.matches?.(":popover-open"),
+        ).toBe(true);
+        expect(popup.querySelector(".x11-dialog__header")).toBeNull();
+        expect(popup.querySelector(".x11-dialog__title")).toBeNull();
+        expect(popup.querySelector(".x11-dialog__btn")).toBeNull();
+        expect(popup.querySelector(".x11-dialog__resize")).toBeNull();
+        expect(popup.getAttribute("aria-label")?.trim().length).toBeGreaterThan(
+          0,
+        );
+      }
+
+      expect(menuEl.getAttribute("role")).toBe("menu");
+      expect(menuEl.style.left).toBe("240px");
+      expect(menuEl.style.top).toBe("180px");
+      const menuCanvas = menuEl.querySelector(
+        "canvas.x11-dialog__canvas",
+      ) as HTMLCanvasElement;
+      expect(menuCanvas.width).toBe(160);
+      expect(menuCanvas.height).toBe(90);
+      expect(menuCanvas.getAttribute("role")).toBe("application");
+      expect(menuCanvas.getAttribute("aria-label")).toBeTruthy();
+
+      expect(comboEl.getAttribute("role")).toBe("listbox");
+      expect(comboEl.style.left).toBe("310px");
+      expect(comboEl.style.top).toBe("220px");
+
+      expect(tooltipEl.getAttribute("role")).toBe("tooltip");
+      expect(tooltipEl.style.left).toBe("360px");
+      expect(tooltipEl.style.top).toBe("260px");
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("clamps popup coordinates to mobile viewports and syncs clamped coordinates back to XServer", async () => {
+    const origInnerW = window.innerWidth;
+    const origInnerH = window.innerHeight;
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 360,
+    });
+    Object.defineProperty(window, "innerHeight", {
+      configurable: true,
+      value: 640,
+    });
+
+    const el = document.createElement("shadow-claw-x11-window") as InstanceType<
+      typeof ShadowClawX11Window
+    >;
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 10));
+
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    try {
+      const server = createFakeServer();
+      const popupWin = {
+        ...server.win,
+        id: 210,
+        x: 310,
+        y: 590,
+        width: 200,
+        height: 180,
+        overrideRedirect: true,
+      };
+      const widePopup = {
+        ...server.win,
+        id: 211,
+        x: 20,
+        y: 20,
+        width: 420,
+        height: 100,
+        overrideRedirect: true,
+      };
+      server.root.children = [server.win, popupWin, widePopup];
+      el.attachServer(server);
+      await new Promise((r) => setTimeout(r, 30));
+
+      const popups = Array.from(
+        el.shadowRoot?.querySelectorAll("div.x11-popup") ?? [],
+      ) as HTMLDivElement[];
+      expect(popups).toHaveLength(2);
+
+      // 200x180 popup clamped inside 360x640 with 4px margin -> left <= 156, top <= 456
+      const left0 = parseFloat(popups[0].style.left);
+      const top0 = parseFloat(popups[0].style.top);
+      expect(left0).toBeGreaterThanOrEqual(4);
+      expect(left0).toBeLessThanOrEqual(360 - 200 - 4);
+      expect(top0).toBeGreaterThanOrEqual(4);
+      expect(top0).toBeLessThanOrEqual(640 - 180 - 4);
+      expect(popupWin.x).toBe(left0);
+      expect(popupWin.y).toBe(top0);
+
+      // Wide 420px popup on 360px viewport stays >= 4px margin (never negative)
+      const left1 = parseFloat(popups[1].style.left);
+      expect(left1).toBe(4);
+      expect(widePopup.x).toBe(4);
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: origInnerW,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        value: origInnerH,
+      });
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("syncs normal window canvas viewport coordinates to XServer on open, drag, maximize/restore, and updates popup positions", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as InstanceType<
+      typeof ShadowClawX11Window
+    >;
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 10));
+
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    try {
+      const server = createFakeServer();
+      server.win.x = 0;
+      server.win.y = 0;
+      el.attachServer(server);
+      await new Promise((r) => setTimeout(r, 30));
+
+      const dialog = el.shadowRoot?.querySelector(
+        "dialog.x11-dialog",
+      ) as HTMLDialogElement;
+      const header = dialog.querySelector(".x11-dialog__header") as HTMLElement;
+      const maxBtn = dialog.querySelector(
+        '[data-action="maximize"]',
+      ) as HTMLButtonElement;
+
+      // Initial open synced win.x/win.y away from (0, 0) to canvas viewport position
+      expect(server.win.x).toBe(48);
+      expect(server.win.y).toBe(88);
+
+      // Drag header by (+120, +60) -> syncs win.x/win.y to (168, 148)
+      const makePointerEv = (
+        type: string,
+        opts: { clientX?: number; clientY?: number; pointerId?: number },
+      ) => {
+        const Ctor =
+          typeof PointerEvent === "function" ? PointerEvent : MouseEvent;
+        const ev = new Ctor(type, {
+          bubbles: true,
+          cancelable: true,
+          clientX: opts.clientX ?? 0,
+          clientY: opts.clientY ?? 0,
+        }) as any;
+        Object.defineProperty(ev, "pointerId", { value: opts.pointerId ?? 1 });
+        return ev;
+      };
+
+      header.dispatchEvent(
+        makePointerEv("pointerdown", {
+          clientX: 60,
+          clientY: 60,
+          pointerId: 3,
+        }),
+      );
+      header.dispatchEvent(
+        makePointerEv("pointermove", {
+          clientX: 180,
+          clientY: 120,
+          pointerId: 3,
+        }),
+      );
+      header.dispatchEvent(
+        makePointerEv("pointerup", {
+          clientX: 180,
+          clientY: 120,
+          pointerId: 3,
+        }),
+      );
+      expect(server.win.x).toBe(168);
+      expect(server.win.y).toBe(148);
+
+      // Maximize -> dialog at (0, 0), canvas synced to (0, 40); Restore -> back to (168, 148)
+      maxBtn.click();
+      expect(server.win.x).toBe(0);
+      expect(server.win.y).toBe(40);
+      maxBtn.click();
+      expect(server.win.x).toBe(168);
+      expect(server.win.y).toBe(148);
+
+      // Open popup and verify server-driven x/y update moves the popup element
+      const popupWin = {
+        ...server.win,
+        id: 220,
+        x: 190,
+        y: 165,
+        width: 140,
+        height: 80,
+        overrideRedirect: true,
+        properties: new Map(),
+      };
+      server.root.children!.push(popupWin);
+      server.emitEvent("damage", { x: 0, y: 0, width: 140, height: 80 });
+      await new Promise((r) => setTimeout(r, 30));
+
+      const popup = el.shadowRoot?.querySelector(
+        'div.x11-popup[data-x11-window-id="220"]',
+      ) as HTMLDivElement;
+      expect(popup).not.toBeNull();
+      expect(popup.style.left).toBe("190px");
+      expect(popup.style.top).toBe("165px");
+
+      popupWin.x = 300;
+      popupWin.y = 220;
+      server.emitEvent("damage", { x: 0, y: 0, width: 140, height: 80 });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(popup.style.left).toBe("300px");
+      expect(popup.style.top).toBe("220px");
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("preserves parent activeWindowId, stacks popups above parent, restores focus on close, and forwards outside clicks", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as InstanceType<
+      typeof ShadowClawX11Window
+    >;
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 10));
+
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    try {
+      const server = createFakeServer();
+      el.attachServer(server);
+      await new Promise((r) => setTimeout(r, 30));
+
+      const parentDialog = el.shadowRoot?.querySelector(
+        "dialog.x11-dialog",
+      ) as HTMLDialogElement;
+      const parentCanvas = parentDialog.querySelector(
+        "canvas.x11-dialog__canvas",
+      ) as HTMLCanvasElement;
+      parentCanvas.getBoundingClientRect = () =>
+        ({
+          left: 48,
+          top: 88,
+          width: 150,
+          height: 100,
+          right: 198,
+          bottom: 188,
+        }) as DOMRect;
+
+      // Open popup menu + nested submenu
+      const menu1 = {
+        ...server.win,
+        id: 301,
+        x: 120,
+        y: 140,
+        width: 140,
+        height: 90,
+        overrideRedirect: true,
+        properties: new Map(),
+      };
+      const menu2 = {
+        ...server.win,
+        id: 302,
+        x: 250,
+        y: 160,
+        width: 130,
+        height: 70,
+        overrideRedirect: true,
+        properties: new Map(),
+      };
+      server.root.children!.push(menu1, menu2);
+      server.emitEvent("damage", { x: 0, y: 0, width: 100, height: 100 });
+      await new Promise((r) => setTimeout(r, 30));
+
+      const windows = el.listWindows();
+      expect(windows).toContainEqual(
+        expect.objectContaining({
+          windowId: 101,
+          mode: "normal",
+          active: true,
+        }),
+      );
+      expect(windows).toContainEqual(
+        expect.objectContaining({
+          windowId: 301,
+          mode: "popup",
+          active: false,
+        }),
+      );
+      expect(windows).toContainEqual(
+        expect.objectContaining({
+          windowId: 302,
+          mode: "popup",
+          active: false,
+        }),
+      );
+
+      const popup1 = el.shadowRoot?.querySelector(
+        'div.x11-popup[data-x11-window-id="301"]',
+      ) as HTMLDivElement;
+      const popup2 = el.shadowRoot?.querySelector(
+        'div.x11-popup[data-x11-window-id="302"]',
+      ) as HTMLDivElement;
+      const zParent = Number(parentDialog.style.zIndex);
+      const zMenu1 = Number(popup1.style.zIndex);
+      const zMenu2 = Number(popup2.style.zIndex);
+      expect(zMenu1).toBeGreaterThan(zParent);
+      expect(zMenu2).toBeGreaterThan(zMenu1);
+
+      const menu1Canvas = popup1.querySelector(
+        "canvas.x11-dialog__canvas",
+      ) as HTMLCanvasElement;
+      menu1Canvas.getBoundingClientRect = () =>
+        ({
+          left: 120,
+          top: 140,
+          width: 140,
+          height: 90,
+          right: 260,
+          bottom: 230,
+        }) as DOMRect;
+
+      const makePointerEv = (
+        type: string,
+        opts: { clientX: number; clientY: number; button?: number },
+      ) => {
+        const Ctor =
+          typeof PointerEvent === "function" ? PointerEvent : MouseEvent;
+        const ev = new Ctor(type, {
+          bubbles: true,
+          cancelable: true,
+          clientX: opts.clientX,
+          clientY: opts.clientY,
+          button: opts.button ?? 0,
+        }) as any;
+        Object.defineProperty(ev, "pointerId", { value: 1 });
+        Object.defineProperty(ev, "isPrimary", { value: true });
+        return ev;
+      };
+
+      // Pointermove over popup canvas should fire once (not duplicated by document listener)
+      (server.injectPointerMove as jest.Mock).mockClear();
+      menu1Canvas.dispatchEvent(
+        makePointerEv("pointermove", { clientX: 150, clientY: 170 }),
+      );
+      expect(server.injectPointerMove).toHaveBeenCalledTimes(1);
+      expect(server.injectPointerMove).toHaveBeenCalledWith(150, 170);
+
+      // Clicking popup canvas routes click to popup window without stealing activeWindowId
+      (server.injectButton as jest.Mock).mockClear();
+      menu1Canvas.dispatchEvent(
+        makePointerEv("pointerdown", { clientX: 150, clientY: 170, button: 0 }),
+      );
+      expect(server.injectButton).toHaveBeenCalledWith(1, true);
+      expect(el.listWindows().find((w) => w.windowId === 101)?.active).toBe(
+        true,
+      );
+
+      // Focus popup canvas, then close popup -> focus restores to parent canvas
+      menu1Canvas.focus();
+      const parentFocusSpy = jest.spyOn(parentCanvas, "focus");
+      menu1.mapped = false;
+      server.emitEvent("damage", { x: 0, y: 0, width: 100, height: 100 });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(parentFocusSpy).toHaveBeenCalled();
+
+      // Outside click while popup 302 is still open forwards root pointer click
+      (server.injectPointerMove as jest.Mock).mockClear();
+      (server.injectButton as jest.Mock).mockClear();
+      document.body.dispatchEvent(
+        makePointerEv("pointerdown", { clientX: 15, clientY: 25, button: 0 }),
+      );
+      document.body.dispatchEvent(
+        makePointerEv("pointerup", { clientX: 15, clientY: 25, button: 0 }),
+      );
+      expect(server.injectPointerMove).toHaveBeenCalledWith(15, 25);
+      expect(server.injectButton).toHaveBeenNthCalledWith(1, 1, true);
+      expect(server.injectButton).toHaveBeenNthCalledWith(2, 1, false);
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("defines chromeless, mobile-first responsive CSS for .x11-popup", async () => {
+    const css = await readFile(
+      path.resolve(
+        process.cwd(),
+        "src/components/shadow-claw-x11-window/shadow-claw-x11-window.css",
+      ),
+      "utf8",
+    );
+
+    expect(css).toContain(".x11-popup");
+    expect(css).toMatch(/\.x11-popup\s*\{[\s\S]*position:\s*fixed/);
+    expect(css).toMatch(
+      /\.x11-popup\s*\{[\s\S]*overscroll-behavior:\s*contain/,
+    );
+    expect(css).toMatch(/\.x11-popup\s*\{[\s\S]*env\(safe-area-inset-/);
+    expect(css).toContain(".x11-popup:is([open], :popover-open)");
   });
 });

@@ -13,11 +13,15 @@ const { keyboardEventToKeysym } = domkeys as {
 };
 
 const EXPOSURE_MASK = 1 << 15;
+const CW_X = 0x0001;
+const CW_Y = 0x0002;
 const CW_WIDTH = 0x0004;
 const CW_HEIGHT = 0x0008;
 const CW_STACK_MODE = 0x0040;
 const patchedMapServers = new WeakSet<object>();
 const patchedConfigureServers = new WeakSet<object>();
+
+export type X11PopupRole = "menu" | "listbox" | "tooltip" | "region";
 
 export const MIN_X11_WINDOW_WIDTH = 160;
 export const MIN_X11_WINDOW_HEIGHT = 100;
@@ -66,6 +70,7 @@ export interface X11WindowLike {
   borderPixel?: number;
   backgroundPixel?: number;
   bitGravity?: number;
+  overrideRedirect?: boolean;
   mapped: boolean;
   raster?: {
     width: number;
@@ -106,8 +111,13 @@ export interface XServerLike {
 export interface X11WindowInfo {
   id: number;
   title: string;
+  x: number;
+  y: number;
   width: number;
   height: number;
+  overrideRedirect: boolean;
+  isPopup: boolean;
+  popupRole?: X11PopupRole;
 }
 
 export interface RootlessX11PresenterCallbacks {
@@ -306,6 +316,42 @@ function readWindowTitle(win: X11WindowLike, server: XServerLike): string {
   return "X11 Window";
 }
 
+function readPopupRole(
+  win: X11WindowLike,
+  server: XServerLike,
+): X11PopupRole | undefined {
+  const typeAtom = server.atomsByName?.get("_NET_WM_WINDOW_TYPE");
+  const prop =
+    typeAtom !== undefined ? win.properties?.get(typeAtom) : undefined;
+  if (prop && prop.format === 32 && prop.data.byteLength >= 4) {
+    const dv = new DataView(
+      prop.data.buffer,
+      prop.data.byteOffset,
+      prop.data.byteLength,
+    );
+    for (let off = 0; off + 4 <= prop.data.byteLength; off += 4) {
+      const atomName = server.atomsById?.get(dv.getUint32(off, true));
+      switch (atomName) {
+        case "_NET_WM_WINDOW_TYPE_TOOLTIP":
+          return "tooltip";
+        case "_NET_WM_WINDOW_TYPE_COMBO":
+          return "listbox";
+        case "_NET_WM_WINDOW_TYPE_POPUP_MENU":
+        case "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU":
+        case "_NET_WM_WINDOW_TYPE_MENU":
+          return "menu";
+        case "_NET_WM_WINDOW_TYPE_NOTIFICATION":
+        case "_NET_WM_WINDOW_TYPE_SPLASH":
+        case "_NET_WM_WINDOW_TYPE_DND":
+          return "region";
+        default:
+          break;
+      }
+    }
+  }
+  return win.overrideRedirect ? "menu" : undefined;
+}
+
 function blitRectRgba(
   dst: Uint8ClampedArray,
   dstW: number,
@@ -498,6 +544,18 @@ export class RootlessX11Presenter {
     this.server.injectButton(x11Button, isPress);
   }
 
+  injectRootPointerButton(
+    rootX: number,
+    rootY: number,
+    domButton: number,
+    isPress: boolean,
+  ): void {
+    if (this.disposed) return;
+    this.server.injectPointerMove(Math.round(rootX), Math.round(rootY));
+    const x11Button = domButton === 1 ? 2 : domButton === 2 ? 3 : domButton + 1;
+    this.server.injectButton(x11Button, isPress);
+  }
+
   handleWheel(
     windowId: number,
     localX: number,
@@ -629,6 +687,55 @@ export class RootlessX11Presenter {
     this.scheduleSync();
   }
 
+  moveWindow(windowId: number, x: number, y: number): void {
+    if (this.disposed) return;
+    const win = this.findTopWindow(windowId);
+    if (!win) return;
+
+    const nextX = Math.max(-32768, Math.min(32767, Math.round(x)));
+    const nextY = Math.max(-32768, Math.min(32767, Math.round(y)));
+    if ((win.x ?? 0) === nextX && (win.y ?? 0) === nextY) {
+      return;
+    }
+
+    const reqW = Math.max(this.server.width, Math.max(0, nextX) + win.width);
+    const reqH = Math.max(this.server.height, Math.max(0, nextY) + win.height);
+    if (reqW > this.server.width) {
+      this.server.width = reqW;
+      if (this.server.root) {
+        this.server.root.width = reqW;
+      }
+    }
+    if (reqH > this.server.height) {
+      this.server.height = reqH;
+      if (this.server.root) {
+        this.server.root.height = reqH;
+      }
+    }
+
+    if (typeof this.server.handlers?.[12] === "function") {
+      const buf = new Uint8Array(16);
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(0, win.id >>> 0, true);
+      dv.setUint16(4, CW_X | CW_Y, true);
+      dv.setInt16(8, nextX, true);
+      dv.setInt16(12, nextY, true);
+      this.server.handlers[12](null, 0, makeX11BodyBuffer(buf));
+    } else {
+      win.x = nextX;
+      win.y = nextY;
+    }
+
+    const tracked = this.windows.get(windowId);
+    if (tracked) {
+      tracked.info = {
+        ...tracked.info,
+        x: win.x ?? nextX,
+        y: win.y ?? nextY,
+      };
+    }
+  }
+
   resizeWindow(windowId: number, width: number, height: number): void {
     if (this.disposed) return;
     const win = this.findTopWindow(windowId);
@@ -735,11 +842,17 @@ export class RootlessX11Presenter {
     }
 
     for (const win of mappedTops) {
+      const popupRole = readPopupRole(win, this.server);
       const nextInfo: X11WindowInfo = {
         id: win.id,
         title: readWindowTitle(win, this.server),
+        x: win.x ?? 0,
+        y: win.y ?? 0,
         width: win.width,
         height: win.height,
+        overrideRedirect: Boolean(win.overrideRedirect),
+        isPopup: popupRole !== undefined,
+        popupRole,
       };
 
       let tracked = this.windows.get(win.id);
@@ -749,8 +862,12 @@ export class RootlessX11Presenter {
         this.callbacks.onWindowOpen(nextInfo);
       } else if (
         tracked.info.title !== nextInfo.title ||
+        tracked.info.x !== nextInfo.x ||
+        tracked.info.y !== nextInfo.y ||
         tracked.info.width !== nextInfo.width ||
-        tracked.info.height !== nextInfo.height
+        tracked.info.height !== nextInfo.height ||
+        tracked.info.isPopup !== nextInfo.isPopup ||
+        tracked.info.popupRole !== nextInfo.popupRole
       ) {
         if (
           tracked.info.width !== nextInfo.width ||

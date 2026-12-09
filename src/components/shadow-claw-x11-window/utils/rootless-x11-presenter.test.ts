@@ -167,7 +167,17 @@ describe("RootlessX11Presenter", () => {
     await new Promise((r) => setTimeout(r, 30));
 
     expect(opened).toEqual([
-      { id: 100, title: "xeyes", width: 50, height: 40 },
+      {
+        id: 100,
+        title: "xeyes",
+        x: 10,
+        y: 20,
+        width: 50,
+        height: 40,
+        overrideRedirect: false,
+        isPopup: false,
+        popupRole: undefined,
+      },
     ]);
     const fakeCtx = ctxMap.get(100)!;
     expect(fakeCtx.putImageData).toHaveBeenCalled();
@@ -197,7 +207,17 @@ describe("RootlessX11Presenter", () => {
     await new Promise((r) => setTimeout(r, 30));
 
     expect(updated).toEqual([
-      { id: 100, title: "xeyes-resized", width: 60, height: 45 },
+      {
+        id: 100,
+        title: "xeyes-resized",
+        x: 10,
+        y: 20,
+        width: 60,
+        height: 45,
+        overrideRedirect: false,
+        isPopup: false,
+        popupRole: undefined,
+      },
     ]);
 
     // Unmap window -> closes dialog
@@ -467,7 +487,10 @@ describe("RootlessX11Presenter", () => {
     setup.writeUInt16LE(11, 2);
     clientStream.write(setup);
 
-    await new Promise((r) => setTimeout(r, 20));
+    const deadline = Date.now() + 500;
+    while (Buffer.concat(receivedChunks).length < 40 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
     const setupReply = Buffer.concat(receivedChunks);
     receivedChunks.length = 0;
     const vendorLen = setupReply.readUInt16LE(24);
@@ -591,7 +614,10 @@ describe("RootlessX11Presenter", () => {
     setup.writeUInt16LE(11, 2);
     clientStream.write(setup);
 
-    await new Promise((r) => setTimeout(r, 20));
+    const deadline = Date.now() + 500;
+    while (Buffer.concat(receivedChunks).length < 40 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
     const setupReply = Buffer.concat(receivedChunks);
     receivedChunks.length = 0;
     const vendorLen = setupReply.readUInt16LE(24);
@@ -732,7 +758,10 @@ describe("RootlessX11Presenter", () => {
     setup.writeUInt16LE(11, 2);
     clientStream.write(setup);
 
-    await new Promise((r) => setTimeout(r, 20));
+    const deadline = Date.now() + 500;
+    while (Buffer.concat(receivedChunks).length < 40 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
     const setupReply = Buffer.concat(receivedChunks);
     receivedChunks.length = 0;
     const vendorLen = setupReply.readUInt16LE(24);
@@ -838,6 +867,321 @@ describe("RootlessX11Presenter", () => {
     ]);
 
     expect(presenter.injectKeyCombo("InvalidKeyName")).toBe(false);
+    presenter.dispose();
+  });
+
+  it("exposes x, y, overrideRedirect, isPopup, and popupRole from overrideRedirect and _NET_WM_WINDOW_TYPE", () => {
+    const server = makeFakeServer();
+    server.atomsByName!.set("_NET_WM_WINDOW_TYPE", 300);
+    server.atomsById!.set(300, "_NET_WM_WINDOW_TYPE");
+    const typeAtoms = new Map<string, number>([
+      ["_NET_WM_WINDOW_TYPE_NORMAL", 301],
+      ["_NET_WM_WINDOW_TYPE_DIALOG", 302],
+      ["_NET_WM_WINDOW_TYPE_POPUP_MENU", 303],
+      ["_NET_WM_WINDOW_TYPE_DROPDOWN_MENU", 304],
+      ["_NET_WM_WINDOW_TYPE_MENU", 305],
+      ["_NET_WM_WINDOW_TYPE_COMBO", 306],
+      ["_NET_WM_WINDOW_TYPE_TOOLTIP", 307],
+      ["_NET_WM_WINDOW_TYPE_NOTIFICATION", 308],
+      ["_NET_WM_WINDOW_TYPE_SPLASH", 309],
+      ["_NET_WM_WINDOW_TYPE_DND", 310],
+    ]);
+    for (const [name, id] of typeAtoms) {
+      server.atomsByName!.set(name, id);
+      server.atomsById!.set(id, name);
+    }
+
+    const atomProp = (...atomIds: number[]) => {
+      const data = new Uint8Array(atomIds.length * 4);
+      const dv = new DataView(data.buffer);
+      atomIds.forEach((id, i) => dv.setUint32(i * 4, id, true));
+      return new Map([[300, { type: 4, format: 32, data }]]);
+    };
+
+    const normalWin = makeFakeWindow(10, 400, 300, {
+      x: 15,
+      y: 25,
+      properties: atomProp(301),
+    });
+    const dialogWin = makeFakeWindow(11, 200, 150, {
+      x: 30,
+      y: 40,
+      properties: atomProp(302),
+    });
+    const overrideMenuWin = {
+      ...makeFakeWindow(12, 160, 120, { x: 240, y: 180 }),
+      overrideRedirect: true,
+    };
+    const popupMenuWin = makeFakeWindow(13, 150, 90, {
+      x: 100,
+      y: 120,
+      properties: atomProp(303),
+    });
+    const dropdownWin = makeFakeWindow(14, 150, 90, {
+      x: 110,
+      y: 130,
+      properties: atomProp(304),
+    });
+    const menuWin = makeFakeWindow(15, 150, 90, {
+      x: 120,
+      y: 140,
+      properties: atomProp(305),
+    });
+    const comboWin = makeFakeWindow(16, 180, 110, {
+      x: 200,
+      y: 210,
+      properties: atomProp(306),
+    });
+    const tooltipWin = {
+      ...makeFakeWindow(17, 140, 32, {
+        x: 260,
+        y: 290,
+        properties: atomProp(307),
+      }),
+      overrideRedirect: true,
+    };
+    const notifWin = makeFakeWindow(18, 220, 60, {
+      x: 50,
+      y: 60,
+      properties: atomProp(308),
+    });
+    const splashWin = makeFakeWindow(19, 300, 200, {
+      x: 70,
+      y: 80,
+      properties: atomProp(309),
+    });
+    const dndWin = makeFakeWindow(20, 48, 48, {
+      x: 90,
+      y: 100,
+      properties: atomProp(310),
+    });
+
+    server.root.children!.push(
+      normalWin,
+      dialogWin,
+      overrideMenuWin,
+      popupMenuWin,
+      dropdownWin,
+      menuWin,
+      comboWin,
+      tooltipWin,
+      notifWin,
+      splashWin,
+      dndWin,
+    );
+
+    const opened: X11WindowInfo[] = [];
+    const presenter = new RootlessX11Presenter(server, {
+      onWindowOpen: (info) => opened.push(info),
+      onWindowUpdate: jest.fn(),
+      onWindowClose: jest.fn(),
+      getCanvasContext: () => null,
+    });
+    presenter.syncNow();
+
+    const byId = new Map(opened.map((w) => [w.id, w]));
+    expect(byId.get(10)).toMatchObject({
+      x: 15,
+      y: 25,
+      overrideRedirect: false,
+      isPopup: false,
+      popupRole: undefined,
+    });
+    expect(byId.get(11)).toMatchObject({
+      x: 30,
+      y: 40,
+      overrideRedirect: false,
+      isPopup: false,
+      popupRole: undefined,
+    });
+    expect(byId.get(12)).toMatchObject({
+      x: 240,
+      y: 180,
+      overrideRedirect: true,
+      isPopup: true,
+      popupRole: "menu",
+    });
+    expect(byId.get(13)).toMatchObject({ isPopup: true, popupRole: "menu" });
+    expect(byId.get(14)).toMatchObject({ isPopup: true, popupRole: "menu" });
+    expect(byId.get(15)).toMatchObject({ isPopup: true, popupRole: "menu" });
+    expect(byId.get(16)).toMatchObject({
+      isPopup: true,
+      popupRole: "listbox",
+    });
+    expect(byId.get(17)).toMatchObject({
+      overrideRedirect: true,
+      isPopup: true,
+      popupRole: "tooltip",
+    });
+    expect(byId.get(18)).toMatchObject({ isPopup: true, popupRole: "region" });
+    expect(byId.get(19)).toMatchObject({ isPopup: true, popupRole: "region" });
+    expect(byId.get(20)).toMatchObject({ isPopup: true, popupRole: "region" });
+
+    presenter.dispose();
+  });
+
+  it("emits onWindowUpdate when a tracked window moves and avoids update feedback loops on moveWindow()", () => {
+    const server = makeFakeServer(800, 600);
+    const win = makeFakeWindow(55, 200, 120, { x: 100, y: 120 });
+    server.root.children!.push(win);
+
+    const updates: X11WindowInfo[] = [];
+    const presenter = new RootlessX11Presenter(server, {
+      onWindowOpen: jest.fn(),
+      onWindowUpdate: (info) => updates.push(info),
+      onWindowClose: jest.fn(),
+      getCanvasContext: () => null,
+    });
+    presenter.syncNow();
+    expect(updates).toHaveLength(0);
+
+    // Server-driven move -> triggers onWindowUpdate
+    win.x = 260;
+    win.y = 310;
+    presenter.syncNow();
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toMatchObject({ id: 55, x: 260, y: 310 });
+
+    // Host-driven move via mock server (no handlers[12]) -> updates win and tracked info without feedback loop
+    updates.length = 0;
+    presenter.moveWindow(55, 420, 380);
+    expect(win.x).toBe(420);
+    expect(win.y).toBe(380);
+    presenter.syncNow();
+    expect(updates).toHaveLength(0);
+
+    presenter.dispose();
+  });
+
+  it("moves windows via real node-x11 XServer ConfigureWindow (ConfigureNotify + no feedback loop) and expands root screen", async () => {
+    const origSetImmediate = (globalThis as any).setImmediate;
+    if (typeof origSetImmediate !== "function") {
+      (globalThis as any).setImmediate = (
+        fn: (...args: any[]) => void,
+        ...args: any[]
+      ) => setTimeout(fn, 0, ...args);
+    }
+
+    const server = new XServer({ width: 800, height: 600 });
+    const [clientStream, serverStream] = createStreamPair();
+    server.addClientStream(serverStream);
+
+    const updates: X11WindowInfo[] = [];
+    const presenter = new RootlessX11Presenter(server, {
+      onWindowOpen: jest.fn(),
+      onWindowUpdate: (info) => updates.push(info),
+      onWindowClose: jest.fn(),
+      getCanvasContext: () => null,
+    });
+
+    const receivedChunks: Buffer[] = [];
+    clientStream.on("data", (d: Buffer) => receivedChunks.push(d));
+
+    const setup = Buffer.alloc(12);
+    setup[0] = 0x6c;
+    setup.writeUInt16LE(11, 2);
+    clientStream.write(setup);
+
+    const deadline = Date.now() + 500;
+    while (Buffer.concat(receivedChunks).length < 40 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const setupReply = Buffer.concat(receivedChunks);
+    receivedChunks.length = 0;
+    const vendorLen = setupReply.readUInt16LE(24);
+    const numFormats = setupReply[29];
+    const screenOff = 40 + ((vendorLen + 3) & ~3) + numFormats * 8;
+    const rootId = setupReply.readUInt32LE(screenOff);
+    const baseId = setupReply.readUInt32LE(12);
+    const winId = baseId + 1;
+
+    const sendReq = (opcode: number, detail: number, bodyWords: number[]) => {
+      const b = Buffer.alloc(4 + bodyWords.length * 4);
+      b[0] = opcode;
+      b[1] = detail;
+      b.writeUInt16LE(1 + bodyWords.length, 2);
+      bodyWords.forEach((w, i) => b.writeUInt32LE(w >>> 0, 4 + i * 4));
+      clientStream.write(b);
+    };
+
+    // Create window with StructureNotifyMask (0x20000) and map it
+    sendReq(1, 24, [
+      winId,
+      rootId,
+      0,
+      (120 << 16) | 160,
+      0,
+      0,
+      0x00000800,
+      0x20000,
+    ]);
+    sendReq(8, 0, [winId]);
+
+    await new Promise((r) => setTimeout(r, 25));
+    presenter.syncNow();
+    updates.length = 0;
+    receivedChunks.length = 0;
+
+    // Move near bottom-right beyond initial 800x600
+    presenter.moveWindow(winId, 740, 560);
+    await new Promise((r) => setTimeout(r, 25));
+
+    const win = server.getWindow(winId);
+    expect(win.x).toBe(740);
+    expect(win.y).toBe(560);
+    expect(server.width).toBeGreaterThanOrEqual(740 + 160);
+    expect(server.height).toBeGreaterThanOrEqual(560 + 120);
+    expect(server.root.width).toBe(server.width);
+    expect(server.root.height).toBe(server.height);
+
+    // ConfigureNotify (opcode 22) should have been delivered with x=740, y=560
+    const reply = Buffer.concat(receivedChunks);
+    const configureNotifies: Array<{ x: number; y: number }> = [];
+    for (let off = 0; off + 32 <= reply.length; off += 32) {
+      if ((reply[off] & 0x7f) === 22 && reply.readUInt32LE(off + 8) === winId) {
+        configureNotifies.push({
+          x: reply.readInt16LE(off + 16),
+          y: reply.readInt16LE(off + 18),
+        });
+      }
+    }
+    expect(configureNotifies).toContainEqual({ x: 740, y: 560 });
+    expect(updates).toHaveLength(0);
+
+    // Supports negative signed 16-bit coordinates
+    receivedChunks.length = 0;
+    presenter.moveWindow(winId, -24, -12);
+    await new Promise((r) => setTimeout(r, 25));
+    expect(win.x).toBe(-24);
+    expect(win.y).toBe(-12);
+    expect(updates).toHaveLength(0);
+
+    presenter.dispose();
+    clientStream.end();
+    if (origSetImmediate === undefined) {
+      delete (globalThis as any).setImmediate;
+    }
+  });
+
+  it("forwards root pointer clicks via injectRootPointerButton for outside-popup dismissal", () => {
+    const server = makeFakeServer();
+    const presenter = new RootlessX11Presenter(server, {
+      onWindowOpen: jest.fn(),
+      onWindowUpdate: jest.fn(),
+      onWindowClose: jest.fn(),
+      getCanvasContext: () => null,
+    });
+
+    presenter.injectRootPointerButton(12.4, 34.6, 0, true);
+    expect(server.injectPointerMove).toHaveBeenCalledWith(12, 35);
+    expect(server.injectButton).toHaveBeenCalledWith(1, true);
+
+    presenter.injectRootPointerButton(50, 60, 1, false);
+    expect(server.injectButton).toHaveBeenCalledWith(2, false);
+
+    presenter.injectRootPointerButton(70, 80, 2, true);
+    expect(server.injectButton).toHaveBeenCalledWith(3, true);
+
     presenter.dispose();
   });
 });

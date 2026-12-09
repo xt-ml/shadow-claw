@@ -40,10 +40,25 @@ const elementName = "shadow-claw-x11-window";
 const DEFAULT_SERVER_WIDTH = 1280;
 const DEFAULT_SERVER_HEIGHT = 800;
 const FALLBACK_HEADER_HEIGHT = 40;
+const POPUP_VIEWPORT_MARGIN_PX = 4;
 const DEFAULT_X11_SCREENSHOT_MAX_BYTES = 10 * 1024 * 1024;
 const JPEG_FALLBACK_QUALITY = 0.85;
 
 type WindowMode = FloatingWindowMode;
+type WindowEntryMode = WindowMode | "popup";
+
+function getPopupDefaultLabel(role?: string): string {
+  switch (role) {
+    case "tooltip":
+      return "X11 tooltip";
+    case "listbox":
+      return "X11 dropdown options";
+    case "region":
+      return "X11 floating panel";
+    default:
+      return "X11 popup menu";
+  }
+}
 
 interface SavedWindowBounds {
   left: number;
@@ -54,17 +69,19 @@ interface SavedWindowBounds {
 
 interface DialogEntry {
   windowId: number;
-  dialog: HTMLDialogElement;
-  surface: HTMLDivElement;
-  header: HTMLElement;
-  body: HTMLDivElement;
-  titleEl: HTMLHeadingElement;
+  isPopup: boolean;
+  title: string;
+  dialog: HTMLElement;
+  surface?: HTMLDivElement;
+  header?: HTMLElement;
+  body?: HTMLDivElement;
+  titleEl?: HTMLHeadingElement;
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D | null;
-  minBtn: HTMLButtonElement;
-  maxBtn: HTMLButtonElement;
-  fsBtn: HTMLButtonElement;
-  mode: WindowMode;
+  minBtn?: HTMLButtonElement;
+  maxBtn?: HTMLButtonElement;
+  fsBtn?: HTMLButtonElement;
+  mode: WindowEntryMode;
   restoreModeAfterMinimize: "normal" | "maximized";
   restoreModeAfterFullscreen: "normal" | "maximized";
   savedBounds: SavedWindowBounds;
@@ -149,7 +166,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     const snapshots: X11WindowSnapshot[] = [];
     for (const entry of this.dialogs.values()) {
       const info = this.presenter?.getWindowInfo(entry.windowId);
-      const title = info?.title ?? entry.titleEl.textContent ?? "";
+      const title = info?.title ?? entry.titleEl?.textContent ?? entry.title;
       const width = entry.canvas.width || info?.width || 0;
       const height = entry.canvas.height || info?.height || 0;
       snapshots.push({
@@ -187,7 +204,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
       entry = this.dialogs.get(this.activeWindowId);
     }
     if (!entry) {
-      entry = this.dialogs.values().next().value;
+      entry =
+        this.findPreferredActiveEntry() ?? this.dialogs.values().next().value;
     }
     if (!entry) {
       throw new Error("No X11 windows are currently open.");
@@ -273,7 +291,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     }
 
     const info = this.presenter?.getWindowInfo(entry.windowId);
-    const title = info?.title ?? entry.titleEl.textContent ?? "";
+    const title = info?.title ?? entry.titleEl?.textContent ?? entry.title;
 
     return {
       windowId: entry.windowId,
@@ -311,18 +329,24 @@ export class ShadowClawX11Window extends ShadowClawElement {
       entry = this.dialogs.get(this.activeWindowId);
     }
     if (!entry) {
-      entry = this.dialogs.values().next().value;
+      entry =
+        this.findPreferredActiveEntry() ?? this.dialogs.values().next().value;
     }
     if (!entry) {
       throw new Error("No X11 windows are currently open.");
     }
 
     const info = this.presenter.getWindowInfo(entry.windowId);
-    const title = info?.title ?? entry.titleEl.textContent ?? "";
+    const title = info?.title ?? entry.titleEl?.textContent ?? entry.title;
 
     if (params.action !== "close") {
-      this.bringToFront(entry.dialog, entry.windowId);
-      entry.canvas.focus?.();
+      if (entry.isPopup) {
+        entry.dialog.style.zIndex = String(nextFloatingWindowZIndex());
+        this.presenter.raiseWindow(entry.windowId);
+      } else {
+        this.bringToFront(entry.dialog, entry.windowId);
+      }
+      entry.canvas.focus?.({ preventScroll: true });
     }
 
     const validatePoint = (): { x: number; y: number } => {
@@ -487,31 +511,64 @@ export class ShadowClawX11Window extends ShadowClawElement {
     );
   }
 
+  private findPreferredActiveEntry(): DialogEntry | undefined {
+    for (const candidate of this.dialogs.values()) {
+      if (!candidate.isPopup && candidate.mode !== "minimized") {
+        return candidate;
+      }
+    }
+    for (const candidate of this.dialogs.values()) {
+      if (!candidate.isPopup) {
+        return candidate;
+      }
+    }
+    return undefined;
+  }
+
+  private isEventInsideX11Canvas(ev: Event): boolean {
+    const path = typeof ev.composedPath === "function" ? ev.composedPath() : [];
+    for (const entry of this.dialogs.values()) {
+      if (path.includes(entry.canvas) || ev.target === entry.canvas) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private hasOpenPopup(): boolean {
+    for (const entry of this.dialogs.values()) {
+      if (entry.isPopup) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private ensureDocumentPointerTracking(): void {
     if (this.documentPointerCleanup || typeof document === "undefined") {
       return;
     }
 
+    let outsidePopupPress: { pointerId: number; button: number } | null = null;
+
     const onDocumentPointerMove = (ev: PointerEvent) => {
       if (!this.presenter || this.dialogs.size === 0) {
+        return;
+      }
+      if (this.isEventInsideX11Canvas(ev)) {
         return;
       }
       let targetEntry: DialogEntry | undefined;
       if (this.activeWindowId) {
         const candidate = this.dialogs.get(this.activeWindowId);
-        if (candidate && candidate.mode !== "minimized") {
+        if (candidate && !candidate.isPopup && candidate.mode !== "minimized") {
           targetEntry = candidate;
         }
       }
       if (!targetEntry) {
-        for (const candidate of this.dialogs.values()) {
-          if (candidate.mode !== "minimized") {
-            targetEntry = candidate;
-            break;
-          }
-        }
+        targetEntry = this.findPreferredActiveEntry();
       }
-      if (!targetEntry) {
+      if (!targetEntry || targetEntry.mode === "minimized") {
         return;
       }
       const rect = targetEntry.canvas.getBoundingClientRect();
@@ -525,9 +582,57 @@ export class ShadowClawX11Window extends ShadowClawElement {
       this.presenter.handlePointerMove(targetEntry.windowId, localX, localY);
     };
 
+    const onDocumentPointerDown = (ev: PointerEvent) => {
+      if (
+        !this.presenter ||
+        !this.hasOpenPopup() ||
+        this.isEventInsideX11Canvas(ev)
+      ) {
+        return;
+      }
+      if (ev.isPrimary === false) {
+        return;
+      }
+      const pointerId = typeof ev.pointerId === "number" ? ev.pointerId : 0;
+      const button =
+        typeof ev.button === "number" && ev.button >= 0 ? ev.button : 0;
+      outsidePopupPress = { pointerId, button };
+      this.presenter.injectRootPointerButton(
+        ev.clientX ?? 0,
+        ev.clientY ?? 0,
+        button,
+        true,
+      );
+    };
+
+    const releaseOutsidePopupPress = (ev: PointerEvent) => {
+      if (!outsidePopupPress) {
+        return;
+      }
+      const pointerId = typeof ev.pointerId === "number" ? ev.pointerId : 0;
+      if (pointerId !== outsidePopupPress.pointerId) {
+        return;
+      }
+      const { button } = outsidePopupPress;
+      outsidePopupPress = null;
+      this.presenter?.injectRootPointerButton(
+        ev.clientX ?? 0,
+        ev.clientY ?? 0,
+        button,
+        false,
+      );
+    };
+
     document.addEventListener("pointermove", onDocumentPointerMove);
+    document.addEventListener("pointerdown", onDocumentPointerDown);
+    document.addEventListener("pointerup", releaseOutsidePopupPress);
+    document.addEventListener("pointercancel", releaseOutsidePopupPress);
     this.documentPointerCleanup = () => {
+      outsidePopupPress = null;
       document.removeEventListener("pointermove", onDocumentPointerMove);
+      document.removeEventListener("pointerdown", onDocumentPointerDown);
+      document.removeEventListener("pointerup", releaseOutsidePopupPress);
+      document.removeEventListener("pointercancel", releaseOutsidePopupPress);
     };
   }
 
@@ -536,9 +641,9 @@ export class ShadowClawX11Window extends ShadowClawElement {
     this.documentPointerCleanup = null;
   }
 
-  private bringToFront(dialog: HTMLDialogElement, windowId: number): void {
+  private bringToFront(el: HTMLElement, windowId: number): void {
     this.activeWindowId = windowId;
-    dialog.style.zIndex = String(nextFloatingWindowZIndex());
+    el.style.zIndex = String(nextFloatingWindowZIndex());
     this.presenter?.raiseWindow(windowId);
   }
 
@@ -619,7 +724,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
   }
 
   private clampDialogToViewport(
-    dialog: HTMLDialogElement,
+    dialog: HTMLElement,
     width: number,
     height: number,
   ): { left: number; top: number } {
@@ -662,6 +767,60 @@ export class ShadowClawX11Window extends ShadowClawElement {
     return { left, top };
   }
 
+  private clampPopupToViewport(
+    popup: HTMLElement,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+  ): { left: number; top: number } {
+    const vpW =
+      (typeof window !== "undefined" && window.innerWidth) ||
+      DEFAULT_SERVER_WIDTH;
+    const vpH =
+      (typeof window !== "undefined" && window.innerHeight) ||
+      DEFAULT_SERVER_HEIGHT;
+    const margin = POPUP_VIEWPORT_MARGIN_PX;
+
+    const maxLeft = Math.max(margin, vpW - Math.max(1, width) - margin);
+    const maxTop = Math.max(margin, vpH - Math.max(1, height) - margin);
+    const left = Math.round(
+      Math.min(maxLeft, Math.max(margin, Number.isFinite(x) ? x : margin)),
+    );
+    const top = Math.round(
+      Math.min(maxTop, Math.max(margin, Number.isFinite(y) ? y : margin)),
+    );
+
+    popup.style.left = `${left}px`;
+    popup.style.top = `${top}px`;
+    return { left, top };
+  }
+
+  private syncWindowServerPosition(entry: DialogEntry): void {
+    if (!this.presenter || entry.mode === "minimized") {
+      return;
+    }
+    const rect = entry.canvas.getBoundingClientRect();
+    let x: number;
+    let y: number;
+    if (rect && rect.width > 0 && rect.height > 0) {
+      x = Math.round(rect.left);
+      y = Math.round(rect.top);
+    } else {
+      const elLeft = parseFloat(entry.dialog.style.left);
+      const elTop = parseFloat(entry.dialog.style.top);
+      const headerRect = entry.header?.getBoundingClientRect();
+      const headerH = entry.isPopup
+        ? 0
+        : headerRect && headerRect.height > 0
+          ? Math.round(headerRect.height)
+          : FALLBACK_HEADER_HEIGHT;
+      x = Number.isFinite(elLeft) ? Math.round(elLeft) : 0;
+      y = Number.isFinite(elTop) ? Math.round(elTop + headerH) : headerH;
+    }
+    this.presenter.moveWindow(entry.windowId, x, y);
+  }
+
   private applyNormalBounds(
     entry: DialogEntry,
     bounds: SavedWindowBounds,
@@ -670,18 +829,19 @@ export class ShadowClawX11Window extends ShadowClawElement {
     entry.dialog.style.top = `${Math.round(bounds.top)}px`;
     entry.dialog.style.bottom = "";
     this.presenter?.resizeWindow(entry.windowId, bounds.width, bounds.height);
+    this.syncWindowServerPosition(entry);
   }
 
   private syncViewportSize(entry: DialogEntry): void {
     if (entry.mode !== "maximized" && entry.mode !== "fullscreen") {
       return;
     }
-    const headerRect = entry.header.getBoundingClientRect();
+    const headerRect = entry.header?.getBoundingClientRect();
     const headerH =
       headerRect && headerRect.height > 0
         ? Math.round(headerRect.height)
         : FALLBACK_HEADER_HEIGHT;
-    const bodyRect = entry.body.getBoundingClientRect();
+    const bodyRect = entry.body?.getBoundingClientRect();
     const vpW =
       (typeof window !== "undefined" && window.innerWidth) ||
       DEFAULT_SERVER_WIDTH;
@@ -701,9 +861,13 @@ export class ShadowClawX11Window extends ShadowClawElement {
     );
 
     this.presenter?.resizeWindow(entry.windowId, targetW, targetH);
+    this.syncWindowServerPosition(entry);
   }
 
   private updateControlButtons(entry: DialogEntry): void {
+    if (entry.isPopup || !entry.minBtn || !entry.maxBtn || !entry.fsBtn) {
+      return;
+    }
     const isMin = entry.mode === "minimized";
     const isMax = entry.mode === "maximized";
     const isFs = entry.mode === "fullscreen";
@@ -744,7 +908,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
   }
 
   private setWindowMode(entry: DialogEntry, nextMode: WindowMode): void {
-    if (entry.mode === nextMode) {
+    if (entry.isPopup || entry.mode === nextMode) {
       return;
     }
 
@@ -768,7 +932,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       }
       entry.mode = "minimized";
       this.updateControlButtons(entry);
-      registerMinimizedFloatingWindow(entry.dialog);
+      registerMinimizedFloatingWindow(entry.dialog as HTMLDialogElement);
       return;
     }
 
@@ -786,7 +950,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       this.bringToFront(entry.dialog, entry.windowId);
       this.updateControlButtons(entry);
       if (prevMode === "minimized") {
-        unregisterMinimizedFloatingWindow(entry.dialog);
+        unregisterMinimizedFloatingWindow(entry.dialog as HTMLDialogElement);
       }
       this.syncViewportSize(entry);
       return;
@@ -802,18 +966,18 @@ export class ShadowClawX11Window extends ShadowClawElement {
       this.bringToFront(entry.dialog, entry.windowId);
       this.updateControlButtons(entry);
       if (prevMode === "minimized") {
-        unregisterMinimizedFloatingWindow(entry.dialog);
+        unregisterMinimizedFloatingWindow(entry.dialog as HTMLDialogElement);
       }
+      const surface = entry.surface;
       const req =
-        entry.surface.requestFullscreen ||
-        (entry.surface as any).webkitRequestFullscreen;
-      if (typeof req === "function") {
+        surface?.requestFullscreen || (surface as any)?.webkitRequestFullscreen;
+      if (surface && typeof req === "function") {
         try {
-          Promise.resolve(req.call(entry.surface))
+          Promise.resolve(req.call(surface))
             .then(() => {
               if (
                 entry.mode === "fullscreen" &&
-                this.isNativeDialogFullscreen(entry.surface)
+                this.isNativeDialogFullscreen(surface)
               ) {
                 entry.nativeFullscreenActive = true;
                 this.syncViewportSize(entry);
@@ -834,15 +998,250 @@ export class ShadowClawX11Window extends ShadowClawElement {
     entry.mode = "normal";
     this.updateControlButtons(entry);
     if (prevMode === "minimized") {
-      unregisterMinimizedFloatingWindow(entry.dialog);
+      unregisterMinimizedFloatingWindow(entry.dialog as HTMLDialogElement);
     }
     this.applyNormalBounds(entry, entry.savedBounds);
     this.bringToFront(entry.dialog, entry.windowId);
   }
 
+  private wireCanvasInteractions(options: {
+    windowId: number;
+    canvas: HTMLCanvasElement;
+    onFocusRaise: () => void;
+    onEscapeFullscreen?: () => boolean;
+  }): () => void {
+    const { windowId, canvas, onFocusRaise, onEscapeFullscreen } = options;
+    let activeCanvasPointer: { pointerId: number; button: number } | null =
+      null;
+
+    const canvasPos = (ev: MouseEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const sx = rect.width > 0 ? canvas.width / rect.width : 1;
+      const sy = rect.height > 0 ? canvas.height / rect.height : 1;
+      return {
+        x: (ev.clientX - rect.left) * sx,
+        y: (ev.clientY - rect.top) * sy,
+      };
+    };
+
+    const onCanvasPointerMove = (ev: PointerEvent) => {
+      const pointerId = typeof ev.pointerId === "number" ? ev.pointerId : 0;
+      if (
+        activeCanvasPointer
+          ? pointerId !== activeCanvasPointer.pointerId
+          : ev.isPrimary === false
+      ) {
+        return;
+      }
+      const p = canvasPos(ev);
+      this.presenter?.handlePointerMove(windowId, p.x, p.y);
+    };
+
+    const onCanvasPointerDown = (ev: PointerEvent) => {
+      const pointerId = typeof ev.pointerId === "number" ? ev.pointerId : 0;
+      if (activeCanvasPointer && pointerId !== activeCanvasPointer.pointerId) {
+        return;
+      }
+      if (!activeCanvasPointer && ev.isPrimary === false) {
+        return;
+      }
+      ev.preventDefault();
+      canvas.focus?.({ preventScroll: true });
+      onFocusRaise();
+      const button =
+        typeof ev.button === "number" && ev.button >= 0 ? ev.button : 0;
+      activeCanvasPointer = { pointerId, button };
+      try {
+        canvas.setPointerCapture?.(pointerId);
+      } catch {
+        /* ignore pointer capture errors in synthetic events */
+      }
+      const p = canvasPos(ev);
+      this.presenter?.handlePointerButton(windowId, p.x, p.y, button, true);
+    };
+
+    const releaseCanvasPointer = (ev: PointerEvent) => {
+      const pointerId = typeof ev.pointerId === "number" ? ev.pointerId : 0;
+      if (
+        activeCanvasPointer
+          ? pointerId !== activeCanvasPointer.pointerId
+          : ev.isPrimary === false
+      ) {
+        return;
+      }
+      const button = activeCanvasPointer
+        ? activeCanvasPointer.button
+        : typeof ev.button === "number" && ev.button >= 0
+          ? ev.button
+          : 0;
+      activeCanvasPointer = null;
+      try {
+        canvas.releasePointerCapture?.(pointerId);
+      } catch {
+        /* ignore pointer capture errors in synthetic events */
+      }
+      const p = canvasPos(ev);
+      this.presenter?.handlePointerButton(windowId, p.x, p.y, button, false);
+    };
+
+    const onWheel = (ev: WheelEvent) => {
+      ev.preventDefault();
+      const p = canvasPos(ev);
+      this.presenter?.handleWheel(windowId, p.x, p.y, ev.deltaY);
+    };
+
+    const onContextMenu = (ev: MouseEvent) => {
+      ev.preventDefault();
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape" && onEscapeFullscreen?.()) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
+      if (this.presenter?.handleKey(ev, true)) {
+        ev.preventDefault();
+      }
+    };
+
+    const onKeyUp = (ev: KeyboardEvent) => {
+      if (this.presenter?.handleKey(ev, false)) {
+        ev.preventDefault();
+      }
+    };
+
+    canvas.addEventListener("pointermove", onCanvasPointerMove);
+    canvas.addEventListener("pointerdown", onCanvasPointerDown);
+    canvas.addEventListener("pointerup", releaseCanvasPointer);
+    canvas.addEventListener("pointercancel", releaseCanvasPointer);
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    canvas.addEventListener("contextmenu", onContextMenu);
+    canvas.addEventListener("keydown", onKeyDown);
+    canvas.addEventListener("keyup", onKeyUp);
+
+    return () => {
+      canvas.removeEventListener("pointermove", onCanvasPointerMove);
+      canvas.removeEventListener("pointerdown", onCanvasPointerDown);
+      canvas.removeEventListener("pointerup", releaseCanvasPointer);
+      canvas.removeEventListener("pointercancel", releaseCanvasPointer);
+      canvas.removeEventListener("wheel", onWheel);
+      canvas.removeEventListener("contextmenu", onContextMenu);
+      canvas.removeEventListener("keydown", onKeyDown);
+      canvas.removeEventListener("keyup", onKeyUp);
+    };
+  }
+
+  private handlePopupOpen(info: X11WindowInfo): void {
+    const container = this.getContainer();
+    if (!container) {
+      return;
+    }
+
+    const role = info.popupRole ?? "menu";
+    const popupLabel =
+      info.title && info.title !== "X11 Window"
+        ? info.title
+        : getPopupDefaultLabel(role);
+
+    const popup = document.createElement("div");
+    popup.setAttribute("popover", "manual");
+    popup.className = "x11-popup";
+    popup.dataset.x11WindowId = String(info.id);
+    popup.dataset.mode = "popup";
+    popup.setAttribute("role", role);
+    popup.setAttribute("aria-label", popupLabel);
+    popup.style.zIndex = String(nextFloatingWindowZIndex());
+
+    const canvas = document.createElement("canvas");
+    canvas.className = "x11-dialog__canvas x11-popup__canvas";
+    canvas.tabIndex = -1;
+    canvas.setAttribute("role", "application");
+    canvas.setAttribute("aria-label", `${popupLabel} interactive display`);
+    canvas.width = info.width;
+    canvas.height = info.height;
+
+    popup.appendChild(canvas);
+    container.appendChild(popup);
+
+    const { left, top } = this.clampPopupToViewport(
+      popup,
+      info.x,
+      info.y,
+      info.width,
+      info.height,
+    );
+    if (left !== info.x || top !== info.y) {
+      this.presenter?.moveWindow(info.id, left, top);
+    }
+
+    const ctx = canvas.getContext("2d");
+
+    const onWindowResize = () => {
+      const current = this.presenter?.getWindowInfo(info.id);
+      const rawX = current?.x ?? parseFloat(popup.style.left);
+      const rawY = current?.y ?? parseFloat(popup.style.top);
+      const next = this.clampPopupToViewport(
+        popup,
+        Number.isFinite(rawX) ? rawX : POPUP_VIEWPORT_MARGIN_PX,
+        Number.isFinite(rawY) ? rawY : POPUP_VIEWPORT_MARGIN_PX,
+        canvas.width || info.width,
+        canvas.height || info.height,
+      );
+      if (next.left !== current?.x || next.top !== current?.y) {
+        this.presenter?.moveWindow(info.id, next.left, next.top);
+      }
+    };
+
+    const cleanupCanvas = this.wireCanvasInteractions({
+      windowId: info.id,
+      canvas,
+      onFocusRaise: () => {
+        popup.style.zIndex = String(nextFloatingWindowZIndex());
+        this.presenter?.raiseWindow(info.id);
+      },
+    });
+    window?.addEventListener("resize", onWindowResize);
+
+    const entry: DialogEntry = {
+      windowId: info.id,
+      isPopup: true,
+      title: info.title,
+      dialog: popup,
+      canvas,
+      ctx,
+      mode: "popup",
+      restoreModeAfterMinimize: "normal",
+      restoreModeAfterFullscreen: "normal",
+      savedBounds: {
+        left,
+        top,
+        width: Math.max(1, info.width),
+        height: Math.max(1, info.height),
+      },
+      nativeFullscreenActive: false,
+      cleanup: () => {
+        window?.removeEventListener("resize", onWindowResize);
+        cleanupCanvas();
+        closeNonModalPopoverDialog(popup);
+        popup.remove();
+      },
+    };
+
+    this.dialogs.set(info.id, entry);
+    this.ensureDocumentPointerTracking();
+    openNonModalPopoverDialog(popup);
+    this.notifyWindowsChanged();
+  }
+
   private handleWindowOpen(info: X11WindowInfo): void {
     if (this.dialogs.has(info.id)) {
       this.handleWindowUpdate(info);
+      return;
+    }
+
+    if (info.isPopup) {
+      this.handlePopupOpen(info);
       return;
     }
 
@@ -962,6 +1361,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
 
     const entry: DialogEntry = {
       windowId: info.id,
+      isPopup: false,
+      title: info.title,
       dialog,
       surface,
       header,
@@ -983,16 +1384,6 @@ export class ShadowClawX11Window extends ShadowClawElement {
       },
       nativeFullscreenActive: false,
       cleanup: () => {},
-    };
-
-    const canvasPos = (ev: MouseEvent) => {
-      const rect = canvas.getBoundingClientRect();
-      const sx = rect.width > 0 ? canvas.width / rect.width : 1;
-      const sy = rect.height > 0 ? canvas.height / rect.height : 1;
-      return {
-        x: (ev.clientX - rect.left) * sx,
-        y: (ev.clientY - rect.top) * sy,
-      };
     };
 
     const onDialogPointerDown = () => {
@@ -1116,6 +1507,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       const nextTop = Math.min(maxY, Math.max(0, dragState.originTop + dy));
       dialog.style.left = `${Math.round(nextLeft)}px`;
       dialog.style.top = `${Math.round(nextTop)}px`;
+      this.syncWindowServerPosition(entry);
     };
 
     const onHeaderPointerUp = (ev: PointerEvent) => {
@@ -1124,6 +1516,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       }
       if (dragState.moved && entry.mode === "normal") {
         entry.savedBounds = this.captureDialogBounds(entry);
+        this.syncWindowServerPosition(entry);
       }
       dragState = null;
       try {
@@ -1238,6 +1631,9 @@ export class ShadowClawX11Window extends ShadowClawElement {
 
       dialog.style.left = `${nextLeft}px`;
       dialog.style.top = `${nextTop}px`;
+      if (dir.includes("w") || dir.includes("n")) {
+        this.syncWindowServerPosition(entry);
+      }
       resizeState.pendingW = nextW;
       resizeState.pendingH = nextH;
 
@@ -1305,6 +1701,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
         computeAndApplyResize(ev.clientX, ev.clientY);
         flushPendingResize();
         entry.savedBounds = this.captureDialogBounds(entry);
+        this.syncWindowServerPosition(entry);
         const capturedEl = resizeState.handleEl;
         resizeState = null;
         try {
@@ -1352,6 +1749,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
           entry.canvas.width || info.width,
           entry.canvas.height || info.height,
         );
+        this.syncWindowServerPosition(entry);
       }
     };
 
@@ -1376,108 +1774,18 @@ export class ShadowClawX11Window extends ShadowClawElement {
       bodyResizeObserver.observe(body);
     }
 
-    let activeCanvasPointer: { pointerId: number; button: number } | null =
-      null;
-
-    const onCanvasPointerMove = (ev: PointerEvent) => {
-      const pointerId = typeof ev.pointerId === "number" ? ev.pointerId : 0;
-      if (
-        activeCanvasPointer
-          ? pointerId !== activeCanvasPointer.pointerId
-          : ev.isPrimary === false
-      ) {
-        return;
-      }
-      const p = canvasPos(ev);
-      this.presenter?.handlePointerMove(info.id, p.x, p.y);
-    };
-
-    const onCanvasPointerDown = (ev: PointerEvent) => {
-      const pointerId = typeof ev.pointerId === "number" ? ev.pointerId : 0;
-      if (activeCanvasPointer && pointerId !== activeCanvasPointer.pointerId) {
-        return;
-      }
-      if (!activeCanvasPointer && ev.isPrimary === false) {
-        return;
-      }
-      ev.preventDefault();
-      canvas.focus();
-      this.bringToFront(dialog, info.id);
-      const button =
-        typeof ev.button === "number" && ev.button >= 0 ? ev.button : 0;
-      activeCanvasPointer = { pointerId, button };
-      try {
-        canvas.setPointerCapture?.(pointerId);
-      } catch {
-        /* ignore pointer capture errors in synthetic events */
-      }
-      const p = canvasPos(ev);
-      this.presenter?.handlePointerButton(info.id, p.x, p.y, button, true);
-    };
-
-    const releaseCanvasPointer = (ev: PointerEvent) => {
-      const pointerId = typeof ev.pointerId === "number" ? ev.pointerId : 0;
-      if (
-        activeCanvasPointer
-          ? pointerId !== activeCanvasPointer.pointerId
-          : ev.isPrimary === false
-      ) {
-        return;
-      }
-      const button = activeCanvasPointer
-        ? activeCanvasPointer.button
-        : typeof ev.button === "number" && ev.button >= 0
-          ? ev.button
-          : 0;
-      activeCanvasPointer = null;
-      try {
-        canvas.releasePointerCapture?.(pointerId);
-      } catch {
-        /* ignore pointer capture errors in synthetic events */
-      }
-      const p = canvasPos(ev);
-      this.presenter?.handlePointerButton(info.id, p.x, p.y, button, false);
-    };
-
-    const onCanvasPointerUp = (ev: PointerEvent) => {
-      releaseCanvasPointer(ev);
-    };
-
-    const onCanvasPointerCancel = (ev: PointerEvent) => {
-      releaseCanvasPointer(ev);
-    };
-
-    const onWheel = (ev: WheelEvent) => {
-      ev.preventDefault();
-      const p = canvasPos(ev);
-      this.presenter?.handleWheel(info.id, p.x, p.y, ev.deltaY);
-    };
-
-    const onContextMenu = (ev: MouseEvent) => {
-      ev.preventDefault();
-    };
-
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (
-        ev.key === "Escape" &&
-        entry.mode === "fullscreen" &&
-        !entry.nativeFullscreenActive
-      ) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        this.setWindowMode(entry, entry.restoreModeAfterFullscreen);
-        return;
-      }
-      if (this.presenter?.handleKey(ev, true)) {
-        ev.preventDefault();
-      }
-    };
-
-    const onKeyUp = (ev: KeyboardEvent) => {
-      if (this.presenter?.handleKey(ev, false)) {
-        ev.preventDefault();
-      }
-    };
+    const cleanupCanvas = this.wireCanvasInteractions({
+      windowId: info.id,
+      canvas,
+      onFocusRaise: () => this.bringToFront(dialog, info.id),
+      onEscapeFullscreen: () => {
+        if (entry.mode === "fullscreen" && !entry.nativeFullscreenActive) {
+          this.setWindowMode(entry, entry.restoreModeAfterFullscreen);
+          return true;
+        }
+        return false;
+      },
+    });
 
     dialog.addEventListener("pointerdown", onDialogPointerDown);
     minBtn.addEventListener("click", onMinClick);
@@ -1501,16 +1809,14 @@ export class ShadowClawX11Window extends ShadowClawElement {
     document?.addEventListener("webkitfullscreenchange", onFullscreenChange);
     window?.addEventListener("resize", onWindowResize);
     window?.addEventListener("keydown", onWindowKeyDown);
-    canvas.addEventListener("pointermove", onCanvasPointerMove);
-    canvas.addEventListener("pointerdown", onCanvasPointerDown);
-    canvas.addEventListener("pointerup", onCanvasPointerUp);
-    canvas.addEventListener("pointercancel", onCanvasPointerCancel);
-    canvas.addEventListener("wheel", onWheel, { passive: false });
-    canvas.addEventListener("contextmenu", onContextMenu);
-    canvas.addEventListener("keydown", onKeyDown);
-    canvas.addEventListener("keyup", onKeyUp);
+
+    let initialSyncRaf = 0;
 
     entry.cleanup = () => {
+      if (initialSyncRaf && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(initialSyncRaf);
+        initialSyncRaf = 0;
+      }
       if (
         resizeState?.rafId !== null &&
         resizeState?.rafId !== undefined &&
@@ -1558,14 +1864,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       for (const fn of handleCleanupFns) {
         fn();
       }
-      canvas.removeEventListener("pointermove", onCanvasPointerMove);
-      canvas.removeEventListener("pointerdown", onCanvasPointerDown);
-      canvas.removeEventListener("pointerup", onCanvasPointerUp);
-      canvas.removeEventListener("pointercancel", onCanvasPointerCancel);
-      canvas.removeEventListener("wheel", onWheel);
-      canvas.removeEventListener("contextmenu", onContextMenu);
-      canvas.removeEventListener("keydown", onKeyDown);
-      canvas.removeEventListener("keyup", onKeyUp);
+      cleanupCanvas();
       closeNonModalPopoverDialog(dialog);
       unregisterMinimizedFloatingWindow(dialog);
       dialog.remove();
@@ -1575,6 +1874,15 @@ export class ShadowClawX11Window extends ShadowClawElement {
     this.activeWindowId = info.id;
     this.ensureDocumentPointerTracking();
     openNonModalPopoverDialog(dialog);
+    this.syncWindowServerPosition(entry);
+    if (typeof requestAnimationFrame === "function") {
+      initialSyncRaf = requestAnimationFrame(() => {
+        initialSyncRaf = 0;
+        if (this.dialogs.has(info.id)) {
+          this.syncWindowServerPosition(entry);
+        }
+      });
+    }
     this.announceStatus(`Opened X11 window ${info.title || info.id}`);
     this.notifyWindowsChanged();
   }
@@ -1584,7 +1892,44 @@ export class ShadowClawX11Window extends ShadowClawElement {
     if (!entry) {
       return;
     }
-    if (entry.titleEl.textContent !== info.title) {
+
+    const titleChanged = entry.title !== info.title;
+    entry.title = info.title;
+
+    if (entry.isPopup) {
+      if (titleChanged) {
+        const popupLabel =
+          info.title && info.title !== "X11 Window"
+            ? info.title
+            : getPopupDefaultLabel(info.popupRole);
+        entry.dialog.setAttribute("aria-label", popupLabel);
+        entry.canvas.setAttribute(
+          "aria-label",
+          `${popupLabel} interactive display`,
+        );
+      }
+      if (
+        entry.canvas.width !== info.width ||
+        entry.canvas.height !== info.height
+      ) {
+        entry.canvas.width = info.width;
+        entry.canvas.height = info.height;
+      }
+      const { left, top } = this.clampPopupToViewport(
+        entry.dialog,
+        info.x,
+        info.y,
+        info.width,
+        info.height,
+      );
+      if (left !== info.x || top !== info.y) {
+        this.presenter?.moveWindow(info.id, left, top);
+      }
+      this.notifyWindowsChanged();
+      return;
+    }
+
+    if (entry.titleEl && entry.titleEl.textContent !== info.title) {
       entry.titleEl.textContent = info.title;
       entry.canvas.setAttribute(
         "aria-label",
@@ -1606,16 +1951,32 @@ export class ShadowClawX11Window extends ShadowClawElement {
     if (!entry) {
       return;
     }
-    const closedTitle = entry.titleEl.textContent ?? "";
+    const activeEl =
+      this.shadowRoot?.activeElement ??
+      (typeof document !== "undefined" ? document.activeElement : null);
+    const hadFocus = Boolean(activeEl && entry.dialog.contains(activeEl));
+    const closedTitle = entry.titleEl?.textContent ?? entry.title;
     this.dialogs.delete(windowId);
     entry.cleanup();
     if (this.activeWindowId === windowId) {
-      this.activeWindowId = this.dialogs.keys().next().value ?? null;
+      this.activeWindowId =
+        this.findPreferredActiveEntry()?.windowId ??
+        this.dialogs.keys().next().value ??
+        null;
+    }
+    if (entry.isPopup && hadFocus) {
+      const parentEntry =
+        (this.activeWindowId !== null
+          ? this.dialogs.get(this.activeWindowId)
+          : undefined) ?? this.findPreferredActiveEntry();
+      parentEntry?.canvas.focus?.({ preventScroll: true });
     }
     if (this.dialogs.size === 0) {
       this.teardownDocumentPointerTracking();
     }
-    this.announceStatus(`Closed X11 window ${closedTitle || windowId}`);
+    if (!entry.isPopup) {
+      this.announceStatus(`Closed X11 window ${closedTitle || windowId}`);
+    }
     this.notifyWindowsChanged();
   }
 

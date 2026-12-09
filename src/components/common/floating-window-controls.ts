@@ -128,7 +128,7 @@ export function setFloatingWindowControlIcon(
   btn.replaceChildren(svg);
 }
 
-export function openNonModalPopoverDialog(dialog: HTMLDialogElement): void {
+export function openNonModalPopoverDialog(dialog: HTMLElement): void {
   const anyDialog = dialog as any;
   if (typeof anyDialog.showPopover === "function") {
     try {
@@ -140,10 +140,10 @@ export function openNonModalPopoverDialog(dialog: HTMLDialogElement): void {
       /* fallback below when Popover API is unavailable or blocked */
     }
   }
-  if (typeof dialog.show === "function") {
+  if (typeof anyDialog.show === "function") {
     try {
-      if (!dialog.open) {
-        dialog.show();
+      if (!anyDialog.open) {
+        anyDialog.show();
       }
       return;
     } catch {
@@ -153,7 +153,7 @@ export function openNonModalPopoverDialog(dialog: HTMLDialogElement): void {
   dialog.setAttribute("open", "");
 }
 
-export function closeNonModalPopoverDialog(dialog: HTMLDialogElement): void {
+export function closeNonModalPopoverDialog(dialog: HTMLElement): void {
   const anyDialog = dialog as any;
   if (typeof anyDialog.hidePopover === "function") {
     try {
@@ -164,9 +164,9 @@ export function closeNonModalPopoverDialog(dialog: HTMLDialogElement): void {
       /* ignore hidePopover errors */
     }
   }
-  if (typeof dialog.close === "function" && dialog.open) {
+  if (typeof anyDialog.close === "function" && anyDialog.open) {
     try {
-      dialog.close();
+      anyDialog.close();
     } catch {
       /* ignore close errors */
     }

@@ -1,0 +1,212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xt-ml.github.io/shadow-claw/.well-known/schemas/webvm-recipe.v1.schema.json",
+  "title": "ShadowClaw Portable WebVM Recipe v1",
+  "description": "Host-agnostic declarative recipe for provisioning and launching Linux/Alpine workloads across ShadowClaw WebVM, Docker/Podman, cloud-init, Dev Containers, and POSIX shells.",
+  "type": "object",
+  "required": ["schemaVersion", "id", "name"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "format": "uri-reference"
+    },
+    "schemaVersion": {
+      "type": "string",
+      "enum": ["1.0"]
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+    },
+    "version": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string"
+    },
+    "license": {
+      "type": "string"
+    },
+    "homepage": {
+      "type": "string"
+    },
+    "extends": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "target": {
+      "type": "object",
+      "properties": {
+        "os": {
+          "type": "string",
+          "enum": ["linux"]
+        },
+        "distro": {
+          "type": "string",
+          "enum": ["alpine", "debian", "ubuntu", "any"]
+        },
+        "distroVersion": {
+          "type": "string"
+        },
+        "arch": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["aarch64", "arm64", "x86_64", "amd64", "x86"]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "requires": {
+      "type": "object",
+      "properties": {
+        "display": {
+          "type": "string",
+          "enum": ["x11", "wayland", "tty", "http", "none"]
+        },
+        "audio": {
+          "type": "boolean"
+        },
+        "network": {
+          "type": "object",
+          "properties": {
+            "provision": {
+              "type": "string",
+              "enum": ["none", "packages", "internet"]
+            },
+            "runtime": {
+              "type": "string",
+              "enum": ["none", "packages", "internet"]
+            }
+          },
+          "additionalProperties": false
+        },
+        "minMemoryMiB": {
+          "type": "integer",
+          "minimum": 64
+        },
+        "minDiskMiB": {
+          "type": "integer",
+          "minimum": 16
+        }
+      },
+      "additionalProperties": false
+    },
+    "repositories": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "packages": {
+      "oneOf": [
+        {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apk": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "apt": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["dest"],
+        "properties": {
+          "src": { "type": "string", "minLength": 1 },
+          "content": { "type": "string" },
+          "contentBase64": { "type": "string" },
+          "dest": { "type": "string", "pattern": "^/" },
+          "mode": { "type": "string", "pattern": "^0?[0-7]{3,4}$" },
+          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "arch": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["aarch64", "arm64", "x86_64", "amd64", "x86"]
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "env": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "workdir": {
+      "type": "string",
+      "pattern": "^/"
+    },
+    "user": {
+      "type": "string"
+    },
+    "check": {
+      "type": "string"
+    },
+    "setup": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "boot": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Legacy alias for setup/entrypoint commands."
+    },
+    "entrypoint": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      ]
+    },
+    "healthcheck": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["x11-window", "terminal", "http-port", "command", "vm-ready"]
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "path": { "type": "string" },
+        "command": { "type": "string" },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 500
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": true
+}

@@ -497,6 +497,14 @@ WORKER_MESSAGE_HANDLERS.set("vm-x11-request", (o, _db, payload) => {
   o.events.emit("vm-x11-request", payload);
 });
 
+WORKER_MESSAGE_HANDLERS.set("vm-kiosk-stage", (o, _db, payload) => {
+  o.events.emit("vm-kiosk-stage", payload);
+});
+
+WORKER_MESSAGE_HANDLERS.set("vm-kiosk-process-exit", (o, _db, payload) => {
+  o.events.emit("vm-kiosk-process-exit", payload);
+});
+
 // ── UI, Surfaces & Files ────────────────────────────────────────────────────
 
 WORKER_MESSAGE_HANDLERS.set("open-file", (o, _db, payload) => {

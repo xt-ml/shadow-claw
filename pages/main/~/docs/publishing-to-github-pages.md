@@ -380,6 +380,17 @@ jobs:
 
 ---
 
+## WebVM Kiosk Deployments (Optional)
+
+Static deployments can also boot directly into an Alpine Linux X11 GUI or terminal appliance by configuring `webvm` in `shadow-claw.config.json`:
+
+- Set `webvm.mode: "kiosk"`, `webvm.policy: "enforce"`, and list portable recipes under `webvm.recipes` (local files are copied into `dist/public/webvm-recipes/<id>/`, or inlined with `contentBase64` under `--single-file`).
+- Specify two-phase networking (`network.provision` for install, e.g. zero-server `packages`, and `network.runtime`, e.g. `off` once `VM_RECIPE_STATE` + `kwdata` are synced).
+- Recipes support shorthands (`main`, `community`, `testing`, `@testing`), version-pinned/tagged `repositories`, pre-`apk` `/etc/apk/keys/*` files, and tagged package specs (`pkg@testing`). Note that `dl-cdn.alpinelinux.org` works zero-server via `netMode: "packages"`, whereas third-party hosts require `netMode: "wisp"` or `"gateway"` during provisioning.
+- Visitors can bypass kiosk lock via `?kiosk=0` or `Ctrl+Shift+Alt+K` when `kiosk.allowExit` is enabled.
+
+---
+
 ## Template repository
 
-A ready-to-fork starter template is available in the [`shadow-claw-template`](https://github.com/xt-ml/shadow-claw-template) repository. It contains the workflow, sample `pages/main/index.html`, `pages/main/~/content/about.md`, root-level `shadow-claw.config.json`, and `pages/routes.json`.
+A ready-to-fork starter template is available in the [`shadow-claw-template`](https://github.com/xt-ml/shadow-claw-template) repository. It contains the workflow, sample `pages/main/index.html`, `pages/main/~/content/about.md`, root-level `shadow-claw.config.json`, sample `.well-known/recipes/xeyes.recipe.json`, and `pages/routes.json`.

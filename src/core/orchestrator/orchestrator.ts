@@ -54,6 +54,10 @@ import { TaskScheduler } from "../../subsystems/tools/task-scheduler.js";
 import { formatA2UIActionPrompt } from "../../ui/a2ui/utils/format-a2ui-action-prompt.js";
 import { isTruthyConfigValue } from "../../utils/parse-boolean-config.js";
 import { getSiteConfig } from "../../utils/site-config.js";
+import {
+  isKioskModeBypassedByUrl,
+  normalizeSiteConfigWebVM,
+} from "../../utils/webvm-config.js";
 import { ulid } from "../../utils/ulid.js";
 import { yieldToMain } from "../../utils/delay.js";
 import { buildSystemPrompt } from "../../worker/utils/system-prompt.js";
@@ -511,6 +515,13 @@ export class Orchestrator {
       Boolean(document.getElementById(STATIC_ROUTING_SCRIPT_ID));
 
     const siteConfig = getSiteConfig();
+    const webvmConfig = normalizeSiteConfigWebVM(siteConfig);
+    const searchStr = typeof location !== "undefined" ? location.search : "";
+    const isKioskSite = Boolean(
+      webvmConfig?.enabled &&
+      webvmConfig.mode === "kiosk" &&
+      !isKioskModeBypassedByUrl(searchStr, webvmConfig.kiosk.allowExit),
+    );
     const siteChatHidden = siteConfig?.sidebar?.chatHidden;
     const siteTasksHidden = siteConfig?.sidebar?.tasksHidden;
 
@@ -531,7 +542,9 @@ export class Orchestrator {
 
     const areChatAndTasksHidden = isChatHidden && isTasksHidden;
 
-    if (isStaticSite) {
+    if (isKioskSite) {
+      await initWorkerAndScheduler(this, db);
+    } else if (isStaticSite) {
       if (!areChatAndTasksHidden) {
         setTimeout(() => {
           void this.ensureWorkerReady();
@@ -559,7 +572,11 @@ export class Orchestrator {
       typeof globalThis !== "undefined"
         ? (globalThis as any).window
         : undefined;
-    if (isStaticSite) {
+    if (isKioskSite) {
+      if (webvmConfig?.kiosk.exposeWebMcp !== false) {
+        syncWebMcpRegistration(this, db);
+      }
+    } else if (isStaticSite) {
       if (!areChatAndTasksHidden) {
         setTimeout(() => {
           void toolsStore.load(db);

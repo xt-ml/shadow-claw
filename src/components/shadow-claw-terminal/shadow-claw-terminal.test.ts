@@ -38,9 +38,11 @@ jest.unstable_mockModule(
     syncTerminalWorkspace: jest.fn(),
     flushTerminalWorkspace: jest.fn(),
     answerUserPrompt: jest.fn(),
+    relaunchWebVMKiosk: jest.fn(),
     setVMBootMode: jest.fn(),
     setVMBootHost: jest.fn(),
     setVMNetworkRelayURL: jest.fn(),
+    startWebVMKiosk: jest.fn(),
   }),
 );
 
@@ -1356,5 +1358,172 @@ describe("shadow-claw-terminal", () => {
 
     document.body.removeChild(element);
     await resetSharedAudioHost();
+  });
+
+  it("locks terminal maximized and hides close/minimize/maximize controls in kiosk mode, and restores cleanly on exit", () => {
+    const element = new ShadowClawTerminal();
+    element.orchestrator = createOrchestratorStub({
+      ready: true,
+      booting: false,
+      bootAttempted: true,
+      error: null,
+    });
+    document.body.appendChild(element);
+    element.openDialogAtCurrentMode();
+
+    (element as any).setKioskMode(true, {
+      frameless: false,
+      allowFullscreen: true,
+      allowExit: true,
+    });
+
+    const dialog = element.getDialog()!;
+    expect(element.getAttribute("data-kiosk")).toBe("true");
+    expect(element.windowMode).toBe("maximized");
+    expect(dialog.classList.contains("terminal-dialog--maximized")).toBe(true);
+
+    const minBtn = dialog.querySelector(
+      '[data-action="minimize"]',
+    ) as HTMLElement;
+    const maxBtn = dialog.querySelector(
+      '[data-action="maximize"]',
+    ) as HTMLElement;
+    const closeBtn = dialog.querySelector(
+      '[data-action="close"]',
+    ) as HTMLElement;
+    expect(minBtn.hidden).toBe(true);
+    expect(maxBtn.hidden).toBe(true);
+    expect(closeBtn.hidden).toBe(true);
+
+    // Guard against restoring or minimizing while in kiosk mode
+    element.setWindowMode("normal");
+    expect(element.windowMode).toBe("maximized");
+    element.setWindowMode("minimized");
+    expect(element.windowMode).toBe("maximized");
+
+    // Fullscreen toggle remains allowed
+    element.setWindowMode("fullscreen");
+    expect(element.windowMode).toBe("fullscreen");
+    element.setWindowMode("maximized");
+    expect(element.windowMode).toBe("maximized");
+
+    // Exiting kiosk mode restores controls
+    (element as any).setKioskMode(false);
+    expect(element.hasAttribute("data-kiosk")).toBe(false);
+    expect(minBtn.hidden).toBe(false);
+    expect(maxBtn.hidden).toBe(false);
+    expect(closeBtn.hidden).toBe(false);
+
+    document.body.removeChild(element);
+  });
+
+  it("supports configurable terminal titlebar hidden, custom buttons, and auto-hide", () => {
+    const element = document.createElement("shadow-claw-terminal") as any;
+    element.orchestrator = createOrchestratorStub({
+      ready: true,
+      booting: false,
+      bootAttempted: true,
+      error: null,
+    });
+    document.body.appendChild(element);
+    element.openDialogAtCurrentMode();
+
+    const dialog = element.getDialog()!;
+    const titleEl = dialog.querySelector(
+      "#terminal-window-title",
+    ) as HTMLElement;
+    const minBtn = dialog.querySelector(
+      '[data-action="minimize"]',
+    ) as HTMLButtonElement;
+    const maxBtn = dialog.querySelector(
+      '[data-action="maximize"]',
+    ) as HTMLButtonElement;
+    const fsBtn = dialog.querySelector(
+      '[data-action="fullscreen"]',
+    ) as HTMLButtonElement;
+    const closeBtn = dialog.querySelector(
+      '[data-action="close"]',
+    ) as HTMLButtonElement;
+    const audioBtn = dialog.querySelector(
+      '[data-action="toggle-audio"]',
+    ) as HTMLButtonElement;
+    const exitBtn = dialog.querySelector(
+      '[data-action="kiosk-exit"]',
+    ) as HTMLButtonElement;
+    const revealZone = dialog.querySelector(
+      ".terminal__reveal-zone",
+    ) as HTMLElement;
+
+    // 1. Custom visible titlebar with audio, fullscreen, and exit only
+    const exitEvents: Event[] = [];
+    element.addEventListener("shadow-claw-kiosk-exit-request", (ev) =>
+      exitEvents.push(ev),
+    );
+    (element as any).setKioskMode(true, {
+      titlebar: {
+        mode: "visible",
+        autoHideDelayMs: 3000,
+        revealOnEdge: true,
+        title: "Alpine Shell Kiosk",
+        buttons: {
+          audio: true,
+          minimize: false,
+          maximize: false,
+          fullscreen: true,
+          close: false,
+          exit: true,
+        },
+      },
+    });
+    expect(element.getAttribute("data-kiosk-titlebar")).toBe("visible");
+    expect(titleEl.textContent).toBe("Alpine Shell Kiosk");
+    expect(audioBtn.hidden).toBe(false);
+    expect(minBtn.hidden).toBe(true);
+    expect(maxBtn.hidden).toBe(true);
+    expect(fsBtn.hidden).toBe(false);
+    expect(closeBtn.hidden).toBe(true);
+    expect(exitBtn.hidden).toBe(false);
+    exitBtn.click();
+    expect(exitEvents).toHaveLength(1);
+
+    // 2. Auto-hide hides after configured delay and reveals on edge trigger
+    jest.useFakeTimers();
+    try {
+      (element as any).setKioskMode(true, {
+        titlebar: {
+          mode: "auto-hide",
+          autoHideDelayMs: 1000,
+          revealOnEdge: true,
+          buttons: {
+            audio: false,
+            minimize: false,
+            maximize: false,
+            fullscreen: true,
+            close: false,
+            exit: false,
+          },
+        },
+      });
+      expect(element.getAttribute("data-kiosk-titlebar")).toBe("auto-hide");
+      expect(revealZone.hidden).toBe(false);
+      expect(element.hasAttribute("data-titlebar-hidden")).toBe(false);
+
+      jest.advanceTimersByTime(1050);
+      expect(element.getAttribute("data-titlebar-hidden")).toBe("true");
+
+      revealZone.dispatchEvent(new Event("pointerenter"));
+      expect(element.hasAttribute("data-titlebar-hidden")).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+
+    // 3. Reset cleans up attributes and title
+    (element as any).setKioskMode(false);
+    expect(element.hasAttribute("data-kiosk-titlebar")).toBe(false);
+    expect(element.hasAttribute("data-titlebar-hidden")).toBe(false);
+    expect(titleEl.textContent).toBe("Alpine Console");
+    expect(exitBtn.hidden).toBe(true);
+
+    document.body.removeChild(element);
   });
 });

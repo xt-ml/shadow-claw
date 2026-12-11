@@ -335,4 +335,118 @@
       </form>
     </shadow-claw-dialog>
   </div>
+
+  <section class="kiosk-boot-overlay" hidden aria-labelledby="kioskBootTitle">
+    <div class="kiosk-boot-card">
+      <svg
+        aria-hidden="true"
+        class="boot-loading-svg kiosk-boot-svg"
+        viewBox="0 0 44 44"
+        xmlns="http://www.w3.org/2000/svg"
+      >
+        <g
+          fill="none"
+          fill-rule="evenodd"
+          stroke="currentColor"
+          stroke-width="2"
+        >
+          <circle cx="22" cy="22" r="1">
+            <animate
+              attributeName="r"
+              begin="0s"
+              dur="1.8s"
+              values="1; 20"
+              calcMode="spline"
+              keyTimes="0; 1"
+              keySplines="0.165, 0.84, 0.44, 1"
+              repeatCount="indefinite"
+            />
+            <animate
+              attributeName="stroke-opacity"
+              begin="0s"
+              dur="1.8s"
+              values="1; 0"
+              calcMode="spline"
+              keyTimes="0; 1"
+              keySplines="0.3, 0.61, 0.355, 1"
+              repeatCount="indefinite"
+            />
+          </circle>
+          <circle cx="22" cy="22" r="1">
+            <animate
+              attributeName="r"
+              begin="-0.9s"
+              dur="1.8s"
+              values="1; 20"
+              calcMode="spline"
+              keyTimes="0; 1"
+              keySplines="0.165, 0.84, 0.44, 1"
+              repeatCount="indefinite"
+            />
+            <animate
+              attributeName="stroke-opacity"
+              begin="-0.9s"
+              dur="1.8s"
+              values="1; 0"
+              calcMode="spline"
+              keyTimes="0; 1"
+              keySplines="0.3, 0.61, 0.355, 1"
+              repeatCount="indefinite"
+            />
+          </circle>
+        </g>
+      </svg>
+
+      <h1 id="kioskBootTitle" class="kiosk-boot-title">Starting WebVM</h1>
+      <p class="kiosk-boot-subtitle" hidden></p>
+      <p class="kiosk-boot-status" role="status" aria-live="polite"></p>
+      <progress
+        class="kiosk-boot-progress"
+        aria-label="WebVM startup progress"
+      ></progress>
+
+      <div class="kiosk-boot-audio" hidden>
+        <button
+          type="button"
+          class="kiosk-boot-btn"
+          data-action="kiosk-unlock-audio"
+        >
+          Enable Audio
+        </button>
+      </div>
+
+      <div class="kiosk-boot-error" role="alert" hidden>
+        <p class="kiosk-boot-error-message"></p>
+        <div class="kiosk-boot-actions">
+          <button
+            type="button"
+            class="kiosk-boot-btn kiosk-boot-btn--primary"
+            data-action="kiosk-retry"
+          >
+            Retry
+          </button>
+          <button
+            type="button"
+            class="kiosk-boot-btn"
+            data-action="kiosk-reset-disk"
+          >
+            Reset Data Disk
+          </button>
+          <button type="button" class="kiosk-boot-btn" data-action="kiosk-exit">
+            Open ShadowClaw
+          </button>
+        </div>
+      </div>
+
+      <details class="kiosk-boot-logs">
+        <summary class="kiosk-boot-logs__summary">Boot Logs</summary>
+        <pre
+          class="kiosk-boot-log-output"
+          tabindex="0"
+          role="region"
+          aria-label="WebVM boot log"
+        ></pre>
+      </details>
+    </div>
+  </section>
 </template>

@@ -1,12 +1,16 @@
 import { ensureComponentLoaded } from "./load-component.js";
 import type { VMX11ConnectionPayload } from "../../../subsystems/worker/types.js";
-import type { ShadowClawX11Window } from "../../shadow-claw-x11-window/shadow-claw-x11-window.js";
+import type {
+  ShadowClawX11Window,
+  X11KioskConfig,
+} from "../../shadow-claw-x11-window/shadow-claw-x11-window.js";
 
 export async function handleOrchestratorX11Connection(
   shadowRoot: ShadowRoot | null,
   payload: Partial<VMX11ConnectionPayload> | null | undefined,
   loadComponent: (name: string) => Promise<void> = ensureComponentLoaded,
   backdropEnabled?: boolean,
+  kioskConfig?: X11KioskConfig | null,
 ): Promise<void> {
   const port = payload?.port;
   if (!shadowRoot || !port) {
@@ -34,6 +38,10 @@ export async function handleOrchestratorX11Connection(
 
   if (typeof backdropEnabled === "boolean") {
     x11Host.setBackdropEnabled?.(backdropEnabled);
+  }
+
+  if (kioskConfig !== undefined) {
+    x11Host.setKioskConfig?.(kioskConfig);
   }
 
   x11Host.attachConnection?.(port);

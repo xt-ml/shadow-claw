@@ -30,6 +30,9 @@ import type {
   X11WindowScreenshotData,
   X11WindowSnapshot,
 } from "../../subsystems/worker/types.js";
+import type { NormalizedWebVMKioskTitlebar } from "../../utils/webvm-config.js";
+import { getSharedAudioHost } from "../../utils/audio.js";
+import { effect } from "../../utils/signals.js";
 import shadowClawX11WindowStyles from "./shadow-claw-x11-window.css" with { type: "css" };
 import shadowClawX11WindowTemplate from "./shadow-claw-x11-window.html" with { type: "html" };
 
@@ -67,9 +70,19 @@ interface SavedWindowBounds {
   height: number;
 }
 
+export interface X11KioskConfig {
+  enabled: boolean;
+  frameless?: boolean;
+  allowFullscreen?: boolean;
+  allowExit?: boolean;
+  windowMatch?: string;
+  titlebar?: NormalizedWebVMKioskTitlebar;
+}
+
 interface DialogEntry {
   windowId: number;
   isPopup: boolean;
+  isKioskPrimary?: boolean;
   title: string;
   dialog: HTMLElement;
   surface?: HTMLDivElement;
@@ -78,9 +91,26 @@ interface DialogEntry {
   titleEl?: HTMLHeadingElement;
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D | null;
+  audioBtn?: HTMLButtonElement;
   minBtn?: HTMLButtonElement;
   maxBtn?: HTMLButtonElement;
   fsBtn?: HTMLButtonElement;
+  closeBtn?: HTMLButtonElement;
+  exitBtn?: HTMLButtonElement;
+  kioskPill?: HTMLDivElement;
+  pillReveal?: HTMLButtonElement;
+  pillAudioBtn?: HTMLButtonElement;
+  pillMinBtn?: HTMLButtonElement;
+  pillMaxBtn?: HTMLButtonElement;
+  pillFsBtn?: HTMLButtonElement;
+  pillCloseBtn?: HTMLButtonElement;
+  pillExitBtn?: HTMLButtonElement;
+  revealZone?: HTMLDivElement;
+  autoHideTimer?: ReturnType<typeof setTimeout> | null;
+  autoHideCleanup?: (() => void) | null;
+  pillAutoHideTimer?: ReturnType<typeof setTimeout> | null;
+  pillAutoHideCleanup?: (() => void) | null;
+  audioEffectCleanup?: (() => void) | null;
   mode: WindowEntryMode;
   restoreModeAfterMinimize: "normal" | "maximized";
   restoreModeAfterFullscreen: "normal" | "maximized";
@@ -104,6 +134,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
   private cascadeIndex = 0;
   private activeWindowId: number | null = null;
   private documentPointerCleanup: (() => void) | null = null;
+  private kioskConfig: X11KioskConfig | null = null;
 
   constructor() {
     super();
@@ -124,6 +155,450 @@ export class ShadowClawX11Window extends ShadowClawElement {
 
   isBackdropEnabled(): boolean {
     return this.hasAttribute("backdrop");
+  }
+
+  setKioskConfig(config: X11KioskConfig | null): void {
+    this.kioskConfig = config && config.enabled ? { ...config } : null;
+    this.toggleAttribute("data-kiosk", Boolean(this.kioskConfig));
+    this.syncKioskWindows();
+  }
+
+  private matchesKioskPrimary(entry: DialogEntry): boolean {
+    if (!this.kioskConfig?.enabled || entry.isPopup) {
+      return false;
+    }
+    const match = this.kioskConfig.windowMatch?.trim();
+    if (match) {
+      return entry.title.toLowerCase().includes(match.toLowerCase());
+    }
+    for (const candidate of this.dialogs.values()) {
+      if (!candidate.isPopup && candidate.isKioskPrimary) {
+        return candidate.windowId === entry.windowId;
+      }
+    }
+    return true;
+  }
+
+  private resolveEntryTitlebar(
+    kioskConfig: X11KioskConfig | null = this.kioskConfig,
+  ): NormalizedWebVMKioskTitlebar {
+    if (kioskConfig?.titlebar) {
+      return kioskConfig.titlebar;
+    }
+    const frameless = Boolean(kioskConfig?.frameless);
+    const allowFs = kioskConfig?.allowFullscreen !== false;
+    const allowExit = kioskConfig?.allowExit !== false;
+    return {
+      mode: frameless ? "hidden" : "visible",
+      autoHide: false,
+      autoHideDelayMs: 3000,
+      revealOn: "edge",
+      revealOnEdge: true,
+      buttons: {
+        audio: false,
+        minimize: false,
+        maximize: false,
+        fullscreen: allowFs,
+        close: false,
+        exit: frameless ? allowExit : false,
+      },
+    };
+  }
+
+  private teardownAutoHide(entry: DialogEntry): void {
+    if (entry.autoHideTimer !== null && entry.autoHideTimer !== undefined) {
+      clearTimeout(entry.autoHideTimer);
+      entry.autoHideTimer = null;
+    }
+    entry.autoHideCleanup?.();
+    entry.autoHideCleanup = null;
+    entry.dialog.classList.remove("x11-dialog--titlebar-hidden");
+
+    if (
+      entry.pillAutoHideTimer !== null &&
+      entry.pillAutoHideTimer !== undefined
+    ) {
+      clearTimeout(entry.pillAutoHideTimer);
+      entry.pillAutoHideTimer = null;
+    }
+    entry.pillAutoHideCleanup?.();
+    entry.pillAutoHideCleanup = null;
+    entry.kioskPill?.classList.remove("x11-kiosk-pill--autohidden");
+    if (entry.pillReveal) {
+      entry.pillReveal.hidden = true;
+    }
+  }
+
+  private setupAutoHide(
+    entry: DialogEntry,
+    delayMs: number,
+    revealOnEdge: boolean,
+  ): void {
+    this.teardownAutoHide(entry);
+    const header = entry.header;
+    if (!header) {
+      return;
+    }
+    let headerHovered = false;
+    let headerFocused = false;
+
+    const isInteracting = () => headerHovered || headerFocused;
+    const clearTimer = () => {
+      if (entry.autoHideTimer !== null && entry.autoHideTimer !== undefined) {
+        clearTimeout(entry.autoHideTimer);
+        entry.autoHideTimer = null;
+      }
+    };
+    const scheduleHide = () => {
+      clearTimer();
+      if (
+        isInteracting() ||
+        !entry.isKioskPrimary ||
+        !this.kioskConfig?.enabled ||
+        this.resolveEntryTitlebar().mode !== "auto-hide"
+      ) {
+        return;
+      }
+      entry.autoHideTimer = setTimeout(() => {
+        entry.autoHideTimer = null;
+        if (!isInteracting()) {
+          entry.dialog.classList.add("x11-dialog--titlebar-hidden");
+        }
+      }, delayMs);
+    };
+    const revealBar = () => {
+      entry.dialog.classList.remove("x11-dialog--titlebar-hidden");
+      scheduleHide();
+    };
+
+    const onHeaderEnter = () => {
+      headerHovered = true;
+      clearTimer();
+      entry.dialog.classList.remove("x11-dialog--titlebar-hidden");
+    };
+    const onHeaderLeave = () => {
+      headerHovered = false;
+      scheduleHide();
+    };
+    const onHeaderFocusIn = () => {
+      headerFocused = true;
+      clearTimer();
+      entry.dialog.classList.remove("x11-dialog--titlebar-hidden");
+    };
+    const onHeaderFocusOut = (ev: FocusEvent) => {
+      const next = ev.relatedTarget as Node | null;
+      if (!next || !header.contains(next)) {
+        headerFocused = false;
+        scheduleHide();
+      }
+    };
+    const onRevealEdgeTrigger = () => {
+      revealBar();
+    };
+    const onRevealClickTrigger = (ev: Event) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      revealBar();
+    };
+    const onDialogPointerMove = (ev: PointerEvent) => {
+      if (!revealOnEdge) {
+        return;
+      }
+      const rect = entry.dialog.getBoundingClientRect?.();
+      const relY = rect ? ev.clientY - rect.top : ev.clientY;
+      if (relY <= 12) {
+        revealBar();
+      }
+    };
+
+    header.addEventListener("pointerenter", onHeaderEnter);
+    header.addEventListener("pointerleave", onHeaderLeave);
+    header.addEventListener("focusin", onHeaderFocusIn);
+    header.addEventListener("focusout", onHeaderFocusOut);
+    if (revealOnEdge) {
+      entry.revealZone?.addEventListener("pointerenter", onRevealEdgeTrigger);
+      entry.dialog.addEventListener("pointermove", onDialogPointerMove);
+    }
+    entry.revealZone?.addEventListener("pointerdown", onRevealClickTrigger);
+    entry.revealZone?.addEventListener("click", onRevealClickTrigger);
+
+    entry.autoHideCleanup = () => {
+      header.removeEventListener("pointerenter", onHeaderEnter);
+      header.removeEventListener("pointerleave", onHeaderLeave);
+      header.removeEventListener("focusin", onHeaderFocusIn);
+      header.removeEventListener("focusout", onHeaderFocusOut);
+      entry.revealZone?.removeEventListener(
+        "pointerenter",
+        onRevealEdgeTrigger,
+      );
+      entry.revealZone?.removeEventListener(
+        "pointerdown",
+        onRevealClickTrigger,
+      );
+      entry.revealZone?.removeEventListener("click", onRevealClickTrigger);
+      entry.dialog.removeEventListener("pointermove", onDialogPointerMove);
+    };
+
+    scheduleHide();
+  }
+
+  private setupPillAutoHide(
+    entry: DialogEntry,
+    delayMs: number,
+    revealOnEdge: boolean,
+  ): void {
+    this.teardownAutoHide(entry);
+    const pill = entry.kioskPill;
+    const revealBtn = entry.pillReveal;
+    if (!pill || !revealBtn) {
+      return;
+    }
+
+    let pillHovered = false;
+    let pillFocused = false;
+    const isInteracting = () => (revealOnEdge && pillHovered) || pillFocused;
+
+    const clearTimer = () => {
+      if (
+        entry.pillAutoHideTimer !== null &&
+        entry.pillAutoHideTimer !== undefined
+      ) {
+        clearTimeout(entry.pillAutoHideTimer);
+        entry.pillAutoHideTimer = null;
+      }
+    };
+
+    const scheduleHide = () => {
+      clearTimer();
+      const tb = this.resolveEntryTitlebar();
+      if (
+        isInteracting() ||
+        !entry.isKioskPrimary ||
+        !this.kioskConfig?.enabled ||
+        tb.mode !== "hidden" ||
+        !tb.autoHide
+      ) {
+        return;
+      }
+      entry.pillAutoHideTimer = setTimeout(() => {
+        entry.pillAutoHideTimer = null;
+        if (!isInteracting()) {
+          pill.classList.add("x11-kiosk-pill--autohidden");
+          revealBtn.hidden = false;
+        }
+      }, delayMs);
+    };
+
+    const revealPill = () => {
+      pill.classList.remove("x11-kiosk-pill--autohidden");
+      revealBtn.hidden = true;
+      scheduleHide();
+    };
+
+    const onPillEnter = () => {
+      pillHovered = true;
+      if (revealOnEdge) {
+        clearTimer();
+        pill.classList.remove("x11-kiosk-pill--autohidden");
+        revealBtn.hidden = true;
+      }
+    };
+    const onPillLeave = () => {
+      pillHovered = false;
+      scheduleHide();
+    };
+    const onPillFocusIn = () => {
+      pillFocused = true;
+      clearTimer();
+      pill.classList.remove("x11-kiosk-pill--autohidden");
+      revealBtn.hidden = true;
+    };
+    const onPillFocusOut = (ev: FocusEvent) => {
+      const next = ev.relatedTarget as Node | null;
+      if (!next || !pill.contains(next)) {
+        pillFocused = false;
+        scheduleHide();
+      }
+    };
+    const onPillInteract = () => {
+      scheduleHide();
+    };
+    const onRevealPointerDown = (ev: Event) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      revealPill();
+    };
+    const onRevealPointerEnter = () => {
+      if (revealOnEdge) {
+        revealPill();
+      }
+    };
+
+    pill.addEventListener("pointerenter", onPillEnter);
+    pill.addEventListener("pointerleave", onPillLeave);
+    pill.addEventListener("focusin", onPillFocusIn);
+    pill.addEventListener("focusout", onPillFocusOut);
+    pill.addEventListener("click", onPillInteract);
+    revealBtn.addEventListener("pointerdown", onRevealPointerDown);
+    revealBtn.addEventListener("click", onRevealPointerDown);
+    if (revealOnEdge) {
+      revealBtn.addEventListener("pointerenter", onRevealPointerEnter);
+    }
+
+    entry.pillAutoHideCleanup = () => {
+      pill.removeEventListener("pointerenter", onPillEnter);
+      pill.removeEventListener("pointerleave", onPillLeave);
+      pill.removeEventListener("focusin", onPillFocusIn);
+      pill.removeEventListener("focusout", onPillFocusOut);
+      pill.removeEventListener("click", onPillInteract);
+      revealBtn.removeEventListener("pointerdown", onRevealPointerDown);
+      revealBtn.removeEventListener("click", onRevealPointerDown);
+      revealBtn.removeEventListener("pointerenter", onRevealPointerEnter);
+    };
+
+    pill.classList.remove("x11-kiosk-pill--autohidden");
+    revealBtn.hidden = true;
+    scheduleHide();
+  }
+
+  private updateEntryAudioButton(entry: DialogEntry): void {
+    const buttons = [entry.audioBtn, entry.pillAudioBtn].filter(
+      (b): b is HTMLButtonElement => Boolean(b),
+    );
+    if (buttons.length === 0) {
+      return;
+    }
+    const host = getSharedAudioHost();
+    const vmBus = host.getBus("vm");
+    const hostState = host.state.get();
+    const muted = vmBus.muted.get();
+    for (const btn of buttons) {
+      if (hostState === "waiting") {
+        btn.dataset.audioState = "waiting";
+        btn.setAttribute("aria-pressed", "false");
+        btn.setAttribute("aria-label", "Enable WebVM audio (click to unlock)");
+        btn.title = "Click to unlock WebVM audio";
+        setFloatingWindowControlIcon(btn, "audio-waiting");
+        continue;
+      }
+      if (muted) {
+        btn.dataset.audioState = "muted";
+        btn.setAttribute("aria-pressed", "true");
+        btn.setAttribute("aria-label", "Unmute WebVM audio");
+        btn.title = "Unmute WebVM audio";
+        setFloatingWindowControlIcon(btn, "audio-muted");
+        continue;
+      }
+      btn.dataset.audioState = "unmuted";
+      btn.setAttribute("aria-pressed", "false");
+      btn.setAttribute("aria-label", "Mute WebVM audio");
+      btn.title = "Mute WebVM audio";
+      setFloatingWindowControlIcon(btn, "audio-on");
+    }
+  }
+
+  private applyKioskStateToEntry(entry: DialogEntry, isPrimary: boolean): void {
+    if (entry.isPopup) {
+      return;
+    }
+    entry.isKioskPrimary = isPrimary;
+    if (isPrimary) {
+      entry.dialog.dataset.kioskPrimary = "true";
+      const tb = this.resolveEntryTitlebar();
+      const frameless = tb.mode === "hidden";
+      const autoHideBar = tb.mode === "auto-hide";
+      const revealOnEdge = tb.revealOn !== "click" && tb.revealOnEdge !== false;
+      const anyButtonEnabled =
+        tb.buttons.audio ||
+        tb.buttons.minimize ||
+        tb.buttons.maximize ||
+        tb.buttons.fullscreen ||
+        tb.buttons.close ||
+        tb.buttons.exit;
+
+      entry.dialog.classList.toggle("x11-dialog--kiosk-frameless", frameless);
+      entry.dialog.classList.toggle(
+        "x11-dialog--kiosk-titlebar-autohide",
+        autoHideBar,
+      );
+      if (entry.titleEl) {
+        entry.titleEl.textContent = tb.title || entry.title;
+      }
+      if (entry.audioBtn) entry.audioBtn.hidden = !tb.buttons.audio;
+      if (entry.minBtn) entry.minBtn.hidden = !tb.buttons.minimize;
+      if (entry.maxBtn) entry.maxBtn.hidden = !tb.buttons.maximize;
+      if (entry.fsBtn) entry.fsBtn.hidden = !tb.buttons.fullscreen;
+      if (entry.closeBtn) entry.closeBtn.hidden = !tb.buttons.close;
+      if (entry.exitBtn) entry.exitBtn.hidden = !tb.buttons.exit;
+      if (entry.revealZone) {
+        entry.revealZone.hidden = !autoHideBar;
+      }
+      if (entry.kioskPill) {
+        entry.kioskPill.hidden = !frameless || !anyButtonEnabled;
+        if (entry.pillAudioBtn) entry.pillAudioBtn.hidden = !tb.buttons.audio;
+        if (entry.pillMinBtn) entry.pillMinBtn.hidden = !tb.buttons.minimize;
+        if (entry.pillMaxBtn) entry.pillMaxBtn.hidden = !tb.buttons.maximize;
+        if (entry.pillFsBtn) entry.pillFsBtn.hidden = !tb.buttons.fullscreen;
+        if (entry.pillCloseBtn) entry.pillCloseBtn.hidden = !tb.buttons.close;
+        if (entry.pillExitBtn) entry.pillExitBtn.hidden = !tb.buttons.exit;
+      }
+      if (autoHideBar) {
+        this.setupAutoHide(entry, tb.autoHideDelayMs, revealOnEdge);
+      } else if (frameless && anyButtonEnabled && tb.autoHide) {
+        this.setupPillAutoHide(entry, tb.autoHideDelayMs, revealOnEdge);
+      } else {
+        this.teardownAutoHide(entry);
+      }
+      if (entry.mode !== "maximized" && entry.mode !== "fullscreen") {
+        this.setWindowMode(entry, "maximized");
+      } else {
+        this.updateControlButtons(entry);
+        this.syncViewportSize(entry);
+      }
+    } else {
+      this.teardownAutoHide(entry);
+      delete entry.dialog.dataset.kioskPrimary;
+      entry.dialog.classList.remove("x11-dialog--kiosk-frameless");
+      entry.dialog.classList.remove("x11-dialog--kiosk-titlebar-autohide");
+      if (entry.titleEl) entry.titleEl.textContent = entry.title;
+      if (entry.audioBtn) entry.audioBtn.hidden = true;
+      if (entry.minBtn) entry.minBtn.hidden = false;
+      if (entry.maxBtn) entry.maxBtn.hidden = false;
+      if (entry.fsBtn) entry.fsBtn.hidden = false;
+      if (entry.closeBtn) entry.closeBtn.hidden = false;
+      if (entry.exitBtn) entry.exitBtn.hidden = true;
+      if (entry.revealZone) entry.revealZone.hidden = true;
+      if (entry.kioskPill) entry.kioskPill.hidden = true;
+    }
+  }
+
+  private syncKioskWindows(): void {
+    if (!this.kioskConfig?.enabled) {
+      for (const entry of this.dialogs.values()) {
+        this.applyKioskStateToEntry(entry, false);
+      }
+      return;
+    }
+
+    let primaryAssigned = false;
+    for (const entry of this.dialogs.values()) {
+      if (entry.isPopup) {
+        continue;
+      }
+      const match = this.kioskConfig.windowMatch?.trim();
+      let isPrimary = false;
+      if (!primaryAssigned) {
+        if (match) {
+          isPrimary = entry.title.toLowerCase().includes(match.toLowerCase());
+        } else {
+          isPrimary = true;
+        }
+      }
+      if (isPrimary) {
+        primaryAssigned = true;
+      }
+      this.applyKioskStateToEntry(entry, isPrimary);
+    }
   }
 
   attachConnection(port: MessagePort): void {
@@ -837,10 +1312,15 @@ export class ShadowClawX11Window extends ShadowClawElement {
       return;
     }
     const headerRect = entry.header?.getBoundingClientRect();
+    const tbMode = entry.isKioskPrimary
+      ? this.resolveEntryTitlebar().mode
+      : "visible";
     const headerH =
-      headerRect && headerRect.height > 0
-        ? Math.round(headerRect.height)
-        : FALLBACK_HEADER_HEIGHT;
+      tbMode === "hidden" || tbMode === "auto-hide"
+        ? 0
+        : headerRect && headerRect.height > 0
+          ? Math.round(headerRect.height)
+          : FALLBACK_HEADER_HEIGHT;
     const bodyRect = entry.body?.getBoundingClientRect();
     const vpW =
       (typeof window !== "undefined" && window.innerWidth) ||
@@ -905,11 +1385,62 @@ export class ShadowClawX11Window extends ShadowClawElement {
       isFs ? "exit-fullscreen" : "fullscreen",
     );
     entry.fsBtn.classList.toggle("x11-dialog__btn--active", isFs);
+
+    if (entry.pillMinBtn) {
+      entry.pillMinBtn.setAttribute("aria-pressed", String(isMin));
+      entry.pillMinBtn.setAttribute(
+        "aria-label",
+        isMin ? "Restore window" : "Minimize window",
+      );
+      entry.pillMinBtn.title = isMin ? "Restore" : "Minimize";
+      setFloatingWindowControlIcon(
+        entry.pillMinBtn,
+        isMin ? "restore" : "minimize",
+      );
+      entry.pillMinBtn.classList.toggle("x11-dialog__btn--active", isMin);
+    }
+
+    if (entry.pillMaxBtn) {
+      entry.pillMaxBtn.setAttribute("aria-pressed", String(isMax));
+      entry.pillMaxBtn.setAttribute(
+        "aria-label",
+        isMax ? "Restore window" : "Maximize window",
+      );
+      entry.pillMaxBtn.title = isMax ? "Restore" : "Maximize";
+      setFloatingWindowControlIcon(
+        entry.pillMaxBtn,
+        isMax ? "restore" : "maximize",
+      );
+      entry.pillMaxBtn.classList.toggle("x11-dialog__btn--active", isMax);
+    }
+
+    if (entry.pillFsBtn) {
+      entry.pillFsBtn.setAttribute("aria-pressed", String(isFs));
+      entry.pillFsBtn.setAttribute(
+        "aria-label",
+        isFs ? "Exit full screen" : "Full screen",
+      );
+      entry.pillFsBtn.title = isFs ? "Exit Full Screen" : "Full Screen";
+      setFloatingWindowControlIcon(
+        entry.pillFsBtn,
+        isFs ? "exit-fullscreen" : "fullscreen",
+      );
+      entry.pillFsBtn.classList.toggle("x11-dialog__btn--active", isFs);
+    }
   }
 
   private setWindowMode(entry: DialogEntry, nextMode: WindowMode): void {
     if (entry.isPopup || entry.mode === nextMode) {
       return;
+    }
+    if (entry.isKioskPrimary && this.kioskConfig?.enabled) {
+      const tbButtons = this.resolveEntryTitlebar().buttons;
+      if (nextMode === "minimized" && !tbButtons.minimize) {
+        return;
+      }
+      if (nextMode === "normal" && !tbButtons.maximize && !tbButtons.minimize) {
+        return;
+      }
     }
 
     const prevMode = entry.mode;
@@ -1283,6 +1814,12 @@ export class ShadowClawX11Window extends ShadowClawElement {
     const controls = document.createElement("div");
     controls.className = "x11-dialog__controls";
 
+    const audioBtn = document.createElement("button");
+    audioBtn.type = "button";
+    audioBtn.className = "x11-dialog__btn";
+    audioBtn.dataset.action = "toggle-audio";
+    audioBtn.hidden = true;
+
     const minBtn = document.createElement("button");
     minBtn.type = "button";
     minBtn.className = "x11-dialog__btn";
@@ -1318,11 +1855,97 @@ export class ShadowClawX11Window extends ShadowClawElement {
     closeBtn.title = "Close";
     setFloatingWindowControlIcon(closeBtn, "close");
 
-    controls.append(minBtn, maxBtn, fsBtn, closeBtn);
+    const exitBtn = document.createElement("button");
+    exitBtn.type = "button";
+    exitBtn.className = "x11-dialog__btn";
+    exitBtn.dataset.action = "kiosk-exit";
+    exitBtn.setAttribute("aria-label", "Open ShadowClaw");
+    exitBtn.title = "Open ShadowClaw";
+    setFloatingWindowControlIcon(exitBtn, "restore");
+    exitBtn.hidden = true;
+
+    controls.append(audioBtn, minBtn, maxBtn, fsBtn, closeBtn, exitBtn);
     header.append(titleEl, controls);
+
+    const revealZone = document.createElement("div");
+    revealZone.className = "x11-titlebar-reveal-zone";
+    revealZone.hidden = true;
 
     const body = document.createElement("div");
     body.className = "x11-dialog__body";
+
+    const kioskPill = document.createElement("div");
+    kioskPill.className = "x11-kiosk-pill";
+    kioskPill.hidden = true;
+
+    const pillAudioBtn = document.createElement("button");
+    pillAudioBtn.type = "button";
+    pillAudioBtn.className = "x11-kiosk-pill__btn";
+    pillAudioBtn.dataset.action = "kiosk-audio";
+    pillAudioBtn.hidden = true;
+
+    const pillMinBtn = document.createElement("button");
+    pillMinBtn.type = "button";
+    pillMinBtn.className = "x11-kiosk-pill__btn";
+    pillMinBtn.dataset.action = "kiosk-minimize";
+    pillMinBtn.setAttribute("aria-label", "Minimize window");
+    pillMinBtn.setAttribute("aria-pressed", "false");
+    pillMinBtn.title = "Minimize";
+    setFloatingWindowControlIcon(pillMinBtn, "minimize");
+    pillMinBtn.hidden = true;
+
+    const pillMaxBtn = document.createElement("button");
+    pillMaxBtn.type = "button";
+    pillMaxBtn.className = "x11-kiosk-pill__btn";
+    pillMaxBtn.dataset.action = "kiosk-maximize";
+    pillMaxBtn.setAttribute("aria-label", "Restore window");
+    pillMaxBtn.setAttribute("aria-pressed", "true");
+    pillMaxBtn.title = "Restore";
+    setFloatingWindowControlIcon(pillMaxBtn, "restore");
+    pillMaxBtn.hidden = true;
+
+    const kioskFsBtn = document.createElement("button");
+    kioskFsBtn.type = "button";
+    kioskFsBtn.className = "x11-kiosk-pill__btn";
+    kioskFsBtn.dataset.action = "kiosk-fullscreen";
+    kioskFsBtn.setAttribute("aria-label", "Toggle full screen");
+    kioskFsBtn.setAttribute("aria-pressed", "false");
+    kioskFsBtn.title = "Full Screen";
+    setFloatingWindowControlIcon(kioskFsBtn, "fullscreen");
+
+    const pillCloseBtn = document.createElement("button");
+    pillCloseBtn.type = "button";
+    pillCloseBtn.className = "x11-kiosk-pill__btn";
+    pillCloseBtn.dataset.action = "kiosk-close";
+    pillCloseBtn.setAttribute("aria-label", "Close window");
+    pillCloseBtn.title = "Close";
+    setFloatingWindowControlIcon(pillCloseBtn, "close");
+    pillCloseBtn.hidden = true;
+
+    const kioskExitBtn = document.createElement("button");
+    kioskExitBtn.type = "button";
+    kioskExitBtn.className = "x11-kiosk-pill__btn";
+    kioskExitBtn.dataset.action = "kiosk-exit";
+    kioskExitBtn.setAttribute("aria-label", "Open ShadowClaw");
+    kioskExitBtn.title = "Open ShadowClaw";
+    setFloatingWindowControlIcon(kioskExitBtn, "restore");
+
+    const pillReveal = document.createElement("button");
+    pillReveal.type = "button";
+    pillReveal.className = "x11-kiosk-pill-reveal";
+    pillReveal.setAttribute("aria-label", "Show window controls");
+    pillReveal.title = "Show window controls";
+    pillReveal.hidden = true;
+
+    kioskPill.append(
+      pillAudioBtn,
+      pillMinBtn,
+      pillMaxBtn,
+      kioskFsBtn,
+      pillCloseBtn,
+      kioskExitBtn,
+    );
+    body.append(pillReveal, kioskPill);
 
     const canvas = document.createElement("canvas");
     canvas.className = "x11-dialog__canvas";
@@ -1339,7 +1962,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     surface.className = "x11-dialog__surface";
 
     body.appendChild(canvas);
-    surface.append(header, body);
+    surface.append(revealZone, header, body);
     dialog.appendChild(surface);
 
     const resizeHandles: Array<{
@@ -1370,9 +1993,21 @@ export class ShadowClawX11Window extends ShadowClawElement {
       titleEl,
       canvas,
       ctx,
+      audioBtn,
       minBtn,
       maxBtn,
       fsBtn,
+      closeBtn,
+      exitBtn,
+      kioskPill,
+      pillReveal,
+      pillAudioBtn,
+      pillMinBtn,
+      pillMaxBtn,
+      pillFsBtn: kioskFsBtn,
+      pillCloseBtn,
+      pillExitBtn: kioskExitBtn,
+      revealZone,
       mode: "normal",
       restoreModeAfterMinimize: "normal",
       restoreModeAfterFullscreen: "normal",
@@ -1418,6 +2053,15 @@ export class ShadowClawX11Window extends ShadowClawElement {
       this.presenter?.closeWindow(info.id);
     };
 
+    const onKioskExitClick = () => {
+      this.dispatchEvent(
+        new CustomEvent("shadow-claw-kiosk-exit-request", {
+          bubbles: true,
+          composed: true,
+        }),
+      );
+    };
+
     let dragState: {
       pointerId: number;
       startX: number;
@@ -1434,7 +2078,11 @@ export class ShadowClawX11Window extends ShadowClawElement {
         return;
       }
       this.bringToFront(dialog, info.id);
-      if (entry.mode === "minimized" || entry.mode === "fullscreen") {
+      if (
+        entry.mode === "minimized" ||
+        entry.mode === "fullscreen" ||
+        (entry.isKioskPrimary && this.kioskConfig?.enabled)
+      ) {
         dragState = null;
         return;
       }
@@ -1541,6 +2189,9 @@ export class ShadowClawX11Window extends ShadowClawElement {
 
     const onHeaderDblClick = (ev: MouseEvent) => {
       if ((ev.target as HTMLElement | null)?.closest(".x11-dialog__controls")) {
+        return;
+      }
+      if (entry.isKioskPrimary && this.kioskConfig?.enabled) {
         return;
       }
       if (entry.mode === "minimized") {
@@ -1787,11 +2438,50 @@ export class ShadowClawX11Window extends ShadowClawElement {
       },
     });
 
+    const onAudioClick = () => {
+      const host = getSharedAudioHost();
+      const vmBus = host.getBus("vm");
+      if (host.state.get() === "waiting") {
+        vmBus.setMuted(false);
+        void host.resume({ create: true });
+      } else {
+        const nextMuted = vmBus.toggleMuted();
+        if (!nextMuted) {
+          void host.resume({ create: true });
+        }
+      }
+      this.updateEntryAudioButton(entry);
+    };
+
+    const audioHost = getSharedAudioHost();
+    const vmAudioBus = audioHost.getBus("vm");
+    const disposeAudioEffect = effect(() => {
+      audioHost.state.get();
+      vmAudioBus.muted.get();
+      this.updateEntryAudioButton(entry);
+    });
+    const unsubAudioHost = audioHost.subscribe(() => {
+      this.updateEntryAudioButton(entry);
+    });
+    entry.audioEffectCleanup = () => {
+      disposeAudioEffect();
+      unsubAudioHost();
+    };
+    this.updateEntryAudioButton(entry);
+
     dialog.addEventListener("pointerdown", onDialogPointerDown);
+    audioBtn.addEventListener("click", onAudioClick);
+    pillAudioBtn.addEventListener("click", onAudioClick);
     minBtn.addEventListener("click", onMinClick);
+    pillMinBtn.addEventListener("click", onMinClick);
     maxBtn.addEventListener("click", onMaxClick);
+    pillMaxBtn.addEventListener("click", onMaxClick);
     fsBtn.addEventListener("click", onFsClick);
+    kioskFsBtn.addEventListener("click", onFsClick);
     closeBtn.addEventListener("click", onCloseClick);
+    pillCloseBtn.addEventListener("click", onCloseClick);
+    exitBtn.addEventListener("click", onKioskExitClick);
+    kioskExitBtn.addEventListener("click", onKioskExitClick);
     header.addEventListener("pointerdown", onHeaderPointerDown);
     header.addEventListener("pointermove", onHeaderPointerMove);
     header.addEventListener("pointerup", onHeaderPointerUp);
@@ -1813,6 +2503,9 @@ export class ShadowClawX11Window extends ShadowClawElement {
     let initialSyncRaf = 0;
 
     entry.cleanup = () => {
+      this.teardownAutoHide(entry);
+      entry.audioEffectCleanup?.();
+      entry.audioEffectCleanup = null;
       if (initialSyncRaf && typeof cancelAnimationFrame === "function") {
         cancelAnimationFrame(initialSyncRaf);
         initialSyncRaf = 0;
@@ -1834,10 +2527,18 @@ export class ShadowClawX11Window extends ShadowClawElement {
         this.exitNativeFullscreen();
       }
       dialog.removeEventListener("pointerdown", onDialogPointerDown);
+      audioBtn.removeEventListener("click", onAudioClick);
+      pillAudioBtn.removeEventListener("click", onAudioClick);
       minBtn.removeEventListener("click", onMinClick);
+      pillMinBtn.removeEventListener("click", onMinClick);
       maxBtn.removeEventListener("click", onMaxClick);
+      pillMaxBtn.removeEventListener("click", onMaxClick);
       fsBtn.removeEventListener("click", onFsClick);
+      kioskFsBtn.removeEventListener("click", onFsClick);
       closeBtn.removeEventListener("click", onCloseClick);
+      pillCloseBtn.removeEventListener("click", onCloseClick);
+      exitBtn.removeEventListener("click", onKioskExitClick);
+      kioskExitBtn.removeEventListener("click", onKioskExitClick);
       header.removeEventListener("pointerdown", onHeaderPointerDown);
       header.removeEventListener("pointermove", onHeaderPointerMove);
       header.removeEventListener("pointerup", onHeaderPointerUp);
@@ -1874,6 +2575,9 @@ export class ShadowClawX11Window extends ShadowClawElement {
     this.activeWindowId = info.id;
     this.ensureDocumentPointerTracking();
     openNonModalPopoverDialog(dialog);
+    if (this.matchesKioskPrimary(entry)) {
+      this.applyKioskStateToEntry(entry, true);
+    }
     this.syncWindowServerPosition(entry);
     if (typeof requestAnimationFrame === "function") {
       initialSyncRaf = requestAnimationFrame(() => {
@@ -1929,8 +2633,12 @@ export class ShadowClawX11Window extends ShadowClawElement {
       return;
     }
 
-    if (entry.titleEl && entry.titleEl.textContent !== info.title) {
-      entry.titleEl.textContent = info.title;
+    const titleOverride = entry.isKioskPrimary
+      ? this.resolveEntryTitlebar().title
+      : undefined;
+    const effectiveTitle = titleOverride || info.title;
+    if (entry.titleEl && entry.titleEl.textContent !== effectiveTitle) {
+      entry.titleEl.textContent = effectiveTitle;
       entry.canvas.setAttribute(
         "aria-label",
         `${info.title || `X11 window ${info.id}`} interactive display`,
@@ -1976,6 +2684,15 @@ export class ShadowClawX11Window extends ShadowClawElement {
     }
     if (!entry.isPopup) {
       this.announceStatus(`Closed X11 window ${closedTitle || windowId}`);
+    }
+    if (entry.isKioskPrimary && this.kioskConfig?.enabled) {
+      this.dispatchEvent(
+        new CustomEvent("shadow-claw-x11-kiosk-primary-closed", {
+          bubbles: true,
+          composed: true,
+          detail: { windowId, title: closedTitle },
+        }),
+      );
     }
     this.notifyWindowsChanged();
   }

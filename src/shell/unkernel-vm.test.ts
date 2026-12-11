@@ -841,6 +841,28 @@ describe("unkernel-vm", () => {
         const healedCommentOut = runWithRelease();
         expect(healedCommentOut).toContain("changed");
         expect(fs.readFileSync(reposFile, "utf8")).toBe(expectedRepos);
+
+        // Rewrites tagged and version-pinned dl-cdn entries while preserving tags and version
+        fs.writeFileSync(
+          reposFile,
+          [
+            "https://dl-cdn.alpinelinux.org/alpine/v3.25/main",
+            "https://dl-cdn.alpinelinux.org/alpine/v3.25/community",
+            "@testing https://dl-cdn.alpinelinux.org/alpine/edge/testing",
+            "",
+          ].join("\n"),
+        );
+        const taggedOut = runWithRelease();
+        expect(taggedOut).toContain("changed");
+        expect(fs.readFileSync(reposFile, "utf8")).toBe(
+          [
+            "http://dl-cdn.alpinelinux.org/alpine/v3.25/main",
+            "http://dl-cdn.alpinelinux.org/alpine/v3.25/community",
+            "@testing http://dl-cdn.alpinelinux.org/alpine/edge/testing",
+            "",
+          ].join("\n"),
+        );
+        expect(runWithRelease()).toBe("");
       } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
@@ -2407,6 +2429,73 @@ describe("unkernel-vm", () => {
         await vmDisabled.destroy();
       } finally {
         (globalThis as any).MessageChannel = originalMessageChannel;
+        (WebAssembly as any).Suspending = originalSuspending;
+        (WebAssembly as any).promising = originalPromising;
+      }
+    });
+
+    it("exposes syncDataDisk() for persistent disks and supports custom diskNamespace", async () => {
+      const originalSuspending = (WebAssembly as any).Suspending;
+      const originalPromising = (WebAssembly as any).promising;
+      (WebAssembly as any).Suspending = function Suspending(fn: unknown) {
+        return fn;
+      };
+      (WebAssembly as any).promising = function promising(fn: unknown) {
+        return fn;
+      };
+
+      const acquiredLockNames: string[] = [];
+      const kernelSync = jest.fn(async () => {});
+      const capturedOpts: any[] = [];
+
+      try {
+        const spec = await resolveUnkernelDataDiskSpec({
+          mode: "persistent",
+          diskNamespace: "xeyes-kiosk",
+          acquireDiskLock: async (name) => {
+            acquiredLockNames.push(String(name));
+            return { held: true, release: () => {} };
+          },
+          estimateStorageQuota: async () => undefined,
+        });
+
+        expect(acquiredLockNames).toEqual(["kwdata-xeyes-kiosk"]);
+        expect((spec.disks as any)[0].name).toBe("kwdata-xeyes-kiosk");
+
+        const vm = await createUnkernelVM({
+          dataDiskMode: "persistent",
+          diskNamespace: "xeyes-kiosk",
+          acquireDiskLock: async (name) => {
+            acquiredLockNames.push(String(name));
+            return { held: true, release: () => {} };
+          },
+          loadDistro: async () => new Uint8Array(64),
+          loadKernel: async () => "https://static.example/unkernel.wasm",
+          loadSdk: async () => ({
+            MemoryFs: FakeMemoryFs as any,
+            createKernel: async (opts: any) => {
+              capturedOpts.push(opts);
+              return {
+                exited: new Promise(() => {}),
+                exec: async () => ({
+                  stdout: "",
+                  stderr: "",
+                  exitCode: 0,
+                  signal: null,
+                }),
+                spawn: jest.fn(),
+                sync: kernelSync,
+                stop: jest.fn(),
+              };
+            },
+          }),
+        });
+
+        expect(capturedOpts[0].disks[0].name).toBe("kwdata-xeyes-kiosk");
+        await vm.syncDataDisk?.();
+        expect(kernelSync).toHaveBeenCalledTimes(1);
+        await vm.destroy();
+      } finally {
         (WebAssembly as any).Suspending = originalSuspending;
         (WebAssembly as any).promising = originalPromising;
       }

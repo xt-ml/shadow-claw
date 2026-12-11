@@ -98,6 +98,7 @@ describe("worker and worker/agent.js", () => {
       bootVM: jest.fn(),
       createTerminalSession: jest.fn(),
       executeInVM: jest.fn(),
+      executeInVMRaw: jest.fn(),
       flushVMWorkspaceToHost: jest.fn(),
       getVMBootModePreference: jest.fn(),
       getVMBootModeRevision: jest.fn(() => 0),
@@ -134,10 +135,12 @@ describe("worker and worker/agent.js", () => {
       setVMUnkernelAssetBaseUrlPreference: jest.fn(),
       setVMUnkernelDataDiskModePreference: jest.fn(),
       setVMUnkernelDataDiskSizeGiBPreference: jest.fn(),
+      setVMUnkernelDiskNamespacePreference: jest.fn(),
       setVMUnkernelGatewayUrlPreference: jest.fn(),
       setVMUnkernelMemoryMiBPreference: jest.fn(),
       setVMUnkernelNetModePreference: jest.fn(),
       setVMUnkernelWispUrlPreference: jest.fn(),
+      setVMProvisionNetworkOverride: jest.fn(),
       setVMSoundEnabledPreference: jest.fn(),
       setVMX11EnabledPreference: jest.fn(),
       setVMX11TransportPreference: jest.fn(),
@@ -155,6 +158,7 @@ describe("worker and worker/agent.js", () => {
         return jest.fn();
       }),
       syncVMWorkspaceFromHost: jest.fn(),
+      syncVMDataDisk: jest.fn(),
     }));
 
     jest.unstable_mockModule("../subsystems/providers/providers.js", () => ({

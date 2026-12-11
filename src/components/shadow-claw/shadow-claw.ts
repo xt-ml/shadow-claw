@@ -33,6 +33,11 @@ import {
 } from "./utils/handle-orchestrator-audio-connection.js";
 import { handleOrchestratorX11Connection } from "./utils/handle-orchestrator-x11-connection.js";
 import { handleOrchestratorX11Request } from "./utils/handle-orchestrator-x11-request.js";
+import {
+  buildX11KioskConfig,
+  setupKioskController,
+} from "./utils/kiosk-controller.js";
+import { resetVMUnkernelDataDisk } from "../../core/orchestrator/utils/operations/vm.js";
 import { handleShadowClawNavigate } from "./utils/handle-shadow-claw-navigate.js";
 import { historyState } from "./utils/history-state.js";
 import { loadPagesSidebarVisibilityPreference } from "./utils/load-pages-sidebar-visibility-preference.js";
@@ -102,6 +107,7 @@ export class ShadowClaw extends ShadowClawElement {
   vmStatusCleanup: (() => void) | null = null;
   vmAudioCleanup: (() => void) | null = null;
   vmX11Cleanup: (() => void) | null = null;
+  kioskCleanup: (() => void) | null = null;
 
   constructor() {
     super();
@@ -345,6 +351,11 @@ export class ShadowClaw extends ShadowClawElement {
     if (this.vmX11Cleanup) {
       this.vmX11Cleanup();
       this.vmX11Cleanup = null;
+    }
+
+    if (this.kioskCleanup) {
+      this.kioskCleanup();
+      this.kioskCleanup = null;
     }
 
     if (this.vmAudioCleanup) {
@@ -593,6 +604,10 @@ export class ShadowClaw extends ShadowClawElement {
             payload,
             undefined,
             parseBooleanConfig(backdropRaw) === true,
+            buildX11KioskConfig(
+              orchestratorStore.webvmConfig,
+              orchestratorStore.kioskActive,
+            ),
           ),
         )
         .catch((err) => {
@@ -669,6 +684,43 @@ export class ShadowClaw extends ShadowClawElement {
 
     // React to store changes using effect()
     setupEffects(this.shadowRoot, this, this.db, orchestratorStore);
+
+    if (orchestratorStore.kioskActive && this.shadowRoot) {
+      this.kioskCleanup = setupKioskController({
+        host: this,
+        shadowRoot: this.shadowRoot,
+        orchestrator: this.orchestrator,
+        orchestratorStore,
+        getTerminalElement: () => this.terminalElement,
+        openTerminal: () => {
+          this.terminalVisible = true;
+          scheduleTerminalPlacement(
+            this.shadowRoot,
+            this.currentPage,
+            this.terminalElement,
+            this.terminalVisible,
+            this.terminalPlacementFrame,
+          );
+          updateTerminalToggle(
+            this.shadowRoot,
+            this.currentPage,
+            this.terminalVisible,
+            this.vmStatus,
+          );
+        },
+        closeTerminal: () => {
+          this.terminalVisible = false;
+          scheduleTerminalPlacement(
+            this.shadowRoot,
+            this.currentPage,
+            this.terminalElement,
+            this.terminalVisible,
+            this.terminalPlacementFrame,
+          );
+        },
+        resetDataDisk: () => resetVMUnkernelDataDisk(this.orchestrator),
+      });
+    }
   }
 
   async requestDialog(options: AppDialogOptions): Promise<boolean> {

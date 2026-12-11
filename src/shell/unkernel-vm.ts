@@ -219,6 +219,7 @@ export interface UnkernelAdapterOptions {
   memoryMiB?: UnkernelMemorySetting;
   dataDiskMode?: UnkernelDataDiskMode;
   dataDiskSizeGiB?: number;
+  diskNamespace?: string;
   acquireDiskLock?: (
     name?: string,
   ) => Promise<{ held: boolean; release: () => void }>;
@@ -416,9 +417,10 @@ export const ALPINE_PACKAGES_HTTP_REWRITE_CMD = [
   '  f="$1"',
   '  [ -f "$f" ] || return 0',
   '  target=$(resolve_target "$f")',
-  "  if grep -qE '^(https://dl-cdn\\.alpinelinux\\.org/alpine/|http://dl-cdn\\.alpinelinux\\.org/alpine/v[0-9.]* main community$)' \"$target\" 2>/dev/null; then",
+  "  if grep -qE '^((@[A-Za-z0-9._-]+[[:space:]]+)?https://dl-cdn\\.alpinelinux\\.org/alpine/|http://dl-cdn\\.alpinelinux\\.org/alpine/v[0-9.]* main community$)' \"$target\" 2>/dev/null; then",
   "    updated=$(sed \\",
   "      -e 's|^http://dl-cdn\\.alpinelinux\\.org/alpine/\\(v[0-9.]*\\) main community$|http://dl-cdn.alpinelinux.org/alpine/\\1/main\\nhttp://dl-cdn.alpinelinux.org/alpine/\\1/community|' \\",
+  "      -e 's|^\\(@[A-Za-z0-9._-][A-Za-z0-9._-]*[[:space:]][[:space:]]*\\)https://dl-cdn\\.alpinelinux\\.org/alpine/|\\1http://dl-cdn.alpinelinux.org/alpine/|' \\",
   "      -e 's|^https://dl-cdn\\.alpinelinux\\.org/alpine/|http://dl-cdn.alpinelinux.org/alpine/|' \\",
   '      "$target")',
   '    write_file_atomic "$target" "$updated"',
@@ -596,9 +598,23 @@ async function defaultEstimateStorageQuota(): Promise<number | undefined> {
   return undefined;
 }
 
+export function resolveUnkernelDataDiskName(diskNamespace?: unknown): string {
+  if (typeof diskNamespace !== "string") {
+    return DATA_DISK_NAME;
+  }
+  const cleaned = diskNamespace
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return cleaned ? `${DATA_DISK_NAME}-${cleaned}` : DATA_DISK_NAME;
+}
+
 export async function resolveUnkernelDataDiskSpec(options: {
   mode?: UnkernelDataDiskMode;
   sizeGiB?: number;
+  diskNamespace?: string;
   acquireDiskLock?: (
     name?: string,
   ) => Promise<{ held: boolean; release: () => void }>;
@@ -615,6 +631,8 @@ export async function resolveUnkernelDataDiskSpec(options: {
 
   const sizeGiB = normalizeUnkernelDataDiskSizeGiB(options.sizeGiB);
   const requestedBytes = sizeGiB * GIB_BYTES;
+  const diskName = resolveUnkernelDataDiskName(options.diskNamespace);
+  const customNameProps = diskName !== DATA_DISK_NAME ? { name: diskName } : {};
 
   if (mode === "ephemeral") {
     return {
@@ -625,6 +643,7 @@ export async function resolveUnkernelDataDiskSpec(options: {
           mode: "snapshot",
           snapshotLimit: 0,
           size: requestedBytes,
+          ...customNameProps,
         },
       ],
       activeMode: "ephemeral",
@@ -633,7 +652,7 @@ export async function resolveUnkernelDataDiskSpec(options: {
   }
 
   const acquire = options.acquireDiskLock ?? acquireUnkernelDataDiskLock;
-  const lock = await acquire(DATA_DISK_NAME);
+  const lock = await acquire(diskName);
   if (!lock.held) {
     return {
       disks: [
@@ -643,6 +662,7 @@ export async function resolveUnkernelDataDiskSpec(options: {
           mode: "snapshot",
           snapshotLimit: 0,
           size: requestedBytes,
+          ...customNameProps,
         },
       ],
       activeMode: "ephemeral",
@@ -668,6 +688,7 @@ export async function resolveUnkernelDataDiskSpec(options: {
         template: "bundled",
         mode: "persistent",
         size: effectiveBytes,
+        ...customNameProps,
       },
     ],
     activeMode: "persistent",
@@ -2016,6 +2037,7 @@ export async function createUnkernelVM(
   const resolvedDisk = await resolveUnkernelDataDiskSpec({
     mode: options.dataDiskMode,
     sizeGiB: options.dataDiskSizeGiB,
+    diskNamespace: options.diskNamespace,
     acquireDiskLock: options.acquireDiskLock,
     estimateStorageQuota: options.estimateStorageQuota,
   });
@@ -2585,6 +2607,18 @@ export async function createUnkernelVM(
     return destroyPromise;
   };
 
+  const syncDataDisk = async (): Promise<void> => {
+    if (
+      destroyed ||
+      exited ||
+      resolvedDisk.activeMode !== "persistent" ||
+      typeof kernel.sync !== "function"
+    ) {
+      return;
+    }
+    await kernel.sync({ timeout: DATA_DISK_SYNC_TIMEOUT_MS });
+  };
+
   return {
     isReady,
     execute,
@@ -2593,6 +2627,7 @@ export async function createUnkernelVM(
     getMode: () => "9p",
     getNetworkMode: () => resolvedNet.mode,
     getDiskMode: () => resolvedDisk.activeMode,
+    syncDataDisk,
     createTerminalSession,
     syncWorkspaceFromHost: (context) => bridge.syncHostToGuest(context),
     flushWorkspaceToHost: (context) => bridge.syncGuestToHost(context),

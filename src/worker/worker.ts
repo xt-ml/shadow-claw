@@ -23,6 +23,7 @@ import {
   setVMUnkernelAssetBaseUrlPreference,
   setVMUnkernelDataDiskModePreference,
   setVMUnkernelDataDiskSizeGiBPreference,
+  setVMUnkernelDiskNamespacePreference,
   setVMUnkernelGatewayUrlPreference,
   setVMUnkernelMemoryMiBPreference,
   setVMUnkernelNetModePreference,
@@ -108,6 +109,7 @@ const vmConfigReady: Promise<VMBootMode | null> = (async () => {
       unkernelMemoryMiB,
       unkernelDataDiskMode,
       unkernelDataDiskSizeGiB,
+      unkernelDiskNamespace,
       soundEnabledRaw,
       x11EnabledRaw,
       x11TransportRaw,
@@ -135,6 +137,9 @@ const vmConfigReady: Promise<VMBootMode | null> = (async () => {
         : Promise.resolve(undefined),
       CONFIG_KEYS.VM_UNKERNEL_DATA_DISK_SIZE_GIB
         ? getConfig(db, CONFIG_KEYS.VM_UNKERNEL_DATA_DISK_SIZE_GIB)
+        : Promise.resolve(undefined),
+      CONFIG_KEYS.VM_UNKERNEL_DISK_NAMESPACE
+        ? getConfig(db, CONFIG_KEYS.VM_UNKERNEL_DISK_NAMESPACE)
         : Promise.resolve(undefined),
       CONFIG_KEYS.VM_SOUND_ENABLED
         ? getConfig(db, CONFIG_KEYS.VM_SOUND_ENABLED)
@@ -207,6 +212,9 @@ const vmConfigReady: Promise<VMBootMode | null> = (async () => {
     }
     if (!explicitSetVmModeKeys.has("unkernelDataDiskSizeGiB")) {
       setVMUnkernelDataDiskSizeGiBPreference(unkernelDataDiskSizeGiB);
+    }
+    if (!explicitSetVmModeKeys.has("unkernelDiskNamespace")) {
+      setVMUnkernelDiskNamespacePreference?.(unkernelDiskNamespace);
     }
     if (!explicitSetVmModeKeys.has("soundEnabled")) {
       setVMSoundEnabledPreference?.(

@@ -40,6 +40,33 @@ export function initializeThemeAndBootState() {
   const HYDRATION_PENDING_ATTR = "data-hydration-pending";
   const OVERRIDE_PRERENDER_KEY = "shadow-claw-override-prerender-skeleton";
   const PRERENDER_OVERRIDE_CLASS = "sc-prerender-override";
+  const KIOSK_MODE_CLASS = "sc-kiosk-mode";
+
+  const kioskMeta = document.querySelector(
+    'meta[name="shadow-claw-kiosk-mode"]',
+  );
+  let isKioskMode =
+    kioskMeta?.getAttribute("content")?.trim().toLowerCase() === "true";
+  if (isKioskMode) {
+    try {
+      const params = new URLSearchParams(window.location?.search || "");
+      const kioskParam = params.get("kiosk")?.trim().toLowerCase();
+      if (
+        kioskParam === "0" ||
+        kioskParam === "false" ||
+        kioskParam === "off"
+      ) {
+        isKioskMode = false;
+      }
+    } catch {
+      /* ignore invalid location.search */
+    }
+  }
+  if (isKioskMode) {
+    root.classList.add(KIOSK_MODE_CLASS);
+  } else {
+    root.classList.remove(KIOSK_MODE_CLASS);
+  }
 
   // If the override setting is enabled, add the class to <html> synchronously
   // RIGHT NOW — before <body> is parsed and before any paint. The matching
@@ -70,12 +97,16 @@ export function initializeThemeAndBootState() {
       return false;
     }
 
+    if (isKioskMode) {
+      host.setAttribute("data-kiosk", "true");
+    }
+
     const hasNoSeed = host.getAttribute("data-prerender-no-seed") === "true";
 
     // When the override setting is disabled and the element doesn't have
     // data-prerender-no-seed, there's nothing to do. Return false so the
     // MutationObserver keeps watching for the element to appear.
-    if (!hasNoSeed && !shouldOverridePrerender) {
+    if (!hasNoSeed && !shouldOverridePrerender && !isKioskMode) {
       return false;
     }
 

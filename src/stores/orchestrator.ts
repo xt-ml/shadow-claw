@@ -6,8 +6,16 @@ import { CONFIG_KEYS, DEFAULT_GROUP_ID } from "../config/config.js";
 
 import {
   flushTerminalWorkspace,
+  relaunchWebVMKiosk,
+  startWebVMKiosk,
   syncTerminalWorkspace,
 } from "../core/orchestrator/utils/operations/vm.js";
+import { applyWebVMSiteConfig } from "./utils/apply-webvm-site-config.js";
+import {
+  isKioskModeBypassedByUrl,
+  normalizeSiteConfigWebVM,
+  type NormalizedSiteConfigWebVM,
+} from "../utils/webvm-config.js";
 
 import {
   setGitProxyUrl,
@@ -453,6 +461,8 @@ export class OrchestratorStore {
   public _unreadGroupIds: Signal.State<Set<string>>;
   public _useProxy: Signal.State<boolean>;
   public _vmBashFullInternetAccess: Signal.State<boolean>;
+  public _webvmConfig: Signal.State<NormalizedSiteConfigWebVM | null>;
+  public _kioskActive: Signal.State<boolean>;
   private _whenInitialized: Promise<void>;
   private _whenReady: Promise<void>;
   private _readyResolve: (() => void) | null;
@@ -483,6 +493,16 @@ export class OrchestratorStore {
     this._vmBashFullInternetAccess = new Signal.State(false);
     this._activePage = new Signal.State("pages");
     const siteConfig = getSiteConfig();
+    const initialWebvmConfig = normalizeSiteConfigWebVM(siteConfig);
+    this._webvmConfig = new Signal.State(initialWebvmConfig);
+    const searchStr =
+      typeof window !== "undefined" ? window.location?.search : "";
+    const initialKioskActive = Boolean(
+      initialWebvmConfig?.enabled &&
+      initialWebvmConfig.mode === "kiosk" &&
+      !isKioskModeBypassedByUrl(searchStr, initialWebvmConfig.kiosk.allowExit),
+    );
+    this._kioskActive = new Signal.State(initialKioskActive);
     const siteConfigDefaultPage = siteConfig?.sidebar?.defaultPage;
     const initialSidebarDefaultPage =
       siteConfigDefaultPage === "pages" ||
@@ -929,6 +949,40 @@ export class OrchestratorStore {
 
   get vmBashFullInternetAccess() {
     return this._vmBashFullInternetAccess.get();
+  }
+
+  get webvmConfig(): NormalizedSiteConfigWebVM | null {
+    return this._webvmConfig.get();
+  }
+
+  get kioskActive(): boolean {
+    return this._kioskActive.get();
+  }
+
+  setKioskActive(active: boolean): void {
+    this._kioskActive.set(Boolean(active));
+  }
+
+  async startWebVMKiosk(options?: {
+    forceReprovision?: boolean;
+    groupId?: string;
+  }): Promise<void> {
+    const cfg = this._webvmConfig.get();
+    if (!this.orchestrator || !cfg) {
+      return;
+    }
+    await startWebVMKiosk(
+      this.orchestrator,
+      cfg as unknown as Record<string, unknown>,
+      options,
+    );
+  }
+
+  async relaunchWebVMKiosk(groupId?: string): Promise<void> {
+    if (!this.orchestrator) {
+      return;
+    }
+    await relaunchWebVMKiosk(this.orchestrator, groupId);
   }
 
   get whenInitialized(): Promise<void> {
@@ -2895,13 +2949,35 @@ export class OrchestratorStore {
         }
       }
 
-      // If site configuration declares internet access, ensure it is honored
+      const normalizedWebvm = await applyWebVMSiteConfig(
+        db,
+        config,
+        this.orchestrator,
+      );
+      if (normalizedWebvm) {
+        this._webvmConfig.set(normalizedWebvm);
+        const searchStr =
+          typeof window !== "undefined" ? window.location?.search : "";
+        const kioskActive = Boolean(
+          normalizedWebvm.enabled &&
+          normalizedWebvm.mode === "kiosk" &&
+          !isKioskModeBypassedByUrl(searchStr, normalizedWebvm.kiosk.allowExit),
+        );
+        this._kioskActive.set(kioskActive);
+        if (config.webvm && typeof config.webvm === "object") {
+          this._vmBashFullInternetAccess.set(
+            normalizedWebvm.network.runtime.internetAccess,
+          );
+        }
+      }
+
+      // If site configuration declares legacy internet access, ensure it is honored
       const declaredInternetAccess =
         config.settings?.internetAccess ??
         config.settings?.vm_bash_full_internet_access ??
         config.settings?.fullInternetAccess ??
         config.internetAccess;
-      if (declaredInternetAccess === true) {
+      if (declaredInternetAccess === true && !config.webvm) {
         const currentInternet = await getConfig(
           db,
           CONFIG_KEYS.VM_BASH_FULL_INTERNET_ACCESS,

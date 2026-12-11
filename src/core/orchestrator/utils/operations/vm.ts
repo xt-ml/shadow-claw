@@ -441,6 +441,39 @@ export async function resetVMUnkernelDataDisk(
   });
 }
 
+export async function startWebVMKiosk(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+  config: Record<string, unknown>,
+  options?: { forceReprovision?: boolean; groupId?: string },
+): Promise<void> {
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+
+  state.agentWorker?.postMessage({
+    type: "vm-kiosk-start",
+    payload: {
+      config,
+      ...(options?.forceReprovision ? { forceReprovision: true } : {}),
+      ...(options?.groupId ? { groupId: options.groupId } : {}),
+    },
+  });
+}
+
+export async function relaunchWebVMKiosk(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+  groupId?: string,
+): Promise<void> {
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+
+  state.agentWorker?.postMessage({
+    type: "vm-kiosk-relaunch",
+    payload: groupId ? { groupId } : {},
+  });
+}
+
 export function respondX11Request(
   state: {
     agentWorker?: { postMessage: (msg: any) => void } | null;

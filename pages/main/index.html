@@ -112,6 +112,27 @@ slug: "shadow-claw-pages"
       <code>exit</code> (or <code>Ctrl+D</code>) flushes workspace changes,
       shuts down WebVM, and returns Boot Mode to <strong>Disabled</strong>.
     </li>
+    <li>
+      Sites can also boot directly into a standalone Alpine X11 or terminal
+      appliance via declarative <code>webvm.mode: "kiosk"</code> in
+      <code>shadow-claw.config.json</code> and portable
+      <code>webvm-recipe.v1</code> recipes (<code
+        >npx shadow-claw init &lt;dir&gt; --kiosk --recipe xeyes</code
+      >, <code>npx shadow-claw recipe export</code>), supporting custom/tagged
+      Alpine <code>repositories</code>, pre-<code>apk</code>
+      <code>/etc/apk/keys/*</code> signing keys, and <code>?kiosk=0</code> /
+      <code>Ctrl+Shift+Alt+K</code> escape hatches.
+    </li>
+    <li>
+      Sites can also boot directly into a standalone Alpine X11 or terminal
+      appliance via declarative <code>webvm.mode: "kiosk"</code> in
+      <code>shadow-claw.config.json</code> and portable
+      <code>webvm-recipe.v1</code> recipes (<code>npx shadow-claw init
+      &lt;dir&gt; --kiosk --recipe xeyes</code>, <code>npx shadow-claw recipe
+      export</code>), supporting custom/tagged Alpine <code>repositories</code>,
+      pre-<code>apk</code> <code>/etc/apk/keys/*</code> signing keys, and
+      <code>?kiosk=0</code> / <code>Ctrl+Shift+Alt+K</code> escape hatches.
+    </li>
   </ul>
   <h2 id="further-information">Further information</h2>
   <ul>

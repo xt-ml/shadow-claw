@@ -166,9 +166,30 @@ does not automatically connect to or manage a peer registry.
 
 Scaffolds a new ShadowClaw content template in `[dir]` (or `process.cwd()`) with starter:
 
-- `shadow-claw.config.json` (declarative branding, title, server, and sorting configuration)
+- `shadow-claw-config.json` / `shadow-claw.config.json` (declarative branding, title, server, WebVM kiosk, and sorting configuration)
 - `pages/main/index.html` (welcome home page)
 - `.gitignore` (`dist/`, `.cache/`, `node_modules/`)
+- Optional `.well-known/recipes/*.recipe.json` when kiosk/recipe flags are supplied (`--kiosk`, `--preset <standard|kiosk-x11|kiosk-terminal|kiosk-web|knowledge-hub>`, `--kiosk-surface`, `--kiosk-chrome`, `--kiosk-titlebar <visible|hidden|auto-hide>`, `--kiosk-titlebar-delay <ms>`, `--kiosk-buttons <list|none>`, `--allow-exit`/`--no-allow-exit`, `--recipe <name|path|url>`, `--apk`, `--entrypoint`, `--check`, `--include-file`, `--vm-engine`, `--vm-net-provision`, `--vm-net-runtime`, `--vm-disk`, `--vm-disk-size`, `--vm-memory`, `--vm-asset-base`, `--vm-precache`, `--x11-transport`, `--no-audio`, `--title`, `--description`, `--site-url`, `--single-file`, `-y/--yes`).
+
+### `shadow-claw recipe <validate|export|import> <file-or-url>`
+
+Validates, imports, and exports portable `webvm-recipe.v1` JSON recipes (`.well-known/schemas/webvm-recipe.v1.schema.json`):
+
+```bash
+# Validate a portable WebVM recipe
+npx shadow-claw recipe validate ./.well-known/recipes/xeyes.recipe.json
+
+# Export a recipe for Docker, cloud-init, Dev Containers, or POSIX sh
+npx shadow-claw recipe export ./.well-known/recipes/xeyes.recipe.json --format dockerfile -o Dockerfile
+npx shadow-claw recipe export ./.well-known/recipes/xeyes.recipe.json --format cloud-init -o cloud-init.yaml
+npx shadow-claw recipe export ./.well-known/recipes/xeyes.recipe.json --format devcontainer -o .devcontainer/devcontainer.json
+npx shadow-claw recipe export ./.well-known/recipes/xeyes.recipe.json --format shell -o run.sh
+
+# Import a recipe into ./.well-known/recipes/
+npx shadow-claw recipe import ./xeyes.recipe.json
+```
+
+When exporting Alpine recipes with custom/tagged `repositories` (such as pinned `v3.25`, `@testing https://dl-cdn.alpinelinux.org/alpine/edge/testing`, or `@personal` mirrors) or `/etc/apk/keys/*` files, `dockerfile`, `cloud-init`, and `shell` exports stage signing keys and `/etc/apk/repositories` before running `apk add`.
 
 ### `shadow-claw agent [action] [args...] [options]`
 

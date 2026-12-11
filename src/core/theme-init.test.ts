@@ -181,4 +181,43 @@ describe("theme-init initializeThemeAndBootState", () => {
 
     expect(dynamicHost.getAttribute("data-js-boot-pending")).toBe("true");
   });
+
+  it("adds sc-kiosk-mode class and data-kiosk attribute when shadow-claw-kiosk-mode meta is true", () => {
+    const meta = document.createElement("meta");
+    meta.name = "shadow-claw-kiosk-mode";
+    meta.content = "true";
+    document.head.appendChild(meta);
+
+    try {
+      initializeThemeAndBootState();
+      expect(document.documentElement.classList.contains("sc-kiosk-mode")).toBe(
+        true,
+      );
+      expect(shadowClawEl.getAttribute("data-kiosk")).toBe("true");
+    } finally {
+      meta.remove();
+      document.documentElement.classList.remove("sc-kiosk-mode");
+      shadowClawEl.removeAttribute("data-kiosk");
+    }
+  });
+
+  it("does not enable sc-kiosk-mode when ?kiosk=0 is present in URL", () => {
+    const meta = document.createElement("meta");
+    meta.name = "shadow-claw-kiosk-mode";
+    meta.content = "true";
+    document.head.appendChild(meta);
+    const origUrl = window.location.href;
+    history.replaceState(null, "", "?kiosk=0");
+
+    try {
+      initializeThemeAndBootState();
+      expect(document.documentElement.classList.contains("sc-kiosk-mode")).toBe(
+        false,
+      );
+      expect(shadowClawEl.hasAttribute("data-kiosk")).toBe(false);
+    } finally {
+      history.replaceState(null, "", origUrl);
+      meta.remove();
+    }
+  });
 });

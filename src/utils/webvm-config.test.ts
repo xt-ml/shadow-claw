@@ -1,0 +1,397 @@
+import {
+  computeWebVMRecipeHash,
+  hasCustomApkRepositories,
+  isKioskModeBypassedByUrl,
+  isValidApkRepositoryEntry,
+  normalizeSiteConfigWebVM,
+  normalizeWebVMRecipe,
+  validateWebVMRecipe,
+} from "./webvm-config.js";
+
+describe("webvm-config", () => {
+  describe("normalizeSiteConfigWebVM", () => {
+    it("returns null when no webvm or legacy internetAccess config is declared", () => {
+      expect(normalizeSiteConfigWebVM(null)).toBeNull();
+      expect(normalizeSiteConfigWebVM({})).toBeNull();
+      expect(normalizeSiteConfigWebVM({ site: { title: "Demo" } })).toBeNull();
+    });
+
+    it("supports legacy settings.internetAccess backward compatibility", () => {
+      const normalized = normalizeSiteConfigWebVM({
+        settings: { internetAccess: true },
+      });
+      expect(normalized).not.toBeNull();
+      expect(normalized?.mode).toBe("standard");
+      expect(normalized?.policy).toBe("default");
+      expect(normalized?.network.runtime.internetAccess).toBe(true);
+      expect(normalized?.network.legacyDeclaredInternetAccess).toBe(true);
+    });
+
+    it("normalizes kiosk mode defaults with two-phase network and enforced policy", () => {
+      const normalized = normalizeSiteConfigWebVM({
+        webvm: {
+          enabled: true,
+          mode: "kiosk",
+          recipes: [
+            {
+              id: "xeyes-demo",
+              name: "Xeyes",
+              packages: { apk: ["xeyes"] },
+              entrypoint: "xeyes",
+            },
+          ],
+        },
+      });
+
+      expect(normalized).not.toBeNull();
+      expect(normalized?.enabled).toBe(true);
+      expect(normalized?.mode).toBe("kiosk");
+      expect(normalized?.policy).toBe("enforce");
+      expect(normalized?.runtime.engine).toBe("unkernel");
+      expect(normalized?.runtime.bootMode).toBe("eager");
+      expect(normalized?.storage.dataDiskMode).toBe("persistent");
+      expect(normalized?.network.provision.internetAccess).toBe(true);
+      expect(normalized?.network.provision.netMode).toBe("packages");
+      expect(normalized?.network.runtime.internetAccess).toBe(false);
+      expect(normalized?.network.runtime.netMode).toBe("off");
+      expect(normalized?.display.x11).toBe(true);
+      expect(normalized?.display.x11Transport).toBe("tcp");
+      expect(normalized?.kiosk.surface).toBe("x11");
+      expect(normalized?.kiosk.chrome).toBe("window");
+      expect(normalized?.kiosk.readyWhen).toBe("x11-window");
+      expect(normalized?.kiosk.allowExit).toBe(true);
+      expect(normalized?.kiosk.exposeWebMcp).toBe(true);
+      expect(normalized?.recipes).toHaveLength(1);
+      expect(normalized?.recipes[0]?.check).toBe(
+        "command -v xeyes >/dev/null 2>&1",
+      );
+    });
+
+    it("respects flat shorthand keys and explicit false runtime internetAccess", () => {
+      const normalized = normalizeSiteConfigWebVM({
+        webvm: {
+          enabled: true,
+          mode: "kiosk",
+          engine: "v86",
+          x11: false,
+          network: {
+            internetAccess: false,
+            netMode: "off",
+          },
+          kiosk: {
+            surface: "terminal",
+            chrome: "frameless",
+            allowExit: false,
+          },
+        },
+      });
+
+      expect(normalized?.runtime.engine).toBe("v86");
+      expect(normalized?.display.x11).toBe(false);
+      expect(normalized?.network.runtime.internetAccess).toBe(false);
+      expect(normalized?.network.runtime.netMode).toBe("off");
+      expect(normalized?.kiosk.surface).toBe("terminal");
+      expect(normalized?.kiosk.chrome).toBe("frameless");
+      expect(normalized?.kiosk.readyWhen).toBe("terminal");
+      expect(normalized?.kiosk.allowExit).toBe(false);
+      expect(normalized?.kiosk.titlebar.mode).toBe("hidden");
+      expect(normalized?.kiosk.titlebar.buttons.exit).toBe(false);
+    });
+
+    it("normalizes kiosk.titlebar shorthands, auto-hide clamping, array vs object buttons, and guardrails", () => {
+      const boolHidden = normalizeSiteConfigWebVM({
+        webvm: { enabled: true, mode: "kiosk", kiosk: { titlebar: false } },
+      });
+      expect(boolHidden?.kiosk.chrome).toBe("frameless");
+      expect(boolHidden?.kiosk.titlebar.mode).toBe("hidden");
+      expect(boolHidden?.kiosk.titlebar.buttons.exit).toBe(true);
+      expect(boolHidden?.kiosk.titlebar.buttons.fullscreen).toBe(true);
+
+      const strAutoHide = normalizeSiteConfigWebVM({
+        webvm: {
+          enabled: true,
+          mode: "kiosk",
+          kiosk: { titlebar: "auto-hide" },
+        },
+      });
+      expect(strAutoHide?.kiosk.chrome).toBe("window");
+      expect(strAutoHide?.kiosk.titlebar).toEqual({
+        mode: "auto-hide",
+        autoHide: true,
+        autoHideDelayMs: 3000,
+        revealOn: "edge",
+        revealOnEdge: true,
+        buttons: {
+          audio: false,
+          minimize: false,
+          maximize: false,
+          fullscreen: true,
+          close: false,
+          exit: false,
+        },
+      });
+
+      const emptyArray = normalizeSiteConfigWebVM({
+        webvm: {
+          enabled: true,
+          mode: "kiosk",
+          kiosk: {
+            titlebar: {
+              mode: "hidden",
+              buttons: [],
+            },
+          },
+        },
+      });
+      expect(emptyArray?.kiosk.titlebar.buttons).toEqual({
+        audio: false,
+        minimize: false,
+        maximize: false,
+        fullscreen: false,
+        close: false,
+        exit: false,
+      });
+
+      const customObj = normalizeSiteConfigWebVM({
+        webvm: {
+          enabled: true,
+          mode: "kiosk",
+          kiosk: {
+            allowExit: false,
+            titlebar: {
+              mode: "auto-hide",
+              autoHideDelayMs: 50,
+              revealOnEdge: false,
+              title: "My Xeyes App",
+              buttons: {
+                audio: true,
+                fullscreen: true,
+                close: true,
+                exit: true,
+              },
+            },
+          },
+        },
+      });
+      expect(customObj?.kiosk.titlebar).toEqual({
+        mode: "auto-hide",
+        autoHide: true,
+        autoHideDelayMs: 250,
+        revealOn: "click",
+        revealOnEdge: false,
+        title: "My Xeyes App",
+        buttons: {
+          audio: true,
+          minimize: false,
+          maximize: false,
+          fullscreen: true,
+          close: true,
+          exit: false,
+        },
+      });
+
+      const framelessAutoHide = normalizeSiteConfigWebVM({
+        webvm: {
+          enabled: true,
+          mode: "kiosk",
+          kiosk: {
+            titlebar: {
+              mode: "hidden",
+              autoHide: true,
+              autoHideDelayMs: 3000,
+              revealOn: "click",
+              buttons: ["maximize", "fullscreen"],
+            },
+          },
+        },
+      });
+      expect(framelessAutoHide?.kiosk.chrome).toBe("frameless");
+      expect(framelessAutoHide?.kiosk.titlebar).toEqual({
+        mode: "hidden",
+        autoHide: true,
+        autoHideDelayMs: 3000,
+        revealOn: "click",
+        revealOnEdge: false,
+        buttons: {
+          audio: false,
+          minimize: false,
+          maximize: true,
+          fullscreen: true,
+          close: false,
+          exit: false,
+        },
+      });
+    });
+  });
+
+  describe("normalizeWebVMRecipe & validateWebVMRecipe", () => {
+    it("normalizes array packages, string entrypoint, and legacy boot commands", () => {
+      const recipe = normalizeWebVMRecipe({
+        name: "My App",
+        packages: ["curl", "jq"],
+        boot: ["echo booting", "myapp &"],
+        files: [
+          {
+            src: "./scripts/setup.sh",
+            dest: "/usr/local/bin/setup.sh",
+            mode: "755",
+          },
+        ],
+      });
+
+      expect(recipe.id).toBe("my-app");
+      expect(recipe.packages.apk).toEqual(["curl", "jq"]);
+      expect(recipe.setup).toEqual(["echo booting"]);
+      expect(recipe.entrypoint).toEqual(["myapp"]);
+      expect(recipe.check).toBe("command -v myapp >/dev/null 2>&1");
+      expect(recipe.files[0]?.mode).toBe("0755");
+    });
+
+    it("rejects path traversal in file src and non-absolute dest", () => {
+      const result = validateWebVMRecipe({
+        schemaVersion: "1.0",
+        id: "bad-recipe",
+        name: "Bad",
+        files: [
+          {
+            src: "../../etc/passwd",
+            dest: "relative/path.txt",
+            mode: "999",
+          },
+        ],
+      });
+
+      expect(result.valid).toBe(false);
+      expect(result.errors.join("\n")).toMatch(/traversal|src/i);
+      expect(result.errors.join("\n")).toMatch(/dest/i);
+      expect(result.errors.join("\n")).toMatch(/mode/i);
+    });
+
+    it("accepts a valid portable recipe", () => {
+      const result = validateWebVMRecipe({
+        schemaVersion: "1.0",
+        id: "xeyes-demo",
+        version: "1.0.0",
+        name: "Xeyes Kiosk",
+        target: { os: "linux", distro: "alpine", arch: ["aarch64", "x86_64"] },
+        requires: {
+          display: "x11",
+          audio: false,
+          network: { provision: "packages", runtime: "none" },
+        },
+        repositories: ["main", "community"],
+        packages: { apk: ["xeyes"] },
+        entrypoint: ["xeyes"],
+        check: "command -v xeyes >/dev/null 2>&1",
+      });
+
+      expect(result.valid).toBe(true);
+      expect(result.errors).toEqual([]);
+    });
+
+    it("validates version-pinned, tagged, shorthand, and personal APK repository entries", () => {
+      expect(isValidApkRepositoryEntry("main")).toBe(true);
+      expect(isValidApkRepositoryEntry("community")).toBe(true);
+      expect(isValidApkRepositoryEntry("testing")).toBe(true);
+      expect(isValidApkRepositoryEntry("@testing")).toBe(true);
+      expect(
+        isValidApkRepositoryEntry(
+          "https://dl-cdn.alpinelinux.org/alpine/v3.25/main",
+        ),
+      ).toBe(true);
+      expect(
+        isValidApkRepositoryEntry(
+          "@testing https://dl-cdn.alpinelinux.org/alpine/edge/testing",
+        ),
+      ).toBe(true);
+      expect(
+        isValidApkRepositoryEntry(
+          "@personal https://apk.example.com/alpine/personal",
+        ),
+      ).toBe(true);
+      expect(isValidApkRepositoryEntry("/opt/apk/local")).toBe(true);
+
+      expect(isValidApkRepositoryEntry("")).toBe(false);
+      expect(isValidApkRepositoryEntry("https://bad\nline")).toBe(false);
+      expect(isValidApkRepositoryEntry("@bad /opt/../etc/apk")).toBe(false);
+      expect(isValidApkRepositoryEntry("ftp://unsupported.example/repo")).toBe(
+        false,
+      );
+
+      expect(hasCustomApkRepositories(["main", "community"])).toBe(false);
+      expect(hasCustomApkRepositories(["main", "@testing"])).toBe(true);
+      expect(
+        hasCustomApkRepositories([
+          "https://dl-cdn.alpinelinux.org/alpine/v3.25/main",
+        ]),
+      ).toBe(true);
+
+      const validCustom = validateWebVMRecipe({
+        schemaVersion: "1.0",
+        id: "custom-repos",
+        name: "Custom Repos",
+        repositories: [
+          "https://dl-cdn.alpinelinux.org/alpine/v3.25/main",
+          "https://dl-cdn.alpinelinux.org/alpine/v3.25/community",
+          "@testing https://dl-cdn.alpinelinux.org/alpine/edge/testing",
+          "@personal https://apk.example.com/alpine/personal",
+        ],
+        packages: { apk: ["curl", "foo@testing", "bar@personal"] },
+      });
+      expect(validCustom.valid).toBe(true);
+
+      const badRepos = validateWebVMRecipe({
+        schemaVersion: "1.0",
+        id: "bad-repos",
+        name: "Bad Repos",
+        repositories: ["https://ok.example/main\nrm -rf /"],
+      });
+      expect(badRepos.valid).toBe(false);
+      expect(badRepos.errors[0]).toMatch(/repositories\[0\]/);
+    });
+  });
+
+  describe("computeWebVMRecipeHash", () => {
+    it("produces deterministic sha256 digests invariant to object key order", async () => {
+      const a = normalizeWebVMRecipe({
+        id: "xeyes",
+        name: "Xeyes",
+        packages: { apk: ["xeyes"] },
+        env: { B: "2", A: "1" },
+        entrypoint: ["xeyes"],
+      });
+      const b = normalizeWebVMRecipe({
+        entrypoint: ["xeyes"],
+        env: { A: "1", B: "2" },
+        packages: { apk: ["xeyes"] },
+        name: "Xeyes",
+        id: "xeyes",
+      });
+
+      const hashA = await computeWebVMRecipeHash([a]);
+      const hashB = await computeWebVMRecipeHash([b]);
+
+      expect(hashA).toMatch(/^[a-f0-9]{64}$/);
+      expect(hashA).toBe(hashB);
+
+      const c = normalizeWebVMRecipe({
+        id: "xeyes",
+        name: "Xeyes",
+        packages: { apk: ["xeyes", "xterm"] },
+        entrypoint: ["xeyes"],
+      });
+      const hashC = await computeWebVMRecipeHash([c]);
+      expect(hashC).not.toBe(hashA);
+    });
+  });
+
+  describe("isKioskModeBypassedByUrl", () => {
+    it("honors ?kiosk=0 or ?kiosk=false only when allowExit is true", () => {
+      expect(isKioskModeBypassedByUrl("?kiosk=0", true)).toBe(true);
+      expect(isKioskModeBypassedByUrl("?foo=1&kiosk=false", true)).toBe(true);
+      expect(isKioskModeBypassedByUrl("?kiosk=1", true)).toBe(false);
+      expect(isKioskModeBypassedByUrl("?kiosk=0", false)).toBe(false);
+      expect(isKioskModeBypassedByUrl("", true)).toBe(false);
+    });
+  });
+});

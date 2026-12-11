@@ -101,6 +101,7 @@ export interface VMInstance {
   ) => VMTerminalSession;
   syncWorkspaceFromHost?: (context: VMExecuteContext) => Promise<void>;
   flushWorkspaceToHost?: (context: VMExecuteContext) => Promise<void>;
+  syncDataDisk?: () => Promise<void>;
   attachWorkspaceAutoSync?: (
     context: VMExecuteContext,
     onFlushed: (() => void) | null,
@@ -212,6 +213,11 @@ let preferredUnkernelDataDiskMode: UnkernelDataDiskMode =
   DEFAULT_UNKERNEL_DATA_DISK_MODE;
 let preferredUnkernelDataDiskSizeGiB: number =
   DEFAULT_UNKERNEL_DATA_DISK_SIZE_GIB;
+let preferredUnkernelDiskNamespace: string | null = null;
+let provisionNetworkOverride: {
+  allowFullInternetAccess?: boolean;
+  netMode?: UnkernelNetMode;
+} | null = null;
 let preferredSoundEnabled = true;
 let preferredX11Enabled = true;
 let preferredX11Transport: X11Transport = DEFAULT_X11_TRANSPORT;
@@ -769,6 +775,84 @@ export function setVMUnkernelDataDiskSizeGiBPreference(
 
 export function getVMUnkernelDataDiskSizeGiBPreference(): number {
   return preferredUnkernelDataDiskSizeGiB;
+}
+
+export function setVMUnkernelDiskNamespacePreference(
+  namespace: string | null | undefined,
+): void {
+  if (typeof namespace !== "string") {
+    preferredUnkernelDiskNamespace = null;
+    return;
+  }
+  const trimmed = namespace.trim();
+  preferredUnkernelDiskNamespace = trimmed || null;
+}
+
+export function getVMUnkernelDiskNamespacePreference(): string | null {
+  return preferredUnkernelDiskNamespace;
+}
+
+export function setVMProvisionNetworkOverride(
+  override: {
+    allowFullInternetAccess?: boolean;
+    netMode?: UnkernelNetMode;
+  } | null,
+): void {
+  if (!override) {
+    provisionNetworkOverride = null;
+    return;
+  }
+  provisionNetworkOverride = {
+    ...(typeof override.allowFullInternetAccess === "boolean"
+      ? { allowFullInternetAccess: override.allowFullInternetAccess }
+      : {}),
+    ...(override.netMode !== undefined
+      ? { netMode: normalizeUnkernelNetMode(override.netMode) }
+      : {}),
+  };
+}
+
+export function getVMProvisionNetworkOverride(): {
+  allowFullInternetAccess?: boolean;
+  netMode?: UnkernelNetMode;
+} | null {
+  return provisionNetworkOverride;
+}
+
+export async function syncVMDataDisk(): Promise<void> {
+  if (typeof instance?.syncDataDisk === "function") {
+    await instance.syncDataDisk();
+  }
+}
+
+export async function executeInVMRaw(
+  command: string,
+  timeoutSec: number = BASH_DEFAULT_TIMEOUT_SEC,
+  signal?: AbortSignal,
+): Promise<VMResult> {
+  if (!instance?.isReady()) {
+    return {
+      stdout: "",
+      stderr: getVMStatus().error || "WebVM is not ready.",
+      exitCode: 1,
+      timedOut: false,
+    };
+  }
+  if (activeUsage === "command") {
+    return {
+      stdout: "",
+      stderr: "WebVM is busy executing another command.",
+      exitCode: 1,
+      timedOut: false,
+    };
+  }
+  const previousUsage = activeUsage;
+  activeUsage = "command";
+  try {
+    return await instance.execute(command, timeoutSec, signal);
+  } finally {
+    activeUsage = previousUsage;
+  }
 }
 
 export async function resetUnkernelVMDataDisk(): Promise<void> {
@@ -1513,18 +1597,27 @@ async function bootUnkernelVM(bootToken: number): Promise<void> {
       }
     }
 
+    const effectiveAllowFullInternetAccess =
+      provisionNetworkOverride?.allowFullInternetAccess ??
+      preferredAllowFullInternetAccess;
+    const effectiveNetMode =
+      provisionNetworkOverride?.netMode ?? preferredUnkernelNetMode;
+
     const loader = unkernelLoaderOverride ?? createUnkernelVM;
     unkernelInstance = await loader({
       assetBaseUrl: unkernelHost,
       serverBaseUrl: getRuntimeServerOrigin(),
-      allowFullInternetAccess: preferredAllowFullInternetAccess,
-      netMode: preferredUnkernelNetMode,
+      allowFullInternetAccess: effectiveAllowFullInternetAccess,
+      netMode: effectiveNetMode,
       wispUrl: preferredUnkernelWispUrl,
       gatewayUrl: preferredUnkernelGatewayUrl,
       allowLoopbackProxy: true,
       memoryMiB: preferredUnkernelMemoryMiB,
       dataDiskMode: preferredUnkernelDataDiskMode,
       dataDiskSizeGiB: preferredUnkernelDataDiskSizeGiB,
+      ...(preferredUnkernelDiskNamespace
+        ? { diskNamespace: preferredUnkernelDiskNamespace }
+        : {}),
       soundEnabled: preferredSoundEnabled,
       onAudioConnection: (port, meta) => {
         if (!isCurrentBoot(bootToken)) {
@@ -1690,8 +1783,12 @@ async function doBootVM(bootToken: number): Promise<void> {
 
     console.log(`${getVMLogPrefix()} v86 module loaded. Creating emulator...`);
 
+    const effectiveV86InternetAccess =
+      provisionNetworkOverride?.allowFullInternetAccess ??
+      preferredAllowFullInternetAccess;
+
     const v86Network = await resolveV86NetworkConfig({
-      allowFullInternetAccess: preferredAllowFullInternetAccess,
+      allowFullInternetAccess: effectiveV86InternetAccess,
       relayUrl: preferredNetworkRelayURL,
       serverBaseUrl: getRuntimeServerOrigin(),
       assetBaseUrl: preferredBootHost,

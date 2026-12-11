@@ -1044,6 +1044,24 @@ describe("handleWorkerMessage", () => {
         params: {},
       },
     );
+
+    await send({
+      type: "vm-kiosk-stage",
+      payload: { stage: "ready", message: "WebVM kiosk ready." },
+    });
+    expect(mockOrchestrator.events.emit).toHaveBeenCalledWith(
+      "vm-kiosk-stage",
+      { stage: "ready", message: "WebVM kiosk ready." },
+    );
+
+    await send({
+      type: "vm-kiosk-process-exit",
+      payload: { recipeId: "xeyes", exitCode: 0 },
+    });
+    expect(mockOrchestrator.events.emit).toHaveBeenCalledWith(
+      "vm-kiosk-process-exit",
+      { recipeId: "xeyes", exitCode: 0 },
+    );
   });
 
   it("handles mcp-reauth-required success, retry action, and popup success/failure", async () => {

@@ -134,10 +134,12 @@ jest.unstable_mockModule("../core/orchestrator/utils/operations/vm.js", () => ({
   closeTerminalSession: jest.fn(),
   flushTerminalWorkspace: mockFlushTerminalWorkspace,
   openTerminalSession: jest.fn(),
+  relaunchWebVMKiosk: jest.fn(),
   sendTerminalInput: jest.fn(),
   setVMBootHost: jest.fn(),
   setVMBootMode: jest.fn(),
   setVMNetworkRelayURL: jest.fn(),
+  startWebVMKiosk: jest.fn(),
   syncTerminalWorkspace: mockSyncTerminalWorkspace,
 }));
 

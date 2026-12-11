@@ -2039,5 +2039,103 @@ https://example.com/about`;
         await stat(path.join(distPublicDir, "apple-touch-icon.png")),
       ).toBeTruthy();
     });
+
+    it("emits shadow-claw-kiosk-mode meta tag when webvm.mode is kiosk and omits it otherwise", () => {
+      const sampleHtml = `<!doctype html><html lang="en"><head><title>ShadowClaw</title><script src="theme-init.js"></script></head><body><shadow-claw></shadow-claw></body></html>`;
+      const kioskPatched = patchIndexHtml(sampleHtml, {
+        webvm: { enabled: true, mode: "kiosk" },
+      });
+      expect(kioskPatched).toContain(
+        '<meta name="shadow-claw-kiosk-mode" content="true" />',
+      );
+      expect(
+        kioskPatched.indexOf('name="shadow-claw-kiosk-mode"'),
+      ).toBeLessThan(kioskPatched.indexOf('<script src="theme-init.js">'));
+
+      const standardPatched = patchIndexHtml(sampleHtml, {
+        webvm: { enabled: true, mode: "standard" },
+      });
+      expect(standardPatched).not.toContain("shadow-claw-kiosk-mode");
+    });
+
+    it("resolves webvm.recipes files into distPublicDir during applySiteConfig", async () => {
+      const sampleHtml = `<!doctype html><html lang="en"><head><title>ShadowClaw</title><script src="theme-init.js"></script></head><body><shadow-claw></shadow-claw></body></html>`;
+      const tempDir = path.join(
+        os.tmpdir(),
+        `sc-apply-webvm-${Date.now()}-${Math.random()}`,
+      );
+      const distPublicDir = path.join(tempDir, "dist/public");
+      await mkdir(path.join(tempDir, ".well-known/recipes/files"), {
+        recursive: true,
+      });
+      await mkdir(distPublicDir, { recursive: true });
+
+      try {
+        await writeFile(
+          path.join(tempDir, ".well-known/recipes/files/boot.sh"),
+          "#!/bin/sh\necho ok\n",
+          "utf8",
+        );
+        await writeFile(
+          path.join(tempDir, ".well-known/recipes/xeyes.recipe.json"),
+          JSON.stringify({
+            schemaVersion: "1.0",
+            id: "xeyes-demo",
+            name: "Xeyes",
+            packages: { apk: ["xeyes"] },
+            files: [
+              {
+                src: "./files/boot.sh",
+                dest: "/usr/local/bin/boot.sh",
+                mode: "0755",
+              },
+            ],
+            entrypoint: ["xeyes"],
+          }),
+          "utf8",
+        );
+        const siteConfigPath = path.join(tempDir, "shadow-claw.config.json");
+        await writeFile(
+          siteConfigPath,
+          JSON.stringify({
+            site: { title: "Xeyes Appliance" },
+            webvm: {
+              enabled: true,
+              mode: "kiosk",
+              recipes: ["./.well-known/recipes/xeyes.recipe.json"],
+            },
+          }),
+          "utf8",
+        );
+        const indexPath = path.join(distPublicDir, "index.html");
+        await writeFile(indexPath, sampleHtml, "utf8");
+
+        await applySiteConfig(distPublicDir, siteConfigPath, {
+          isProduction: true,
+        });
+
+        const patchedIndex = await readFile(indexPath, "utf8");
+        expect(patchedIndex).toContain(
+          '<meta name="shadow-claw-kiosk-mode" content="true" />',
+        );
+        expect(patchedIndex).toContain("xeyes-demo");
+        const match = patchedIndex.match(
+          /<script id="shadow-claw-site-config" type="application\/json">([\s\S]*?)<\/script>/,
+        );
+        expect(match).not.toBeNull();
+        const embeddedConfig = JSON.parse(match![1]!);
+        expect(embeddedConfig.webvm.recipes[0].files[0].src).toBe(
+          "webvm-recipes/xeyes-demo/boot.sh",
+        );
+
+        const copiedBoot = await readFile(
+          path.join(distPublicDir, "webvm-recipes/xeyes-demo/boot.sh"),
+          "utf8",
+        );
+        expect(copiedBoot).toBe("#!/bin/sh\necho ok\n");
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

@@ -1782,4 +1782,447 @@ describe("shadow-claw-x11-window", () => {
     expect(css).toMatch(/\.x11-popup\s*\{[\s\S]*env\(safe-area-inset-/);
     expect(css).toContain(".x11-popup:is([open], :popover-open)");
   });
+
+  it("locks primary top-level window maximized and non-closable in kiosk mode while keeping secondary dialogs floating", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as InstanceType<
+      typeof ShadowClawX11Window
+    > & {
+      setKioskConfig: (config: any) => void;
+    };
+    el.setKioskConfig({
+      enabled: true,
+      frameless: false,
+      allowFullscreen: true,
+      allowExit: true,
+    });
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 10));
+
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    const closedEvents: Event[] = [];
+    el.addEventListener("shadow-claw-x11-kiosk-primary-closed", (ev) =>
+      closedEvents.push(ev),
+    );
+
+    try {
+      const server = createFakeServer();
+      el.attachServer(server as any);
+
+      server.emitEvent("MapWindow", { id: 101 });
+      await new Promise((r) => setTimeout(r, 20));
+
+      const primaryDialog = el.shadowRoot?.querySelector(
+        'dialog[data-x11-window-id="101"]',
+      ) as HTMLElement | null;
+      expect(primaryDialog).not.toBeNull();
+      expect(primaryDialog?.dataset.kioskPrimary).toBe("true");
+      expect(primaryDialog?.classList.contains("x11-dialog--maximized")).toBe(
+        true,
+      );
+
+      const closeBtn = primaryDialog?.querySelector(
+        '[data-action="close"]',
+      ) as HTMLElement | null;
+      const minBtn = primaryDialog?.querySelector(
+        '[data-action="minimize"]',
+      ) as HTMLElement | null;
+      const maxBtn = primaryDialog?.querySelector(
+        '[data-action="maximize"]',
+      ) as HTMLElement | null;
+      expect(closeBtn?.hidden).toBe(true);
+      expect(minBtn?.hidden).toBe(true);
+      expect(maxBtn?.hidden).toBe(true);
+
+      // Double-click header must not unmaximize primary kiosk window
+      const header = primaryDialog?.querySelector(
+        ".x11-dialog__header",
+      ) as HTMLElement | null;
+      header?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      expect(primaryDialog?.classList.contains("x11-dialog--maximized")).toBe(
+        true,
+      );
+
+      // Secondary window remains normal floating & closable
+      const win2 = {
+        id: 202,
+        x: 40,
+        y: 40,
+        width: 240,
+        height: 160,
+        mapped: true,
+        raster: {
+          width: 240,
+          height: 160,
+          data: new Uint32Array(240 * 160).fill(0xffffff),
+        },
+        children: [],
+        properties: new Map([
+          [
+            39,
+            {
+              type: 31,
+              format: 8,
+              data: new TextEncoder().encode("Preferences"),
+            },
+          ],
+        ]),
+        owner: { destroy: jest.fn(), sendEvent: jest.fn() },
+      };
+      server.root.children!.push(win2 as any);
+      server.emitEvent("damage", { x: 0, y: 0, width: 100, height: 100 });
+      await new Promise((r) => setTimeout(r, 30));
+
+      const secondaryDialog = el.shadowRoot?.querySelector(
+        'dialog[data-x11-window-id="202"]',
+      ) as HTMLElement | null;
+      expect(secondaryDialog?.dataset.kioskPrimary).toBeUndefined();
+      expect(secondaryDialog?.classList.contains("x11-dialog--maximized")).toBe(
+        false,
+      );
+      expect(
+        (
+          secondaryDialog?.querySelector(
+            '[data-action="close"]',
+          ) as HTMLElement | null
+        )?.hidden,
+      ).toBe(false);
+
+      // Frameless mode renders accessible corner pill and exit event
+      el.setKioskConfig({
+        enabled: true,
+        frameless: true,
+        allowFullscreen: true,
+        allowExit: true,
+      });
+      const pill = primaryDialog?.querySelector(
+        ".x11-kiosk-pill",
+      ) as HTMLElement | null;
+      expect(pill).not.toBeNull();
+      expect(pill?.hidden).toBe(false);
+
+      const exitEvents: Event[] = [];
+      el.addEventListener("shadow-claw-kiosk-exit-request", (ev) =>
+        exitEvents.push(ev),
+      );
+      const exitBtn = pill?.querySelector(
+        '[data-action="kiosk-exit"]',
+      ) as HTMLButtonElement | null;
+      expect(exitBtn?.getAttribute("aria-label")).toBeTruthy();
+      exitBtn?.click();
+      expect(exitEvents).toHaveLength(1);
+
+      // Closing primary window dispatches kiosk-primary-closed
+      server.win.mapped = false;
+      server.emitEvent("damage", { x: 0, y: 0, width: 100, height: 100 });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(closedEvents).toHaveLength(1);
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("supports configurable titlebar hidden with buttons=[], custom buttons, title override, and auto-hide", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as any;
+    document.body.appendChild(el);
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    try {
+      const server = createFakeServer();
+      el.attachServer(server as any);
+      server.emitEvent("MapWindow", { id: 101 });
+      await new Promise((r) => setTimeout(r, 20));
+
+      const dialog = el.shadowRoot?.querySelector(
+        'dialog[data-x11-window-id="101"]',
+      ) as HTMLElement;
+      const header = dialog.querySelector(".x11-dialog__header") as HTMLElement;
+      const titleEl = dialog.querySelector(".x11-dialog__title") as HTMLElement;
+      const pill = dialog.querySelector(".x11-kiosk-pill") as HTMLElement;
+      const audioBtn = dialog.querySelector(
+        '[data-action="toggle-audio"]',
+      ) as HTMLButtonElement;
+      const minBtn = dialog.querySelector(
+        '[data-action="minimize"]',
+      ) as HTMLButtonElement;
+      const maxBtn = dialog.querySelector(
+        '[data-action="maximize"]',
+      ) as HTMLButtonElement;
+      const fsBtn = dialog.querySelector(
+        '[data-action="fullscreen"]',
+      ) as HTMLButtonElement;
+      const closeBtn = dialog.querySelector(
+        '[data-action="close"]',
+      ) as HTMLButtonElement;
+      const exitBtn = header.querySelector(
+        '[data-action="kiosk-exit"]',
+      ) as HTMLButtonElement;
+      const revealZone = dialog.querySelector(
+        ".x11-titlebar-reveal-zone",
+      ) as HTMLElement;
+
+      // 1. Hidden with zero buttons omits floating corner pill too
+      el.setKioskConfig({
+        enabled: true,
+        titlebar: {
+          mode: "hidden",
+          autoHide: false,
+          autoHideDelayMs: 3000,
+          revealOn: "edge",
+          revealOnEdge: true,
+          buttons: {
+            audio: false,
+            minimize: false,
+            maximize: false,
+            fullscreen: false,
+            close: false,
+            exit: false,
+          },
+        },
+      });
+      expect(dialog.classList.contains("x11-dialog--kiosk-frameless")).toBe(
+        true,
+      );
+      expect(pill.hidden).toBe(true);
+
+      // 2. Visible with custom button selection and title override
+      const exitEvents: Event[] = [];
+      el.addEventListener("shadow-claw-kiosk-exit-request", (ev: Event) =>
+        exitEvents.push(ev),
+      );
+      el.setKioskConfig({
+        enabled: true,
+        titlebar: {
+          mode: "visible",
+          autoHide: false,
+          autoHideDelayMs: 3000,
+          revealOn: "edge",
+          revealOnEdge: true,
+          title: "Custom Kiosk Title",
+          buttons: {
+            audio: true,
+            minimize: false,
+            maximize: false,
+            fullscreen: true,
+            close: true,
+            exit: true,
+          },
+        },
+      });
+      expect(dialog.classList.contains("x11-dialog--kiosk-frameless")).toBe(
+        false,
+      );
+      expect(titleEl.textContent).toBe("Custom Kiosk Title");
+      expect(audioBtn.hidden).toBe(false);
+      expect(minBtn.hidden).toBe(true);
+      expect(maxBtn.hidden).toBe(true);
+      expect(fsBtn.hidden).toBe(false);
+      expect(closeBtn.hidden).toBe(false);
+      expect(exitBtn.hidden).toBe(false);
+      exitBtn.click();
+      expect(exitEvents).toHaveLength(1);
+
+      // 3. Auto-hide hides after delay, reveals on edge trigger, pauses while focused
+      jest.useFakeTimers();
+      try {
+        el.setKioskConfig({
+          enabled: true,
+          titlebar: {
+            mode: "auto-hide",
+            autoHide: true,
+            autoHideDelayMs: 1200,
+            revealOn: "edge",
+            revealOnEdge: true,
+            buttons: {
+              audio: false,
+              minimize: false,
+              maximize: false,
+              fullscreen: true,
+              close: false,
+              exit: true,
+            },
+          },
+        });
+        expect(
+          dialog.classList.contains("x11-dialog--kiosk-titlebar-autohide"),
+        ).toBe(true);
+        expect(revealZone.hidden).toBe(false);
+        expect(dialog.classList.contains("x11-dialog--titlebar-hidden")).toBe(
+          false,
+        );
+
+        jest.advanceTimersByTime(1250);
+        expect(dialog.classList.contains("x11-dialog--titlebar-hidden")).toBe(
+          true,
+        );
+
+        revealZone.dispatchEvent(new Event("pointerenter"));
+        expect(dialog.classList.contains("x11-dialog--titlebar-hidden")).toBe(
+          false,
+        );
+
+        // Stays visible while header has focus
+        header.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+        jest.advanceTimersByTime(2000);
+        expect(dialog.classList.contains("x11-dialog--titlebar-hidden")).toBe(
+          false,
+        );
+
+        header.dispatchEvent(
+          new FocusEvent("focusout", { bubbles: true, relatedTarget: null }),
+        );
+        jest.advanceTimersByTime(1250);
+        expect(dialog.classList.contains("x11-dialog--titlebar-hidden")).toBe(
+          true,
+        );
+      } finally {
+        jest.useRealTimers();
+      }
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("supports frameless auto-hide corner pill with maximize + fullscreen and revealOn=click", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as any;
+    document.body.appendChild(el);
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    try {
+      const server = createFakeServer();
+      el.attachServer(server as any);
+      server.emitEvent("MapWindow", { id: 101 });
+      await new Promise((r) => setTimeout(r, 20));
+
+      const dialog = el.shadowRoot?.querySelector(
+        'dialog[data-x11-window-id="101"]',
+      ) as HTMLElement;
+      const pill = dialog.querySelector(".x11-kiosk-pill") as HTMLElement;
+      const pillReveal = dialog.querySelector(
+        ".x11-kiosk-pill-reveal",
+      ) as HTMLButtonElement;
+      const pillMaxBtn = pill.querySelector(
+        '[data-action="kiosk-maximize"]',
+      ) as HTMLButtonElement;
+      const pillFsBtn = pill.querySelector(
+        '[data-action="kiosk-fullscreen"]',
+      ) as HTMLButtonElement;
+      const pillExitBtn = pill.querySelector(
+        '[data-action="kiosk-exit"]',
+      ) as HTMLButtonElement;
+      const pillMinBtn = pill.querySelector(
+        '[data-action="kiosk-minimize"]',
+      ) as HTMLButtonElement;
+      const pillCloseBtn = pill.querySelector(
+        '[data-action="kiosk-close"]',
+      ) as HTMLButtonElement;
+
+      jest.useFakeTimers();
+      try {
+        el.setKioskConfig({
+          enabled: true,
+          titlebar: {
+            mode: "hidden",
+            autoHide: true,
+            autoHideDelayMs: 1200,
+            revealOn: "click",
+            revealOnEdge: false,
+            buttons: {
+              audio: false,
+              minimize: false,
+              maximize: true,
+              fullscreen: true,
+              close: false,
+              exit: false,
+            },
+          },
+        });
+
+        expect(dialog.classList.contains("x11-dialog--kiosk-frameless")).toBe(
+          true,
+        );
+        expect(pill.hidden).toBe(false);
+        expect(pill.classList.contains("x11-kiosk-pill--autohidden")).toBe(
+          false,
+        );
+        expect(pillReveal.hidden).toBe(true);
+        expect(pillMaxBtn.hidden).toBe(false);
+        expect(pillFsBtn.hidden).toBe(false);
+        expect(pillExitBtn.hidden).toBe(true);
+        expect(pillMinBtn.hidden).toBe(true);
+        expect(pillCloseBtn.hidden).toBe(true);
+
+        // Maximize/restore toggles cleanly between maximized and normal
+        pillMaxBtn.click();
+        expect(dialog.classList.contains("x11-dialog--maximized")).toBe(false);
+        expect(pillMaxBtn.getAttribute("aria-pressed")).toBe("false");
+        pillMaxBtn.click();
+        expect(dialog.classList.contains("x11-dialog--maximized")).toBe(true);
+        expect(pillMaxBtn.getAttribute("aria-pressed")).toBe("true");
+
+        // Auto-hides after 1200ms of inactivity
+        jest.advanceTimersByTime(1250);
+        expect(pill.classList.contains("x11-kiosk-pill--autohidden")).toBe(
+          true,
+        );
+        expect(pillReveal.hidden).toBe(false);
+
+        // Hover alone does NOT reveal when revealOn === "click"
+        pillReveal.dispatchEvent(new Event("pointerenter"));
+        expect(pill.classList.contains("x11-kiosk-pill--autohidden")).toBe(
+          true,
+        );
+
+        // Clicking or tapping the corner area reveals the pill cleanly
+        pillReveal.dispatchEvent(
+          new Event("pointerdown", { bubbles: true, cancelable: true }),
+        );
+        expect(pill.classList.contains("x11-kiosk-pill--autohidden")).toBe(
+          false,
+        );
+        expect(pillReveal.hidden).toBe(true);
+
+        // Auto-hides again after another delay
+        jest.advanceTimersByTime(1250);
+        expect(pill.classList.contains("x11-kiosk-pill--autohidden")).toBe(
+          true,
+        );
+        expect(pillReveal.hidden).toBe(false);
+      } finally {
+        jest.useRealTimers();
+      }
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
 });

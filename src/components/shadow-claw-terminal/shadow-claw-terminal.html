@@ -5,6 +5,7 @@
     popover="manual"
   >
     <div class="terminal-dialog__surface" data-role="surface">
+      <div class="terminal__reveal-zone" data-role="reveal-zone" hidden></div>
       <div class="terminal__header">
         <div class="terminal__title-group">
           <span class="terminal__badge">WebVM</span>
@@ -57,6 +58,14 @@
             class="terminal-dialog__btn terminal-dialog__close"
             data-action="close"
             title="Close"
+            type="button"
+          ></button>
+          <button
+            aria-label="Open ShadowClaw"
+            class="terminal-dialog__btn"
+            data-action="kiosk-exit"
+            hidden
+            title="Open ShadowClaw"
             type="button"
           ></button>
         </div>

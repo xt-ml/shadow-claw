@@ -1,6 +1,6 @@
 {
   "name": "shadow-claw",
-  "version": "1.72.2",
+  "version": "1.73.0",
   "type": "module",
   "license": "AGPL-3.0",
   "description": "ShadowClaw - multi-runtime AI assistant.",

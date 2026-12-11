@@ -1,0 +1,242 @@
+import { jest } from "@jest/globals";
+import { normalizeSiteConfigWebVM } from "../../../utils/webvm-config.js";
+import {
+  buildX11KioskConfig,
+  setupKioskController,
+} from "./kiosk-controller.js";
+
+function createEventBus() {
+  const map = new Map<string, Set<(payload: any) => void>>();
+  return {
+    on(event: string, fn: (payload: any) => void) {
+      if (!map.has(event)) map.set(event, new Set());
+      map.get(event)!.add(fn);
+    },
+    off(event: string, fn: (payload: any) => void) {
+      map.get(event)?.delete(fn);
+    },
+    emit(event: string, payload?: any) {
+      for (const fn of map.get(event) ?? []) {
+        fn(payload);
+      }
+    },
+  };
+}
+
+function buildShadowDom() {
+  const host = document.createElement("shadow-claw");
+  const shadow = host.attachShadow({ mode: "open" });
+  shadow.innerHTML = `
+    <div class="app">
+      <main class="main-content"></main>
+    </div>
+    <section class="kiosk-boot-overlay" hidden aria-labelledby="kioskBootTitle">
+      <div class="kiosk-boot-card">
+        <h1 id="kioskBootTitle" class="kiosk-boot-title">Starting WebVM</h1>
+        <p class="kiosk-boot-status" role="status" aria-live="polite"></p>
+        <progress class="kiosk-boot-progress" aria-label="WebVM startup progress"></progress>
+        <div class="kiosk-boot-error" role="alert" hidden>
+          <p class="kiosk-boot-error-message"></p>
+          <div class="kiosk-boot-actions">
+            <button type="button" data-action="kiosk-retry">Retry</button>
+            <button type="button" data-action="kiosk-reset-disk">Reset Data Disk</button>
+            <button type="button" data-action="kiosk-exit">Open ShadowClaw</button>
+          </div>
+        </div>
+        <div class="kiosk-boot-audio" hidden>
+          <button type="button" data-action="kiosk-unlock-audio">Enable Audio</button>
+        </div>
+        <details class="kiosk-boot-logs">
+          <summary>Boot Logs</summary>
+          <pre class="kiosk-boot-log-output" tabindex="0" role="region" aria-label="WebVM boot log"></pre>
+        </details>
+      </div>
+    </section>
+  `;
+  document.body.appendChild(host);
+  return { host, shadow };
+}
+
+describe("kiosk-controller", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+    document.documentElement.classList.remove("sc-kiosk-mode");
+  });
+
+  it("mounts kiosk overlay, sets inert on .app, updates stage, and dismisses when x11 window maps", () => {
+    const { host, shadow } = buildShadowDom();
+    const events = createEventBus();
+    const startWebVMKiosk = jest.fn(async () => {});
+    const relaunchWebVMKiosk = jest.fn(async () => {});
+    const setKioskActive = jest.fn();
+    const webvmConfig = normalizeSiteConfigWebVM({
+      webvm: {
+        enabled: true,
+        mode: "kiosk",
+        kiosk: {
+          loadingTitle: "Starting Xeyes",
+          readyWhen: "x11-window",
+          allowExit: true,
+        },
+        recipes: [
+          {
+            id: "xeyes",
+            name: "Xeyes",
+            packages: ["xeyes"],
+            entrypoint: ["xeyes"],
+          },
+        ],
+      },
+    })!;
+
+    const cleanup = setupKioskController({
+      host,
+      shadowRoot: shadow,
+      orchestrator: { events },
+      orchestratorStore: {
+        kioskActive: true,
+        webvmConfig,
+        startWebVMKiosk,
+        relaunchWebVMKiosk,
+        setKioskActive,
+      },
+    });
+
+    const appEl = shadow.querySelector(".app") as HTMLElement & {
+      inert: boolean;
+    };
+    const overlay = shadow.querySelector(".kiosk-boot-overlay") as HTMLElement;
+    const title = shadow.querySelector(".kiosk-boot-title") as HTMLElement;
+    const status = shadow.querySelector(".kiosk-boot-status") as HTMLElement;
+
+    expect(host.getAttribute("data-kiosk")).toBe("true");
+    expect(appEl.inert).toBe(true);
+    expect(overlay.hidden).toBe(false);
+    expect(title.textContent).toBe("Starting Xeyes");
+    expect(startWebVMKiosk).toHaveBeenCalledTimes(1);
+
+    events.emit("vm-kiosk-stage", {
+      stage: "provisioning",
+      message: "Installing xeyes...",
+    });
+    expect(status.textContent).toBe("Installing xeyes...");
+
+    // Mock an X11 window host reporting a mapped non-popup window
+    const x11Host = document.createElement("shadow-claw-x11-window") as any;
+    x11Host.listWindows = () => [
+      { windowId: 1, title: "xeyes", mode: "maximized" },
+    ];
+    shadow.appendChild(x11Host);
+    x11Host.dispatchEvent(
+      new CustomEvent("shadow-claw-x11-windows-change", {
+        bubbles: true,
+        composed: true,
+      }),
+    );
+
+    expect(overlay.hidden).toBe(true);
+    cleanup();
+  });
+
+  it("shows error alert with retry and escape hatch to restore ShadowClaw chrome", () => {
+    const { host, shadow } = buildShadowDom();
+    document.documentElement.classList.add("sc-kiosk-mode");
+    const events = createEventBus();
+    const startWebVMKiosk = jest.fn(async () => {});
+    const setKioskActive = jest.fn();
+    const webvmConfig = normalizeSiteConfigWebVM({
+      webvm: {
+        enabled: true,
+        mode: "kiosk",
+        kiosk: { allowExit: true, readyWhen: "x11-window" },
+      },
+    })!;
+
+    const cleanup = setupKioskController({
+      host,
+      shadowRoot: shadow,
+      orchestrator: { events },
+      orchestratorStore: {
+        kioskActive: true,
+        webvmConfig,
+        startWebVMKiosk,
+        relaunchWebVMKiosk: jest.fn(async () => {}),
+        setKioskActive,
+      },
+    });
+
+    const overlay = shadow.querySelector(".kiosk-boot-overlay") as HTMLElement;
+    const errPanel = shadow.querySelector(".kiosk-boot-error") as HTMLElement;
+    const errMsg = shadow.querySelector(
+      ".kiosk-boot-error-message",
+    ) as HTMLElement;
+
+    events.emit("vm-kiosk-stage", {
+      stage: "error",
+      message: "WebAssembly JSPI is required.",
+    });
+
+    expect(errPanel.hidden).toBe(false);
+    expect(errMsg.textContent).toBe("WebAssembly JSPI is required.");
+
+    const retryBtn = shadow.querySelector(
+      '[data-action="kiosk-retry"]',
+    ) as HTMLButtonElement;
+    retryBtn.click();
+    expect(errPanel.hidden).toBe(true);
+    expect(startWebVMKiosk).toHaveBeenCalledTimes(2);
+
+    const exitBtn = shadow.querySelector(
+      '[data-action="kiosk-exit"]',
+    ) as HTMLButtonElement;
+    exitBtn.click();
+
+    const appEl = shadow.querySelector(".app") as HTMLElement & {
+      inert: boolean;
+    };
+    expect(host.hasAttribute("data-kiosk")).toBe(false);
+    expect(appEl.inert).toBe(false);
+    expect(overlay.hidden).toBe(true);
+    expect(document.documentElement.classList.contains("sc-kiosk-mode")).toBe(
+      false,
+    );
+    expect(setKioskActive).toHaveBeenCalledWith(false);
+    cleanup();
+  });
+
+  it("buildX11KioskConfig forwards normalized kiosk.titlebar configuration", () => {
+    const webvmConfig = normalizeSiteConfigWebVM({
+      webvm: {
+        enabled: true,
+        mode: "kiosk",
+        kiosk: {
+          titlebar: {
+            mode: "auto-hide",
+            autoHideDelayMs: 2500,
+            title: "My App",
+            buttons: ["fullscreen", "exit"],
+          },
+        },
+      },
+    })!;
+
+    const cfg = buildX11KioskConfig(webvmConfig, true);
+    expect(cfg?.titlebar).toEqual({
+      mode: "auto-hide",
+      autoHide: true,
+      autoHideDelayMs: 2500,
+      revealOn: "edge",
+      revealOnEdge: true,
+      title: "My App",
+      buttons: {
+        audio: false,
+        minimize: false,
+        maximize: false,
+        fullscreen: true,
+        close: false,
+        exit: true,
+      },
+    });
+    expect(buildX11KioskConfig(webvmConfig, false)).toBeNull();
+  });
+});

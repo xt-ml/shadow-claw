@@ -19,6 +19,7 @@ import {
   setVMUnkernelAssetBaseUrlPreference,
   setVMUnkernelDataDiskModePreference,
   setVMUnkernelDataDiskSizeGiBPreference,
+  setVMUnkernelDiskNamespacePreference,
   setVMUnkernelGatewayUrlPreference,
   setVMUnkernelMemoryMiBPreference,
   setVMUnkernelNetModePreference,
@@ -32,6 +33,8 @@ import {
 } from "../../shell/vm.js";
 
 import { setStorageRoot } from "../../storage/storage.js";
+import { runWebVMKioskPipeline } from "../../shell/vm-recipe-runner.js";
+import type { NormalizedSiteConfigWebVM } from "../../utils/webvm-config.js";
 import { executeTool } from "./execute-tool.js";
 import { executeToolChain } from "./tool-chain.js";
 import { resolveX11Request } from "../tools/vm/x11-rpc.js";
@@ -65,6 +68,8 @@ let terminalConnectionInProgress: boolean = false;
 let terminalOpenGeneration: number = 0;
 let terminalOpenPromise: Promise<void> | null = null;
 let pendingVMReboot: boolean = false;
+let activeKioskAbortController: AbortController | null = null;
+let lastKioskConfig: NormalizedSiteConfigWebVM | null = null;
 
 /**
  * Request a 9p workspace sync from host into the VM.
@@ -457,6 +462,11 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
     "x11Transport",
   );
 
+  const hasUnkernelDiskNamespace = Object.prototype.hasOwnProperty.call(
+    payload || {},
+    "unkernelDiskNamespace",
+  );
+
   if (
     hasMode ||
     hasEngine ||
@@ -472,7 +482,8 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
     hasUnkernelDataDiskSizeGiB ||
     hasSoundEnabled ||
     hasX11Enabled ||
-    hasX11Transport
+    hasX11Transport ||
+    hasUnkernelDiskNamespace
   ) {
     if (hasMode) {
       setVMBootModePreference(mode);
@@ -536,6 +547,10 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
       setVMX11TransportPreference(payload?.x11Transport);
     }
 
+    if (hasUnkernelDiskNamespace) {
+      setVMUnkernelDiskNamespacePreference?.(payload?.unkernelDiskNamespace);
+    }
+
     // Defer reboot only when a non-terminal command is running; when the
     // interactive terminal is open (or VM is idle), apply new VM/network
     // settings immediately by closing the stale session and rebooting.
@@ -563,7 +578,7 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
   }
 });
 
-INCOMING_MESSAGE_HANDLERS.set("vm-unkernel-reset-data-disk", async () => {
+INCOMING_MESSAGE_HANDLERS.set("vm-unkernel-reset-data-disk", async (db) => {
   pendingVMReboot = false;
   const sessionWasClosed = closeTerminalSession();
   if (sessionWasClosed) {
@@ -572,6 +587,9 @@ INCOMING_MESSAGE_HANDLERS.set("vm-unkernel-reset-data-disk", async () => {
 
   try {
     await resetUnkernelVMDataDisk();
+    if (CONFIG_KEYS.VM_RECIPE_STATE) {
+      await setConfig(db, CONFIG_KEYS.VM_RECIPE_STATE, "").catch(() => {});
+    }
     post({ type: "vm-unkernel-data-disk-reset", payload: { ok: true } });
 
     if (getVMBootModePreference() !== "disabled") {
@@ -588,6 +606,70 @@ INCOMING_MESSAGE_HANDLERS.set("vm-unkernel-reset-data-disk", async () => {
       },
     });
   }
+});
+
+INCOMING_MESSAGE_HANDLERS.set("vm-kiosk-start", async (db, payload) => {
+  const config = payload?.config as NormalizedSiteConfigWebVM | undefined;
+  if (!config || typeof config !== "object") {
+    post({
+      type: "vm-kiosk-stage",
+      payload: {
+        stage: "error",
+        message: "Missing kiosk WebVM configuration.",
+      },
+    });
+    return;
+  }
+
+  activeKioskAbortController?.abort();
+  const controller = new AbortController();
+  activeKioskAbortController = controller;
+  lastKioskConfig = config;
+
+  if (config.storage?.diskNamespace !== undefined) {
+    setVMUnkernelDiskNamespacePreference?.(config.storage.diskNamespace);
+  }
+
+  await runWebVMKioskPipeline({
+    config,
+    db,
+    forceReprovision: Boolean(payload?.forceReprovision),
+    signal: controller.signal,
+    onStage: (stagePayload) => {
+      if (!controller.signal.aborted) {
+        post({ type: "vm-kiosk-stage", payload: stagePayload });
+      }
+    },
+  });
+});
+
+INCOMING_MESSAGE_HANDLERS.set("vm-kiosk-relaunch", async (db) => {
+  if (!lastKioskConfig) {
+    post({
+      type: "vm-kiosk-stage",
+      payload: {
+        stage: "error",
+        message: "No active kiosk configuration to relaunch.",
+      },
+    });
+    return;
+  }
+
+  activeKioskAbortController?.abort();
+  const controller = new AbortController();
+  activeKioskAbortController = controller;
+
+  await runWebVMKioskPipeline({
+    config: lastKioskConfig,
+    db,
+    launchOnly: true,
+    signal: controller.signal,
+    onStage: (stagePayload) => {
+      if (!controller.signal.aborted) {
+        post({ type: "vm-kiosk-stage", payload: stagePayload });
+      }
+    },
+  });
 });
 
 INCOMING_MESSAGE_HANDLERS.set("vm-terminal-open", (db, payload) => {

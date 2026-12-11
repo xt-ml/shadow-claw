@@ -13,6 +13,7 @@ import { type ResolvedTheme, themeStore } from "../../stores/theme.js";
 import { VMStatusPayload } from "../../subsystems/worker/types.js";
 import { getSharedAudioHost } from "../../utils/audio.js";
 import { effect } from "../../utils/signals.js";
+import type { NormalizedWebVMKioskTitlebar } from "../../utils/webvm-config.js";
 
 import { fitTerminal } from "./utils/fit-terminal.js";
 import {
@@ -137,6 +138,15 @@ export class ShadowClawTerminal extends ShadowClawElement {
   terminalOpened: boolean;
   vmStatus: VMStatusPayload;
   windowMode: FloatingWindowMode;
+  kioskModeEnabled: boolean;
+  kioskOptions: {
+    frameless?: boolean;
+    allowFullscreen?: boolean;
+    allowExit?: boolean;
+    titlebar?: NormalizedWebVMKioskTitlebar;
+  };
+  autoHideTimer: ReturnType<typeof setTimeout> | null;
+  autoHideCleanup: (() => void) | null;
 
   constructor() {
     super();
@@ -168,6 +178,10 @@ export class ShadowClawTerminal extends ShadowClawElement {
     this.restoreModeAfterFullscreen = "normal";
     this.restoreModeAfterMinimize = "normal";
     this.savedBounds = null;
+    this.kioskModeEnabled = false;
+    this.kioskOptions = {};
+    this.autoHideTimer = null;
+    this.autoHideCleanup = null;
     this.screenResizeObserver = null;
     this.terminalDisposed = false;
     this.terminalOpened = false;
@@ -349,6 +363,8 @@ export class ShadowClawTerminal extends ShadowClawElement {
       this.audioEffectCleanup();
       this.audioEffectCleanup = null;
     }
+
+    this.teardownTitlebarAutoHide();
 
     super.disconnectedCallback();
     this.bootRequested = false;
@@ -764,6 +780,211 @@ export class ShadowClawTerminal extends ShadowClawElement {
     }
   }
 
+  resolveEffectiveTitlebar(): NormalizedWebVMKioskTitlebar {
+    if (this.kioskOptions.titlebar) {
+      return this.kioskOptions.titlebar;
+    }
+    const frameless = Boolean(this.kioskOptions.frameless);
+    return {
+      mode: frameless ? "hidden" : "visible",
+      autoHide: false,
+      autoHideDelayMs: 3000,
+      revealOn: "edge",
+      revealOnEdge: true,
+      buttons: {
+        audio: true,
+        minimize: false,
+        maximize: false,
+        fullscreen: this.kioskOptions.allowFullscreen !== false,
+        close: false,
+        exit: false,
+      },
+    };
+  }
+
+  teardownTitlebarAutoHide() {
+    if (this.autoHideTimer !== null) {
+      clearTimeout(this.autoHideTimer);
+      this.autoHideTimer = null;
+    }
+    this.autoHideCleanup?.();
+    this.autoHideCleanup = null;
+    this.removeAttribute("data-titlebar-hidden");
+  }
+
+  setupTitlebarAutoHide(delayMs: number, revealOnEdge: boolean) {
+    this.teardownTitlebarAutoHide();
+    const root = this.shadowRoot;
+    const dialog = this.getDialog();
+    const header = root?.querySelector(
+      ".terminal__header",
+    ) as HTMLElement | null;
+    const revealZone = root?.querySelector(
+      ".terminal__reveal-zone",
+    ) as HTMLElement | null;
+    if (!dialog || !header) {
+      return;
+    }
+    let headerHovered = false;
+    let headerFocused = false;
+    const isInteracting = () => headerHovered || headerFocused;
+
+    const clearTimer = () => {
+      if (this.autoHideTimer !== null) {
+        clearTimeout(this.autoHideTimer);
+        this.autoHideTimer = null;
+      }
+    };
+    const scheduleHide = () => {
+      clearTimer();
+      if (
+        isInteracting() ||
+        !this.kioskModeEnabled ||
+        this.resolveEffectiveTitlebar().mode !== "auto-hide"
+      ) {
+        return;
+      }
+      this.autoHideTimer = setTimeout(() => {
+        this.autoHideTimer = null;
+        if (!isInteracting()) {
+          this.setAttribute("data-titlebar-hidden", "true");
+        }
+      }, delayMs);
+    };
+    const revealBar = () => {
+      this.removeAttribute("data-titlebar-hidden");
+      scheduleHide();
+    };
+
+    const onHeaderEnter = () => {
+      headerHovered = true;
+      clearTimer();
+      this.removeAttribute("data-titlebar-hidden");
+    };
+    const onHeaderLeave = () => {
+      headerHovered = false;
+      scheduleHide();
+    };
+    const onHeaderFocusIn = () => {
+      headerFocused = true;
+      clearTimer();
+      this.removeAttribute("data-titlebar-hidden");
+    };
+    const onHeaderFocusOut = (ev: FocusEvent) => {
+      const next = ev.relatedTarget as Node | null;
+      if (!next || !header.contains(next)) {
+        headerFocused = false;
+        scheduleHide();
+      }
+    };
+    const onRevealTrigger = () => {
+      revealBar();
+    };
+    const onRevealClickTrigger = (ev: Event) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      revealBar();
+    };
+    const onDialogPointerMove = (ev: PointerEvent) => {
+      if (!revealOnEdge) {
+        return;
+      }
+      const rect = dialog.getBoundingClientRect?.();
+      const relY = rect ? ev.clientY - rect.top : ev.clientY;
+      if (relY <= 12) {
+        revealBar();
+      }
+    };
+
+    header.addEventListener("pointerenter", onHeaderEnter);
+    header.addEventListener("pointerleave", onHeaderLeave);
+    header.addEventListener("focusin", onHeaderFocusIn);
+    header.addEventListener("focusout", onHeaderFocusOut);
+    if (revealOnEdge) {
+      revealZone?.addEventListener("pointerenter", onRevealTrigger);
+      dialog.addEventListener("pointermove", onDialogPointerMove);
+    }
+    revealZone?.addEventListener("pointerdown", onRevealClickTrigger);
+    revealZone?.addEventListener("click", onRevealClickTrigger);
+
+    this.autoHideCleanup = () => {
+      header.removeEventListener("pointerenter", onHeaderEnter);
+      header.removeEventListener("pointerleave", onHeaderLeave);
+      header.removeEventListener("focusin", onHeaderFocusIn);
+      header.removeEventListener("focusout", onHeaderFocusOut);
+      revealZone?.removeEventListener("pointerenter", onRevealTrigger);
+      revealZone?.removeEventListener("pointerdown", onRevealClickTrigger);
+      revealZone?.removeEventListener("click", onRevealClickTrigger);
+      dialog.removeEventListener("pointermove", onDialogPointerMove);
+    };
+
+    scheduleHide();
+  }
+
+  setKioskMode(
+    enabled: boolean,
+    options: {
+      frameless?: boolean;
+      allowFullscreen?: boolean;
+      allowExit?: boolean;
+      titlebar?: NormalizedWebVMKioskTitlebar;
+    } = {},
+  ) {
+    this.kioskModeEnabled = Boolean(enabled);
+    this.kioskOptions = this.kioskModeEnabled ? { ...options } : {};
+    const titleEl = this.shadowRoot?.querySelector(
+      "#terminal-window-title",
+    ) as HTMLElement | null;
+    const revealZone = this.shadowRoot?.querySelector(
+      ".terminal__reveal-zone",
+    ) as HTMLElement | null;
+
+    if (this.kioskModeEnabled) {
+      const tb = this.resolveEffectiveTitlebar();
+      this.setAttribute("data-kiosk", "true");
+      this.setAttribute("data-kiosk-titlebar", tb.mode);
+      if (tb.mode === "hidden") {
+        this.setAttribute("data-kiosk-frameless", "true");
+      } else {
+        this.removeAttribute("data-kiosk-frameless");
+      }
+      if (titleEl) {
+        titleEl.textContent = tb.title || "Alpine Console";
+      }
+      if (revealZone) {
+        revealZone.hidden = tb.mode !== "auto-hide";
+      }
+      if (tb.mode === "auto-hide") {
+        this.setupTitlebarAutoHide(
+          tb.autoHideDelayMs,
+          tb.revealOn !== "click" && tb.revealOnEdge !== false,
+        );
+      } else {
+        this.teardownTitlebarAutoHide();
+      }
+    } else {
+      this.teardownTitlebarAutoHide();
+      this.removeAttribute("data-kiosk");
+      this.removeAttribute("data-kiosk-frameless");
+      this.removeAttribute("data-kiosk-titlebar");
+      if (titleEl) {
+        titleEl.textContent = "Alpine Console";
+      }
+      if (revealZone) {
+        revealZone.hidden = true;
+      }
+    }
+    if (this.kioskModeEnabled) {
+      if (this.windowMode !== "maximized" && this.windowMode !== "fullscreen") {
+        this.setWindowMode("maximized");
+      } else {
+        this.updateControlButtons();
+      }
+    } else {
+      this.updateControlButtons();
+    }
+  }
+
   updateControlButtons() {
     const dialog = this.getDialog();
     if (!dialog) {
@@ -773,6 +994,7 @@ export class ShadowClawTerminal extends ShadowClawElement {
     const isMin = this.windowMode === "minimized";
     const isMax = this.windowMode === "maximized";
     const isFs = this.windowMode === "fullscreen";
+    const tb = this.kioskModeEnabled ? this.resolveEffectiveTitlebar() : null;
 
     dialog.classList.toggle("terminal-dialog--minimized", isMin);
     dialog.classList.toggle("terminal-dialog--maximized", isMax);
@@ -780,6 +1002,7 @@ export class ShadowClawTerminal extends ShadowClawElement {
 
     const minBtn = dialog.querySelector('[data-action="minimize"]');
     if (minBtn instanceof HTMLButtonElement) {
+      minBtn.hidden = tb ? !tb.buttons.minimize : false;
       minBtn.setAttribute("aria-pressed", String(isMin));
       minBtn.setAttribute(
         "aria-label",
@@ -792,6 +1015,7 @@ export class ShadowClawTerminal extends ShadowClawElement {
 
     const maxBtn = dialog.querySelector('[data-action="maximize"]');
     if (maxBtn instanceof HTMLButtonElement) {
+      maxBtn.hidden = tb ? !tb.buttons.maximize : false;
       maxBtn.setAttribute("aria-pressed", String(isMax));
       maxBtn.setAttribute(
         "aria-label",
@@ -804,6 +1028,7 @@ export class ShadowClawTerminal extends ShadowClawElement {
 
     const fsBtn = dialog.querySelector('[data-action="fullscreen"]');
     if (fsBtn instanceof HTMLButtonElement) {
+      fsBtn.hidden = tb ? !tb.buttons.fullscreen : false;
       fsBtn.setAttribute("aria-pressed", String(isFs));
       fsBtn.setAttribute(
         "aria-label",
@@ -819,7 +1044,19 @@ export class ShadowClawTerminal extends ShadowClawElement {
 
     const closeBtn = dialog.querySelector('[data-action="close"]');
     if (closeBtn instanceof HTMLButtonElement) {
+      closeBtn.hidden = tb ? !tb.buttons.close : false;
       setFloatingWindowControlIcon(closeBtn, "close");
+    }
+
+    const audioBtn = dialog.querySelector('[data-action="toggle-audio"]');
+    if (audioBtn instanceof HTMLButtonElement) {
+      audioBtn.hidden = tb ? !tb.buttons.audio : false;
+    }
+
+    const exitBtn = dialog.querySelector('[data-action="kiosk-exit"]');
+    if (exitBtn instanceof HTMLButtonElement) {
+      exitBtn.hidden = tb ? !tb.buttons.exit : true;
+      setFloatingWindowControlIcon(exitBtn, "restore");
     }
 
     this.updateAudioControlButton();
@@ -830,6 +1067,8 @@ export class ShadowClawTerminal extends ShadowClawElement {
       this.audioEffectCleanup();
       this.audioEffectCleanup = null;
     }
+
+    this.teardownTitlebarAutoHide();
     const host = getSharedAudioHost();
     const vmBus = host.getBus("vm");
     const disposeEffect = effect(() => {
@@ -918,6 +1157,15 @@ export class ShadowClawTerminal extends ShadowClawElement {
     const dialog = this.getDialog();
     if (!dialog || this.windowMode === nextMode) {
       return;
+    }
+    if (this.kioskModeEnabled) {
+      const tbButtons = this.resolveEffectiveTitlebar().buttons;
+      if (nextMode === "minimized" && !tbButtons.minimize) {
+        return;
+      }
+      if (nextMode === "normal" && !tbButtons.maximize && !tbButtons.minimize) {
+        return;
+      }
     }
 
     const prevMode = this.windowMode;
@@ -1172,6 +1420,19 @@ export class ShadowClawTerminal extends ShadowClawElement {
       { signal },
     );
 
+    root.querySelector('[data-action="kiosk-exit"]')?.addEventListener(
+      "click",
+      () => {
+        this.dispatchEvent(
+          new CustomEvent("shadow-claw-kiosk-exit-request", {
+            bubbles: true,
+            composed: true,
+          }),
+        );
+      },
+      { signal },
+    );
+
     if (dialog && header) {
       let dragState: {
         pointerId: number;
@@ -1188,14 +1449,18 @@ export class ShadowClawTerminal extends ShadowClawElement {
         "pointerdown",
         (ev: PointerEvent) => {
           if (
-            (ev.target as HTMLElement | null)?.closest(".terminal__controls, a")
+            (ev.target as HTMLElement | null)?.closest(
+              ".terminal__controls, a",
+            ) ||
+            this.kioskModeEnabled
           ) {
             return;
           }
           this.bringToFront();
           if (
             this.windowMode === "minimized" ||
-            this.windowMode === "fullscreen"
+            this.windowMode === "fullscreen" ||
+            this.kioskModeEnabled
           ) {
             dragState = null;
             return;
@@ -1310,7 +1575,10 @@ export class ShadowClawTerminal extends ShadowClawElement {
         "click",
         (ev: MouseEvent) => {
           if (
-            (ev.target as HTMLElement | null)?.closest(".terminal__controls, a")
+            (ev.target as HTMLElement | null)?.closest(
+              ".terminal__controls, a",
+            ) ||
+            this.kioskModeEnabled
           ) {
             return;
           }
@@ -1329,7 +1597,10 @@ export class ShadowClawTerminal extends ShadowClawElement {
         "dblclick",
         (ev: MouseEvent) => {
           if (
-            (ev.target as HTMLElement | null)?.closest(".terminal__controls, a")
+            (ev.target as HTMLElement | null)?.closest(
+              ".terminal__controls, a",
+            ) ||
+            this.kioskModeEnabled
           ) {
             return;
           }

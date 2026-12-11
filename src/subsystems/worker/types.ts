@@ -4,6 +4,8 @@ import type { VMBootMode, VMEngine } from "../../shell/vm.js";
 import type { X11Transport } from "../../shell/x11-guest-helper.js";
 import type { ToastType } from "../../stores/toast.js";
 import type { A2UIAnyAgentMessage } from "../../ui/a2ui/types.js";
+import type { NormalizedSiteConfigWebVM } from "../../utils/webvm-config.js";
+import type { VMKioskStagePayload } from "../../shell/vm-recipe-runner.js";
 
 export type WorkerInbound =
   | {
@@ -40,8 +42,18 @@ export type WorkerInbound =
         soundEnabled?: boolean;
         x11Enabled?: boolean;
         x11Transport?: X11Transport;
+        unkernelDiskNamespace?: string;
       };
     }
+  | {
+      type: "vm-kiosk-start";
+      payload: {
+        config: NormalizedSiteConfigWebVM;
+        groupId?: string;
+        forceReprovision?: boolean;
+      };
+    }
+  | { type: "vm-kiosk-relaunch"; payload?: { groupId?: string } }
   | { type: "vm-terminal-close"; payload?: { groupId?: string } }
   | { type: "vm-terminal-input"; payload: { data: string } }
   | { type: "vm-terminal-open"; payload?: { groupId?: string } }
@@ -114,6 +126,8 @@ export type WorkerOutbound =
   | { type: "vm-terminal-output"; payload: VMTerminalOutputPayload }
   | { type: "vm-workspace-synced"; payload: { groupId: string } }
   | { type: "vm-audio-connection"; payload: VMAudioConnectionPayload }
+  | { type: "vm-kiosk-process-exit"; payload: VMKioskProcessExitPayload }
+  | { type: "vm-kiosk-stage"; payload: VMKioskStagePayload }
   | { type: "vm-x11-connection"; payload: VMX11ConnectionPayload }
   | { type: "vm-x11-request"; payload: VMX11RequestPayload };
 
@@ -303,6 +317,11 @@ export interface VMAudioConnectionPayload {
   engine: "unkernel" | "v86";
   sampleRate?: number;
   port: MessagePort;
+}
+
+export interface VMKioskProcessExitPayload {
+  recipeId?: string;
+  exitCode: number | null;
 }
 
 export interface VMX11ConnectionPayload {

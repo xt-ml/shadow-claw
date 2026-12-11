@@ -28,10 +28,12 @@ describe("handleMessage.js", () => {
   let mockSetVMUnkernelMemoryMiBPreference;
   let mockSetVMUnkernelDataDiskModePreference;
   let mockSetVMUnkernelDataDiskSizeGiBPreference;
+  let mockSetVMUnkernelDiskNamespacePreference;
   let mockSetVMSoundEnabledPreference;
   let mockSetVMX11EnabledPreference;
   let mockSetVMX11TransportPreference;
   let mockResetUnkernelVMDataDisk;
+  let mockRunWebVMKioskPipeline;
   let mockShutdownVM;
   let mockSubscribeVMBootOutput;
   let mockSyncVMWorkspaceFromHost;
@@ -68,12 +70,19 @@ describe("handleMessage.js", () => {
     mockSetVMUnkernelMemoryMiBPreference = jest.fn();
     mockSetVMUnkernelDataDiskModePreference = jest.fn();
     mockSetVMUnkernelDataDiskSizeGiBPreference = jest.fn();
+    mockSetVMUnkernelDiskNamespacePreference = jest.fn();
     mockSetVMSoundEnabledPreference = jest.fn();
     mockSetVMX11EnabledPreference = jest.fn();
     mockSetVMX11TransportPreference = jest.fn();
     mockResetUnkernelVMDataDisk = (jest.fn() as any).mockResolvedValue(
       undefined,
     );
+    mockRunWebVMKioskPipeline = (jest.fn() as any).mockResolvedValue({
+      ok: true,
+      provisioned: false,
+      selfHealed: false,
+      launchedPids: [],
+    });
     mockShutdownVM = jest.fn();
     mockSubscribeVMBootOutput = jest.fn(() => jest.fn());
     mockSyncVMWorkspaceFromHost = (jest.fn() as any).mockResolvedValue(
@@ -130,6 +139,8 @@ describe("handleMessage.js", () => {
         mockSetVMUnkernelDataDiskModePreference,
       setVMUnkernelDataDiskSizeGiBPreference:
         mockSetVMUnkernelDataDiskSizeGiBPreference,
+      setVMUnkernelDiskNamespacePreference:
+        mockSetVMUnkernelDiskNamespacePreference,
       setVMSoundEnabledPreference: mockSetVMSoundEnabledPreference,
       setVMX11EnabledPreference: mockSetVMX11EnabledPreference,
       setVMX11TransportPreference: mockSetVMX11TransportPreference,
@@ -137,6 +148,10 @@ describe("handleMessage.js", () => {
       subscribeVMBootOutput: mockSubscribeVMBootOutput,
       syncVMWorkspaceFromHost: mockSyncVMWorkspaceFromHost,
       shutdownVM: mockShutdownVM,
+    }));
+
+    jest.unstable_mockModule("../../shell/vm-recipe-runner.js", () => ({
+      runWebVMKioskPipeline: mockRunWebVMKioskPipeline,
     }));
 
     jest.unstable_mockModule("./post.js", () => ({
@@ -1283,6 +1298,70 @@ describe("handleMessage.js", () => {
       expect(
         (globalThis as any).pendingX11RequestResolvers["req-1"],
       ).toBeUndefined();
+    });
+
+    it("handles vm-kiosk-start, vm-kiosk-relaunch, unkernelDiskNamespace, and clears VM_RECIPE_STATE on disk reset", async () => {
+      (mockOpenDatabase as any).mockResolvedValue({});
+      await handleMessage({
+        data: {
+          type: "set-vm-mode",
+          payload: { unkernelDiskNamespace: "xeyes-ns" },
+        },
+      });
+      expect(mockSetVMUnkernelDiskNamespacePreference).toHaveBeenCalledWith(
+        "xeyes-ns",
+      );
+
+      (mockRunWebVMKioskPipeline as any).mockImplementation(
+        async (opts: any) => {
+          opts.onStage?.({ stage: "booting", message: "Booting..." });
+          return {
+            ok: true,
+            provisioned: true,
+            selfHealed: false,
+            launchedPids: [],
+          };
+        },
+      );
+
+      const kioskConfig = { enabled: true, mode: "kiosk", recipes: [] };
+      await handleMessage({
+        data: {
+          type: "vm-kiosk-start",
+          payload: { config: kioskConfig, forceReprovision: true },
+        },
+      });
+
+      expect(mockRunWebVMKioskPipeline).toHaveBeenCalledWith(
+        expect.objectContaining({
+          config: kioskConfig,
+          forceReprovision: true,
+        }),
+      );
+      expect(mockPost).toHaveBeenCalledWith({
+        type: "vm-kiosk-stage",
+        payload: { stage: "booting", message: "Booting..." },
+      });
+
+      await handleMessage({
+        data: { type: "vm-kiosk-relaunch", payload: {} },
+      });
+      expect(mockRunWebVMKioskPipeline).toHaveBeenCalledWith(
+        expect.objectContaining({
+          config: kioskConfig,
+          launchOnly: true,
+        }),
+      );
+
+      mockSetConfig.mockClear();
+      await handleMessage({
+        data: { type: "vm-unkernel-reset-data-disk", payload: {} },
+      });
+      expect(mockSetConfig).toHaveBeenCalledWith(
+        expect.anything(),
+        "vm_recipe_state",
+        "",
+      );
     });
   });
 });

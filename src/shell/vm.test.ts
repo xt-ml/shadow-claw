@@ -46,10 +46,12 @@ import {
   setVMUnkernelAssetBaseUrlPreference,
   setVMUnkernelDataDiskModePreference,
   setVMUnkernelDataDiskSizeGiBPreference,
+  setVMUnkernelDiskNamespacePreference,
   setVMUnkernelGatewayUrlPreference,
   setVMUnkernelMemoryMiBPreference,
   setVMUnkernelNetModePreference,
   setVMUnkernelWispUrlPreference,
+  setVMProvisionNetworkOverride,
   setVMSoundEnabledPreference,
   setVMX11EnabledPreference,
   setVMX11TransportPreference,
@@ -58,6 +60,7 @@ import {
   subscribeVMAudioConnection,
   subscribeVMBootOutput,
   subscribeVMStatus,
+  syncVMDataDisk,
   subscribeVMX11Connection,
   syncVMWorkspaceFromHost,
 } from "./vm.js";
@@ -2370,6 +2373,66 @@ describe("vm wrapper", () => {
 
       session.close();
       expect(isTerminalSessionActive()).toBe(false);
+    });
+  });
+
+  describe("syncVMDataDisk & scoped provisioning network override", () => {
+    it("delegates syncVMDataDisk() to active VMInstance.syncDataDisk()", async () => {
+      const syncSpy = jest.fn(async () => {});
+      const mockVm = createReadyVM(jest.fn(), null) as any;
+      mockVm.syncDataDisk = syncSpy;
+      __setVMInstanceForTests(mockVm as any);
+
+      await syncVMDataDisk();
+      expect(syncSpy).toHaveBeenCalledTimes(1);
+
+      __setVMInstanceForTests(null);
+    });
+
+    it("applies scoped provision network override at boot without mutating persisted net preferences", async () => {
+      const originalSuspending = (WebAssembly as any).Suspending;
+      const originalPromising = (WebAssembly as any).promising;
+      (WebAssembly as any).Suspending = function () {};
+      (WebAssembly as any).promising = function () {};
+
+      const capturedBootOpts: any[] = [];
+      setVMAllowFullInternetAccessPreference(false);
+      setVMUnkernelNetModePreference("off");
+      setVMUnkernelDiskNamespacePreference("kiosk-test");
+      setVMProvisionNetworkOverride({
+        allowFullInternetAccess: true,
+        netMode: "packages",
+      });
+      setVMEnginePreference("unkernel");
+      setVMBootModePreference("auto");
+
+      __setUnkernelLoaderForTests(async (opts: any) => {
+        capturedBootOpts.push(opts);
+        return createReadyVM(jest.fn(), null) as any;
+      });
+
+      try {
+        await bootVM();
+        expect(capturedBootOpts).toHaveLength(1);
+        expect(capturedBootOpts[0].allowFullInternetAccess).toBe(true);
+        expect(capturedBootOpts[0].netMode).toBe("packages");
+        expect(capturedBootOpts[0].diskNamespace).toBe("kiosk-test");
+        expect(getVMAllowFullInternetAccessPreference()).toBe(false);
+        expect(getVMUnkernelNetModePreference()).toBe("off");
+
+        setVMProvisionNetworkOverride(null);
+        await shutdownVM();
+        await bootVM();
+        expect(capturedBootOpts[1].allowFullInternetAccess).toBe(false);
+        expect(capturedBootOpts[1].netMode).toBe("off");
+      } finally {
+        (WebAssembly as any).Suspending = originalSuspending;
+        (WebAssembly as any).promising = originalPromising;
+        setVMProvisionNetworkOverride(null);
+        setVMUnkernelDiskNamespacePreference(null);
+        __setUnkernelLoaderForTests(null);
+        await shutdownVM();
+      }
     });
   });
 });

@@ -2,7 +2,7 @@ import { getProjectRoot } from "./utils/resolve-project-root.js";
 import "./utils/suppress-warnings.js";
 
 import { exec } from "node:child_process";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import { Command } from "commander";
@@ -1160,79 +1160,101 @@ program
   .description(
     "Initialize a new ShadowClaw content template in the specified directory",
   )
-  .action(async (dirArg) => {
+  .option(
+    "--preset <name>",
+    "Template preset: standard | kiosk-x11 | kiosk-terminal | kiosk-web | knowledge-hub",
+  )
+  .option("--kiosk", "Scaffold a WebVM X11 kiosk application template", false)
+  .option(
+    "--kiosk-surface <type>",
+    "Primary kiosk surface: x11 | terminal | web",
+  )
+  .option("--kiosk-chrome <style>", "Kiosk window chrome: window | frameless")
+  .option(
+    "--kiosk-titlebar <mode>",
+    "Kiosk titlebar mode: visible | hidden | auto-hide",
+  )
+  .option(
+    "--kiosk-titlebar-delay <ms>",
+    "Delay in ms before auto-hiding kiosk titlebar",
+  )
+  .option(
+    "--kiosk-buttons <list>",
+    "Comma-separated kiosk titlebar buttons (audio,minimize,maximize,fullscreen,close,exit) or 'none'",
+  )
+  .option("--allow-exit", "Allow ?kiosk=0 / hotkey escape hatch", true)
+  .option("--no-allow-exit", "Disable kiosk escape hatch")
+  .option(
+    "--recipe <ref>",
+    "Built-in recipe name (e.g. xeyes), local file, or URL (repeatable)",
+    (val: string, prev: string[] = []) => [...prev, val],
+  )
+  .option("--apk <pkgs>", "Comma-separated Alpine APK packages to install")
+  .option("--entrypoint <cmd>", "Guest command to launch on boot")
+  .option("--check <cmd>", "Fast guest check command for binary presence")
+  .option(
+    "--include-file <spec>",
+    "Include local file in recipe as <src>:<dest>[:<mode>] (repeatable)",
+    (val: string, prev: string[] = []) => [...prev, val],
+  )
+  .option("--vm-engine <engine>", "WebVM backend engine: unkernel | v86")
+  .option(
+    "--vm-net-provision <mode>",
+    "Provisioning network mode: packages | auto | wisp | gateway | off",
+  )
+  .option(
+    "--vm-net-runtime <mode>",
+    "Runtime network mode: off | packages | auto | wisp | gateway",
+  )
+  .option("--vm-disk <mode>", "Data disk mode: persistent | ephemeral | off")
+  .option("--vm-disk-size <GiB>", "Data disk virtual size in GiB (4-32)")
+  .option("--vm-memory <MiB>", "Guest RAM in MiB (auto or 256-2048)")
+  .option("--vm-asset-base <url>", "Custom Unkernel asset base URL")
+  .option("--vm-precache", "Pre-cache Unkernel runtime assets offline", false)
+  .option("--x11-transport <type>", "X11 relay transport: tcp | unix")
+  .option("--no-audio", "Disable WebVM audio forwarding")
+  .option("--title <text>", "Site / kiosk application title")
+  .option("--description <text>", "Site / kiosk application description")
+  .option("--site-url <url>", "Canonical site URL")
+  .option(
+    "--single-file",
+    "Configure template build script for --single-file --service-worker",
+    false,
+  )
+  .option("-y, --yes", "Accept defaults without prompting", false)
+  .option("-q, --quiet", "Suppress informational output", false)
+  .action(async (dirArg, options) => {
     try {
-      const targetDir = path.resolve(dirArg || process.cwd());
-      await mkdir(path.join(targetDir, "pages/main"), { recursive: true });
-
-      const configPath = path.join(targetDir, "shadow-claw-config.json");
-      const legacyConfigPath1 = path.join(targetDir, "shadow-claw.config.json");
-      const legacyConfigPath2 = path.join(targetDir, "site-config.json");
-      if (
-        !(await pathExists(configPath)) &&
-        !(await pathExists(legacyConfigPath1)) &&
-        !(await pathExists(legacyConfigPath2))
-      ) {
-        const defaultSiteConfig = {
-          $schema: "https://json-schema.org/draft/2020-12/schema",
-          site: {
-            title: "My ShadowClaw Site",
-            description:
-              "Personal AI assistant and knowledge hub powered by ShadowClaw.",
-          },
-          branding: {
-            titleText: "My ShadowClaw Site",
-            faviconPath: "assets/icons/favicon.svg",
-            appleTouchIconPath: "assets/icons/180.png",
-          },
-          pages: {
-            sortOrder: "asc",
-            defaultPinnedPage: "/pages/main/index.html",
-          },
-        };
-        await writeFile(
-          configPath,
-          JSON.stringify(defaultSiteConfig, null, 2) + "\n",
-          "utf8",
-        );
-        console.log(`Created ${configPath}`);
-      }
-
-      const indexPath = path.join(targetDir, "pages/main/index.html");
-      if (!(await pathExists(indexPath))) {
-        const defaultIndexHtml = `---
-title: "Welcome to ShadowClaw"
-created: "${new Date().toISOString()}"
-updated: "${new Date().toISOString()}"
-slug: "home"
----
-
-<article>
-  <h1>Welcome to ShadowClaw</h1>
-  <p>Your multi-runtime AI assistant and static site publisher.</p>
-</article>
-`;
-        await writeFile(indexPath, defaultIndexHtml, "utf8");
-        console.log(`Created ${indexPath}`);
-      }
-
-      const gitignorePath = path.join(targetDir, ".gitignore");
-      if (!(await pathExists(gitignorePath))) {
-        await writeFile(
-          gitignorePath,
-          "dist/\n.cache/\nnode_modules/\n",
-          "utf8",
-        );
-        console.log(`Created ${gitignorePath}`);
-      }
-
-      console.log(
-        `\nShadowClaw template successfully initialized in ${targetDir}`,
-      );
-      console.log(`To start developing, run:`);
-      console.log(`  npx shadow-claw dev\n`);
+      const { runInitCommand } = await import("./commands/init.js");
+      await runInitCommand(dirArg, options);
     } catch (err) {
       console.error("Init failed:", err);
+      process.exit(1);
+    }
+  });
+
+program
+  .command("recipe <action> [target]")
+  .description(
+    "Validate, export (dockerfile | cloud-init | devcontainer | shell), or import portable WebVM recipes",
+  )
+  .option(
+    "-f, --format <format>",
+    "Export format: dockerfile | cloud-init | devcontainer | shell",
+    "dockerfile",
+  )
+  .option("-o, --output <file>", "Write exported output to a file")
+  .option("--dir <dir>", "Destination recipes directory for import")
+  .option("-q, --quiet", "Suppress informational output", false)
+  .action(async (action, target, options) => {
+    try {
+      const { runRecipeCommand } = await import("./commands/recipe.js");
+      const code = await runRecipeCommand(action, target, options);
+      if (code !== 0) {
+        process.exit(code);
+      }
+    } catch (err) {
+      console.error("Recipe command failed:", err);
       process.exit(1);
     }
   });

@@ -728,6 +728,7 @@ export async function runBuild(options: RunBuildOptions = {}): Promise<void> {
           basePath,
           pagesOrigin,
           isProduction,
+          singleFile: Boolean(options.singleFile),
         });
       } catch {}
 
@@ -1286,6 +1287,7 @@ export async function runBuild(options: RunBuildOptions = {}): Promise<void> {
         basePath,
         pagesOrigin,
         isProduction,
+        singleFile: Boolean(options.singleFile),
       });
     } catch {}
 

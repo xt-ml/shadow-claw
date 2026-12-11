@@ -236,6 +236,13 @@ html.sc-prerender-override shadow-claw {
   visibility: hidden;
 }
 
+html.sc-kiosk-mode,
+html.sc-kiosk-mode body {
+  block-size: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
 shadow-claw:not(:defined) {
   background:
     radial-gradient(

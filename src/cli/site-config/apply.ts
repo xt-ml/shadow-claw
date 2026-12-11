@@ -24,6 +24,8 @@ import {
 import { applySidebarVisibilityToTemplate } from "../prerender/dsd-shell/prerender-dsd-shell.js";
 import { patchHtmlHeadMetadata } from "../../utils/seo.js";
 import { ensureTemplateIconSet } from "./generate-icons.js";
+import { resolveSiteConfigWebVMRecipes } from "./webvm/resolve-webvm-recipes.js";
+import type { SiteConfigWebVM } from "../../utils/webvm-config.js";
 
 export interface SiteConfigSite {
   title?: string;
@@ -160,6 +162,7 @@ export interface SiteConfig {
   scripts?: any[];
   allowedCustomElementDomains?: string[];
   customElements?: any;
+  webvm?: SiteConfigWebVM;
 }
 
 export function escapeHtml(str: string): string {
@@ -902,6 +905,16 @@ export function patchIndexHtml(
     next = next.replace(
       '<script id="shadow-claw-site-config"',
       `<meta name="shadow-claw-override-prerender-skeleton" content="${config.settings.overridePrerenderSkeleton}" />\n    <script id="shadow-claw-site-config"`,
+    );
+  }
+
+  next = next.replace(/\s*<meta\s+name="shadow-claw-kiosk-mode"[^>]*>/giu, "");
+  const isKioskMetaEnabled =
+    config.webvm?.mode === "kiosk" && config.webvm?.enabled !== false;
+  if (isKioskMetaEnabled) {
+    next = next.replace(
+      '<script id="shadow-claw-site-config"',
+      `<meta name="shadow-claw-kiosk-mode" content="true" />\n    <script id="shadow-claw-site-config"`,
     );
   }
 
@@ -1856,6 +1869,7 @@ export interface ApplySiteConfigOptions {
   basePath?: string;
   pagesOrigin?: string;
   isProduction?: boolean;
+  singleFile?: boolean;
 }
 
 export async function applySiteConfig(
@@ -1863,8 +1877,8 @@ export async function applySiteConfig(
   siteConfigPath: string,
   options?: ApplySiteConfigOptions,
 ): Promise<{ applied: boolean }> {
-  const config = await readJson(siteConfigPath);
-  if (!config) {
+  const rawConfig = await readJson(siteConfigPath);
+  if (!rawConfig) {
     console.log("No site-config.json found — skipping site configuration.");
     return { applied: false };
   }
@@ -1875,6 +1889,18 @@ export async function applySiteConfig(
   const basePath = options?.basePath || process.env.PAGES_BASE_PATH || "";
   const isProduction =
     options?.isProduction ?? process.env.NODE_ENV === "production";
+
+  const configDirForWebvm = siteConfigPath
+    ? path.dirname(path.resolve(siteConfigPath))
+    : process.cwd();
+  const contentRootForWebvm = getTemplateRootDir(configDirForWebvm);
+  const config = rawConfig.webvm
+    ? await resolveSiteConfigWebVMRecipes(rawConfig, {
+        contentRoot: contentRootForWebvm,
+        distPublicDir,
+        singleFile: options?.singleFile,
+      })
+    : rawConfig;
 
   await copyCustomSiteFiles(config, distPublicDir, siteConfigPath);
 

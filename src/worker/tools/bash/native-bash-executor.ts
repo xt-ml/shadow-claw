@@ -13,8 +13,8 @@ export const nativeBashExecutor: HeadlessBashExecutor = ({
 }) => {
   return new Promise<string>((resolve) => {
     const cwd =
-      getStorageRootPath?.() ??
       (globalThis as any).__getStorageRootPath?.() ??
+      getStorageRootPath?.() ??
       process.cwd();
     const child = exec(
       command,

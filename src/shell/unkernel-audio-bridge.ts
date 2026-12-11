@@ -2,7 +2,9 @@
 // Copyright (C) 2026 ShadowClaw contributors
 
 import {
+  PcmCaptureQueue,
   pcmBytesToFloat32,
+  type VmAudioBackchannelMessage,
   type VmAudioConnectionMeta,
   type VmAudioPortMessage,
   type VmAudioStateEvent,
@@ -34,6 +36,11 @@ export interface UnkernelSoundSink {
   onState?: (state: UnkernelSoundState, event: VmAudioStateEvent) => void;
 }
 
+export interface UnkernelSoundSource {
+  onState?: (state: UnkernelSoundState, event: VmAudioStateEvent) => void;
+  read?: (out: Float32Array, rate: number) => number;
+}
+
 export interface UnkernelAudioBridgeOptions {
   preferredRate?: number;
   createMessageChannel?: () => { port1: MessagePort; port2: MessagePort };
@@ -41,14 +48,16 @@ export interface UnkernelAudioBridgeOptions {
 
 export interface UnkernelAudioBridgeHandle {
   readonly soundSink: UnkernelSoundSink;
+  readonly soundSource: UnkernelSoundSource;
   dispose(): void;
 }
 
 let nextAudioConnSeq = 1;
 
 /**
- * Bridges Unkernel's worker-side `kwsnd` SoundSink to a transferable main-thread
- * MessagePort consumed by `PcmAudioStream`.
+ * Bridges Unkernel's worker-side `kwsnd` SoundSink (playback) and
+ * SoundSource (microphone capture) to a transferable main-thread MessagePort
+ * consumed by `PcmAudioStream`.
  */
 export function createUnkernelAudioBridge(
   onConnection: (port: MessagePort, meta: VmAudioConnectionMeta) => void,
@@ -67,16 +76,18 @@ export function createUnkernelAudioBridge(
 
   const { port1, port2 } = createChannel();
   const connectionId = `unkernel-audio-${nextAudioConnSeq++}`;
+  const captureQueue = new PcmCaptureQueue();
 
   let disposed = false;
   let seq = 0;
   let estimatedQueuedSeconds = 0;
   let lastEstimateAt = performance.now();
 
-  port1.onmessage = (ev: MessageEvent) => {
-    const msg = ev?.data as
-      { type?: string; queuedFrames?: number; sampleRate?: number } | undefined;
-    if (msg?.type === "audio-queued") {
+  port1.onmessage = (ev: MessageEvent<VmAudioBackchannelMessage>) => {
+    const msg = ev?.data;
+    if (!msg || typeof msg !== "object" || disposed) return;
+
+    if (msg.type === "audio-queued") {
       const sr =
         typeof msg.sampleRate === "number" && msg.sampleRate > 0
           ? msg.sampleRate
@@ -87,6 +98,10 @@ export function createUnkernelAudioBridge(
           : 0;
       estimatedQueuedSeconds = frames / sr;
       lastEstimateAt = performance.now();
+    } else if (msg.type === "audio-capture-pcm") {
+      if (msg.data && typeof msg.rate === "number" && msg.rate > 0) {
+        captureQueue.push(msg.data, msg.rate);
+      }
     }
   };
   port1.start?.();
@@ -161,9 +176,31 @@ export function createUnkernelAudioBridge(
     },
   };
 
+  const soundSource: UnkernelSoundSource = {
+    onState(state: UnkernelSoundState, event: VmAudioStateEvent): void {
+      if (disposed) return;
+      if (event === "start" && state.format) {
+        captureQueue.start(state.format.rate);
+      } else if (event === "stop" || event === "drain" || event === "close") {
+        captureQueue.stop();
+      }
+      postMsg({
+        type: "audio-capture-state",
+        event,
+        rate: state.format?.rate,
+        channels: state.format?.channels,
+      });
+    },
+    read(out: Float32Array, rate: number): number {
+      if (disposed) return 0;
+      return captureQueue.read(out, rate);
+    },
+  };
+
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
+    captureQueue.stop();
     try {
       port1.postMessage({ type: "audio-end" } satisfies VmAudioPortMessage);
     } catch {
@@ -179,6 +216,7 @@ export function createUnkernelAudioBridge(
 
   return {
     soundSink,
+    soundSource,
     dispose,
   };
 }

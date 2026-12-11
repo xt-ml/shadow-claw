@@ -119,7 +119,7 @@ describe("executeVmStatus", () => {
       sound: {
         enabled: true,
         driver: "kwsnd",
-        device: "hw:0,0 (/dev/snd/pcmC0D0p, /dev/dsp)",
+        device: "hw:0,0 (/dev/snd/pcmC0D0p, /dev/snd/pcmC0D0c, /dev/dsp)",
       },
       error: null,
     });
@@ -154,7 +154,7 @@ describe("executeVmStatus", () => {
       sound: {
         enabled: true,
         driver: "kwsnd",
-        device: "hw:0,0 (/dev/snd/pcmC0D0p, /dev/dsp)",
+        device: "hw:0,0 (/dev/snd/pcmC0D0p, /dev/snd/pcmC0D0c, /dev/dsp)",
       },
       error: null,
     });

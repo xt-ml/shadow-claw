@@ -174,7 +174,9 @@ export async function executeVmStatus(db: ShadowClawDatabase): Promise<string> {
     sound: {
       enabled: soundEnabled,
       driver: soundEnabled ? "kwsnd" : null,
-      device: soundEnabled ? "hw:0,0 (/dev/snd/pcmC0D0p, /dev/dsp)" : null,
+      device: soundEnabled
+        ? "hw:0,0 (/dev/snd/pcmC0D0p, /dev/snd/pcmC0D0c, /dev/dsp)"
+        : null,
     },
     error: status.error ?? null,
   };

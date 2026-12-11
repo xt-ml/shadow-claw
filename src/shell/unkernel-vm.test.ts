@@ -1000,6 +1000,94 @@ describe("unkernel-vm", () => {
       expect(vm.isReady()).toBe(false);
     });
 
+    it("passes both sound and soundIn to sdk.createKernel when soundEnabled is true and omits them when false", async () => {
+      class FakeMemoryFs {}
+      const origMessageChannel = (globalThis as any).MessageChannel;
+      (globalThis as any).MessageChannel = class FakeMessageChannel {
+        port1 = {
+          onmessage: null,
+          postMessage: jest.fn(),
+          close: jest.fn(),
+          start: jest.fn(),
+        };
+        port2 = {
+          onmessage: null,
+          postMessage: jest.fn(),
+          close: jest.fn(),
+          start: jest.fn(),
+        };
+      };
+
+      try {
+        const createKernelEnabled = jest.fn<any>(async () => ({
+          exited: new Promise(() => {}),
+          exec: jest.fn(async () => ({
+            stdout: "",
+            stderr: "",
+            exitCode: 0,
+            signal: null,
+          })),
+          spawn: jest.fn(),
+          stop: jest.fn(),
+        }));
+
+        const onAudioConnection = jest.fn();
+        const vmEnabled = await createUnkernelVM({
+          soundEnabled: true,
+          onAudioConnection,
+          loadDistro: jest.fn(async () => new Uint8Array(64)),
+          loadSdk: async () => ({
+            MemoryFs: FakeMemoryFs as any,
+            createKernel: createKernelEnabled,
+          }),
+        });
+
+        expect(onAudioConnection).toHaveBeenCalledTimes(1);
+        expect(createKernelEnabled).toHaveBeenCalledWith(
+          expect.objectContaining({
+            sound: expect.objectContaining({
+              onChunk: expect.any(Function),
+            }),
+            soundIn: expect.objectContaining({
+              onState: expect.any(Function),
+              read: expect.any(Function),
+            }),
+          }),
+        );
+        await vmEnabled.destroy();
+
+        const createKernelDisabled = jest.fn<any>(async () => ({
+          exited: new Promise(() => {}),
+          exec: jest.fn(async () => ({
+            stdout: "",
+            stderr: "",
+            exitCode: 0,
+            signal: null,
+          })),
+          spawn: jest.fn(),
+          stop: jest.fn(),
+        }));
+        const onAudioConnectionDisabled = jest.fn();
+        const vmDisabled = await createUnkernelVM({
+          soundEnabled: false,
+          onAudioConnection: onAudioConnectionDisabled,
+          loadDistro: jest.fn(async () => new Uint8Array(64)),
+          loadSdk: async () => ({
+            MemoryFs: FakeMemoryFs as any,
+            createKernel: createKernelDisabled,
+          }),
+        });
+
+        expect(onAudioConnectionDisabled).not.toHaveBeenCalled();
+        const disabledOpts = createKernelDisabled.mock.calls[0]?.[0];
+        expect(disabledOpts?.sound).toBeUndefined();
+        expect(disabledOpts?.soundIn).toBeUndefined();
+        await vmDisabled.destroy();
+      } finally {
+        (globalThis as any).MessageChannel = origMessageChannel;
+      }
+    });
+
     it("normalizes data disk modes, disk sizes, and memory settings with autoMemoryMiB fallback", async () => {
       expect(DEFAULT_UNKERNEL_DATA_DISK_MODE).toBe("persistent");
       expect(DEFAULT_UNKERNEL_DATA_DISK_SIZE_GIB).toBe(4);

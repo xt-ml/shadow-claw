@@ -86,10 +86,12 @@
           </label>
         </div>
         <div class="form-helper">
-          Exposes guest ALSA/OSS audio over ShadowClaw&apos;s shared Web Audio
-          bus for both Unkernel (<code>kwsnd</code>: <code>hw:0,0</code>,
-          <code>/dev/dsp</code>) and v86 (Sound Blaster 16 <code>snd-sb16</code>
-          and PC Speaker).
+          Exposes guest ALSA/OSS audio playback and microphone capture
+          pass-through over ShadowClaw&apos;s shared Web Audio bus for Unkernel
+          (<code>kwsnd</code>: <code>hw:0,0</code>,
+          <code>/dev/snd/pcmC0D0p</code>, <code>/dev/snd/pcmC0D0c</code>,
+          <code>/dev/dsp</code>) and playback for v86 (Sound Blaster 16
+          <code>snd-sb16</code> and PC Speaker).
         </div>
       </div>
 

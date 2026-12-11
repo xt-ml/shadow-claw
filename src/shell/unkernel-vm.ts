@@ -14,6 +14,7 @@ import {
   createUnkernelAudioBridge,
   type UnkernelAudioBridgeHandle,
   type UnkernelSoundSink,
+  type UnkernelSoundSource,
 } from "./unkernel-audio-bridge.js";
 import type { VmAudioConnectionMeta } from "../utils/audio-pcm-stream.js";
 import {
@@ -188,6 +189,7 @@ export interface UnkernelWebSdk {
     mounts?: Record<string, UnkernelMemoryFs>;
     net?: unknown;
     sound?: UnkernelSoundSink | boolean;
+    soundIn?: UnkernelSoundSource | boolean;
     memoryMiB?: number;
     onOutput?: (chunk: Uint8Array) => void;
   }): Promise<UnkernelKernelInstance>;
@@ -2074,7 +2076,9 @@ export async function createUnkernelVM(
       ...(resolvedDisk.disks ? { disks: resolvedDisk.disks } : {}),
       mounts: { [WORKSPACE_MOUNT_PATH]: memoryFs },
       ...(net !== undefined ? { net } : {}),
-      ...(audioBridge ? { sound: audioBridge.soundSink } : {}),
+      ...(audioBridge
+        ? { sound: audioBridge.soundSink, soundIn: audioBridge.soundSource }
+        : {}),
       memoryMiB: resolvedMemoryMiB,
       onOutput: bootOutputForwarder
         ? (chunk) => bootOutputForwarder.push(chunk)

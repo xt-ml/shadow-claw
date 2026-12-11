@@ -148,4 +148,108 @@ describe("unkernel-audio-bridge", () => {
       }),
     ).toBe(0);
   });
+
+  it("bridges soundSource capture state and PCM reads across the MessagePort", () => {
+    const channel = createFakeChannel();
+    const onConnection = jest.fn();
+
+    const bridge = createUnkernelAudioBridge(onConnection, {
+      preferredRate: 48000,
+      createMessageChannel: () => ({
+        port1: channel.port1,
+        port2: channel.port2,
+      }),
+    });
+
+    expect(bridge).not.toBeNull();
+    const source = bridge!.soundSource;
+    const fmt = {
+      rate: 44100,
+      channels: 2,
+      format: SOUND_FORMAT_S16_LE,
+      frameBytes: 4,
+    };
+
+    source.onState?.({ open: true, playing: false, format: null }, "open");
+    source.onState?.({ open: true, playing: false, format: fmt }, "prepare");
+    source.onState?.({ open: true, playing: true, format: fmt }, "start");
+
+    expect(channel.postedToMain.slice(0, 3).map((m) => m.data)).toEqual([
+      {
+        type: "audio-capture-state",
+        event: "open",
+        rate: undefined,
+        channels: undefined,
+      },
+      {
+        type: "audio-capture-state",
+        event: "prepare",
+        rate: 44100,
+        channels: 2,
+      },
+      {
+        type: "audio-capture-state",
+        event: "start",
+        rate: 44100,
+        channels: 2,
+      },
+    ]);
+
+    // Mismatched rate is ignored; matching rate is queued and read
+    (channel.port1 as any).onmessage?.({
+      data: {
+        type: "audio-capture-pcm",
+        data: new Float32Array([0.9, 0.9]),
+        rate: 48000,
+        seq: 1,
+      },
+    });
+    (channel.port1 as any).onmessage?.({
+      data: {
+        type: "audio-capture-pcm",
+        data: new Float32Array([0.25, -0.5, 0.75]),
+        rate: 44100,
+        seq: 2,
+      },
+    });
+
+    const out = new Float32Array(4);
+    expect(source.read?.(out, 48000)).toBe(0);
+    expect(source.read?.(out, 44100)).toBe(3);
+    expect(Array.from(out.subarray(0, 3))).toEqual([0.25, -0.5, 0.75]);
+
+    // Stop clears queued samples
+    (channel.port1 as any).onmessage?.({
+      data: {
+        type: "audio-capture-pcm",
+        data: new Float32Array([0.1, 0.2]),
+        rate: 44100,
+        seq: 3,
+      },
+    });
+    source.onState?.({ open: true, playing: false, format: fmt }, "stop");
+    expect(source.read?.(out, 44100)).toBe(0);
+
+    // Close forwards state and clears queue
+    source.onState?.({ open: false, playing: false, format: null }, "close");
+    expect(channel.postedToMain.at(-1)?.data).toEqual({
+      type: "audio-capture-state",
+      event: "close",
+      rate: undefined,
+      channels: undefined,
+    });
+
+    // Restart + dispose clears queue and ignores further calls
+    source.onState?.({ open: true, playing: true, format: fmt }, "start");
+    (channel.port1 as any).onmessage?.({
+      data: {
+        type: "audio-capture-pcm",
+        data: new Float32Array([0.4, 0.5]),
+        rate: 44100,
+        seq: 4,
+      },
+    });
+    bridge!.dispose();
+    expect(source.read?.(out, 44100)).toBe(0);
+  });
 });

@@ -23,6 +23,12 @@ export type VmAudioPortMessage =
       channels?: number;
     }
   | {
+      type: "audio-capture-state";
+      event: VmAudioStateEvent;
+      rate?: number;
+      channels?: number;
+    }
+  | {
       type: "audio-pcm";
       data: Float32Array;
       channels: number;
@@ -43,14 +49,30 @@ export type VmAudioPortMessage =
       type: "audio-end";
     };
 
-export interface VmAudioBackchannelMessage {
-  type: "audio-queued";
-  queuedFrames: number;
-  sampleRate: number;
-}
+export type VmAudioBackchannelMessage =
+  | {
+      type: "audio-queued";
+      queuedFrames: number;
+      sampleRate: number;
+    }
+  | {
+      type: "audio-capture-pcm";
+      data: Float32Array<ArrayBuffer>;
+      rate: number;
+      seq: number;
+    };
 
 export type AudioHostState =
   "idle" | "waiting" | "running" | "interrupted" | "unsupported" | "closed";
+
+export type AudioCaptureState =
+  | "idle"
+  | "asking"
+  | "waiting"
+  | "running"
+  | "denied"
+  | "unavailable"
+  | "closed";
 
 export interface AudioBusLike {
   readonly name: string;
@@ -63,14 +85,24 @@ export interface AudioHostLike {
   getBus(name: string): AudioBusLike;
   markWaiting(): void;
   mayStart(): boolean;
-  resume(): Promise<void> | void;
+  resume(options?: { create?: boolean }): Promise<void> | void;
   subscribe(listener: (state: AudioHostState) => void): () => void;
+}
+
+export interface PcmAudioCaptureOptions {
+  constraints?: MediaTrackConstraints | boolean;
+  inputNode?: AudioNode | null;
+  getUserMedia?: (constraints: MediaStreamConstraints) => Promise<MediaStream>;
+  onChunk?: (data: Float32Array<ArrayBuffer>, rate: number) => void;
+  onStateChange?: (state: AudioCaptureState) => void;
+  log?: (msg: string) => void;
 }
 
 export interface PcmAudioStreamOptions {
   busName?: string;
   holdSeconds?: number;
   log?: (msg: string) => void;
+  capture?: Omit<PcmAudioCaptureOptions, "onChunk" | "log">;
 }
 
 export interface PcmAudioStreamStats {
@@ -87,8 +119,80 @@ const DEFAULT_HOLD_SECONDS = 10;
 const QUIET_PAUSE_SECONDS = 0.5;
 const DEFAULT_SAMPLE_RATE = 48000;
 const PC_SPEAKER_GAIN = 0.15;
+const CAPTURE_TARGET_SECONDS = 0.05;
+const CAPTURE_MAX_SECONDS = 0.2;
+const SCRIPT_CAPTURE_BUFFER_SIZE = 2048;
 
 export const PCM_AUDIO_WORKLET_PROCESSOR_NAME = "shadow-claw-pcm";
+export const PCM_CAPTURE_WORKLET_PROCESSOR_NAME = "shadow-claw-pcm-capture";
+
+export const PCM_CAPTURE_WORKLET_SOURCE = `
+class ShadowClawPcmCaptureProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.want = 0;
+    this.lastRate = 0;
+    this.x = 0;
+    this.prev = 0;
+    this.batch = null;
+    this.n = 0;
+    this.mono = new Float32Array(128);
+    this.port.onmessage = (e) => {
+      const m = e.data;
+      if (m && m.t === "rate") {
+        const next = typeof m.rate === "number" && m.rate > 0 ? m.rate : 0;
+        if (next !== this.lastRate) {
+          this.lastRate = next;
+          this.x = 0;
+          this.prev = 0;
+          this.batch = null;
+          this.n = 0;
+        }
+        this.want = next;
+      }
+    };
+  }
+  emit(v, rate) {
+    const size = Math.max(32, Math.round(rate / 100));
+    if (!this.batch || this.batch.length !== size) {
+      this.batch = new Float32Array(size);
+      this.n = 0;
+    }
+    this.batch[this.n++] = v;
+    if (this.n === size) {
+      this.port.postMessage({ d: this.batch, rate }, [this.batch.buffer]);
+      this.batch = null;
+      this.n = 0;
+    }
+  }
+  process(inputs) {
+    const rate = this.want;
+    const inp = inputs[0];
+    if (!rate || !inp || !inp.length) return true;
+    const n = inp[0].length;
+    const ch = inp.length;
+    const m = this.mono.length === n ? this.mono : (this.mono = new Float32Array(n));
+    for (let i = 0; i < n; i++) {
+      let v = 0;
+      for (let c = 0; c < ch; c++) v += inp[c][i];
+      m[i] = v / ch;
+    }
+    const step = sampleRate / rate;
+    let x = this.x;
+    for (; x <= n - 1; x += step) {
+      const f = Math.floor(x);
+      const t = x - f;
+      const a = f < 0 ? this.prev : m[f];
+      const b = m[f + 1 < n ? f + 1 : n - 1];
+      this.emit(f + 1 < n ? a + (b - a) * t : a, rate);
+    }
+    this.x = x - n;
+    this.prev = m[n - 1];
+    return true;
+  }
+}
+registerProcessor("${PCM_CAPTURE_WORKLET_PROCESSOR_NAME}", ShadowClawPcmCaptureProcessor);
+`;
 
 export const PCM_AUDIO_WORKLET_SOURCE = `
 const TARGET = ${TARGET_QUEUE_SECONDS}, MAX = ${MAX_QUEUE_SECONDS};
@@ -186,12 +290,19 @@ registerProcessor("${PCM_AUDIO_WORKLET_PROCESSOR_NAME}", ShadowClawPcmProcessor)
 `;
 
 const loadedWorkletContexts = new WeakMap<AudioContext, Promise<boolean>>();
+const loadedCaptureWorkletContexts = new WeakMap<
+  AudioContext,
+  Promise<boolean>
+>();
 
-function ensureWorkletModuleLoaded(
+function loadWorkletSource(
   ctx: AudioContext,
+  source: string,
+  cache: WeakMap<AudioContext, Promise<boolean>>,
+  logMessage: string,
   log: (msg: string) => void,
 ): Promise<boolean> {
-  const existing = loadedWorkletContexts.get(ctx);
+  const existing = cache.get(ctx);
   if (existing) {
     return existing;
   }
@@ -208,18 +319,18 @@ function ensureWorkletModuleLoaded(
 
   if (!canWorklet) {
     const p = Promise.resolve(false);
-    loadedWorkletContexts.set(ctx, p);
+    cache.set(ctx, p);
     return p;
   }
 
   const blobUrl = URL.createObjectURL(
-    new Blob([PCM_AUDIO_WORKLET_SOURCE], { type: "text/javascript" }),
+    new Blob([source], { type: "text/javascript" }),
   );
   const p = ctx.audioWorklet
     .addModule(blobUrl)
     .then(() => true)
     .catch((err) => {
-      log(`[audio] AudioWorklet load failed, falling back to buffers: ${err}`);
+      log(`${logMessage}: ${err}`);
       return false;
     })
     .finally(() => {
@@ -229,8 +340,120 @@ function ensureWorkletModuleLoaded(
         /* ignore */
       }
     });
-  loadedWorkletContexts.set(ctx, p);
+  cache.set(ctx, p);
   return p;
+}
+
+function ensureWorkletModuleLoaded(
+  ctx: AudioContext,
+  log: (msg: string) => void,
+): Promise<boolean> {
+  return loadWorkletSource(
+    ctx,
+    PCM_AUDIO_WORKLET_SOURCE,
+    loadedWorkletContexts,
+    "[audio] AudioWorklet load failed, falling back to buffers",
+    log,
+  );
+}
+
+function ensureCaptureWorkletModuleLoaded(
+  ctx: AudioContext,
+  log: (msg: string) => void,
+): Promise<boolean> {
+  return loadWorkletSource(
+    ctx,
+    PCM_CAPTURE_WORKLET_SOURCE,
+    loadedCaptureWorkletContexts,
+    "[audio-in] Capture AudioWorklet load failed, falling back to ScriptProcessor",
+    log,
+  );
+}
+
+/**
+ * Bounded mono Float32 PCM capture queue drained by the guest ALSA capture
+ * driver (`kwsnd` / `soundIn.read`), trimming excess latency beyond 200 ms.
+ */
+export class PcmCaptureQueue {
+  #chunks: Float32Array[] = [];
+  #off = 0;
+  #queued = 0;
+  #rate = 0;
+  #dropped = 0;
+
+  get rate(): number {
+    return this.#rate;
+  }
+
+  get queued(): number {
+    return this.#queued;
+  }
+
+  get dropped(): number {
+    return this.#dropped;
+  }
+
+  start(rate: number): void {
+    this.#chunks = [];
+    this.#off = 0;
+    this.#queued = 0;
+    this.#rate =
+      typeof rate === "number" && Number.isFinite(rate) && rate > 0
+        ? Math.round(rate)
+        : 0;
+  }
+
+  stop(): void {
+    this.start(0);
+  }
+
+  push(samples: Float32Array, rate: number): void {
+    if (!this.#rate || rate !== this.#rate || !samples.length) {
+      return;
+    }
+    this.#chunks.push(samples);
+    this.#queued += samples.length;
+
+    const maxSamples = Math.ceil(CAPTURE_MAX_SECONDS * this.#rate);
+    const targetSamples = Math.ceil(CAPTURE_TARGET_SECONDS * this.#rate);
+    if (this.#queued > maxSamples) {
+      const trim = Math.max(0, this.#queued - targetSamples);
+      this.#dropped += this.#drop(trim);
+    }
+  }
+
+  #drop(n: number): number {
+    let dropped = 0;
+    while (n > 0 && this.#chunks.length > 0) {
+      const c = this.#chunks[0]!;
+      const k = Math.min(n, c.length - this.#off);
+      this.#off += k;
+      this.#queued -= k;
+      n -= k;
+      dropped += k;
+      if (this.#off >= c.length) {
+        this.#chunks.shift();
+        this.#off = 0;
+      }
+    }
+    return dropped;
+  }
+
+  read(out: Float32Array, rate: number): number {
+    if (!this.#rate || rate !== this.#rate || !out.length) {
+      return 0;
+    }
+    const take = Math.min(this.#queued, out.length);
+    let i = 0;
+    while (i < take) {
+      const c = this.#chunks[0]!;
+      const k = Math.min(take - i, c.length - this.#off);
+      out.set(c.subarray(this.#off, this.#off + k), i);
+      i += k;
+      this.#drop(k);
+    }
+    return take;
+  }
 }
 
 /**
@@ -312,6 +535,539 @@ function setNodeGain(
   }
 }
 
+function stopMediaStreamTracks(stream: MediaStream | null): void {
+  if (!stream) return;
+  try {
+    for (const track of stream.getTracks()) {
+      try {
+        track.stop();
+      } catch {
+        /* ignore */
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+function isPermissionDeniedError(err: unknown): boolean {
+  const name = (err as { name?: string } | null)?.name ?? "";
+  return (
+    name === "NotAllowedError" ||
+    name === "SecurityError" ||
+    name === "PermissionDeniedError"
+  );
+}
+
+/**
+ * Captures host microphone audio (or an optional `inputNode`) on the shared
+ * `AudioHost` `AudioContext` and emits mono resampled `Float32Array` chunks
+ * without requesting permissions until the guest starts capturing.
+ */
+export class PcmAudioCapture {
+  readonly state: { get(): AudioCaptureState };
+  #host: AudioHostLike;
+  #options: PcmAudioCaptureOptions;
+  #log: (msg: string) => void;
+  #stateValue: AudioCaptureState = "idle";
+  #disposed = false;
+  #open = false;
+  #capturing = false;
+  #targetRate = 0;
+  #asking = false;
+  #refused = false;
+  #epoch = 0;
+  #stream: MediaStream | null = null;
+  #ctx: AudioContext | null = null;
+  #sourceNode: AudioNode | null = null;
+  #ownsSourceNode = false;
+  #workletNode: AudioWorkletNode | null = null;
+  #scriptNode: ScriptProcessorNode | null = null;
+  #silentGain: GainNode | null = null;
+  #resamplePos = 0;
+  #resamplePrev = 0;
+  #unsubHost: (() => void) | null = null;
+
+  constructor(host: AudioHostLike, options: PcmAudioCaptureOptions = {}) {
+    this.#host = host;
+    this.#options = options;
+    this.#log = options.log ?? (() => {});
+    this.state = {
+      get: () => this.#stateValue,
+    };
+    this.#unsubHost = this.#host.subscribe((hostState) => {
+      if (this.#disposed) return;
+      if (
+        hostState === "running" &&
+        this.#capturing &&
+        this.#targetRate > 0 &&
+        !this.#asking &&
+        !this.#refused
+      ) {
+        this.#startCapture(this.#targetRate);
+      }
+    });
+  }
+
+  #setState(next: AudioCaptureState): void {
+    if (this.#stateValue === "closed" || this.#stateValue === next) {
+      return;
+    }
+    this.#stateValue = next;
+    try {
+      this.#options.onStateChange?.(next);
+    } catch (err) {
+      this.#log(`[audio-in] onStateChange failed: ${err}`);
+    }
+  }
+
+  #teardownPipeline(): void {
+    if (this.#workletNode) {
+      try {
+        this.#workletNode.port.onmessage = null;
+        this.#workletNode.port.close?.();
+      } catch {
+        /* ignore */
+      }
+      try {
+        this.#workletNode.disconnect();
+      } catch {
+        /* ignore */
+      }
+      this.#workletNode = null;
+    }
+    if (this.#scriptNode) {
+      try {
+        this.#scriptNode.onaudioprocess = null;
+        this.#scriptNode.disconnect();
+      } catch {
+        /* ignore */
+      }
+      this.#scriptNode = null;
+    }
+    if (this.#sourceNode) {
+      try {
+        if (this.#ownsSourceNode) {
+          this.#sourceNode.disconnect();
+        } else {
+          // Disconnect only from our capture nodes if caller owns inputNode
+          this.#sourceNode.disconnect();
+        }
+      } catch {
+        /* ignore */
+      }
+      this.#sourceNode = null;
+      this.#ownsSourceNode = false;
+    }
+    if (this.#silentGain) {
+      try {
+        this.#silentGain.disconnect();
+      } catch {
+        /* ignore */
+      }
+      this.#silentGain = null;
+    }
+    this.#ctx = null;
+    this.#resamplePos = 0;
+    this.#resamplePrev = 0;
+  }
+
+  #release(): void {
+    this.#epoch++;
+    this.#teardownPipeline();
+    if (this.#stream) {
+      stopMediaStreamTracks(this.#stream);
+      this.#stream = null;
+    }
+    this.#asking = false;
+    this.#refused = false;
+    if (!this.#disposed) {
+      this.#setState("idle");
+    }
+  }
+
+  #updateWorkletRate(rate: number): void {
+    if (this.#workletNode) {
+      try {
+        this.#workletNode.port.postMessage({ t: "rate", rate });
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  #handleScriptAudioProcess = (ev: AudioProcessingEvent): void => {
+    if (this.#disposed || !this.#capturing || this.#targetRate <= 0) {
+      return;
+    }
+    const ctx = this.#ctx;
+    const input = ev.inputBuffer;
+    if (!ctx || !input || input.numberOfChannels <= 0) {
+      return;
+    }
+    const n = input.length;
+    if (n <= 0) return;
+
+    const ch = input.numberOfChannels;
+    const mono = new Float32Array(n);
+    for (let c = 0; c < ch; c++) {
+      const plane = input.getChannelData(c);
+      for (let i = 0; i < n; i++) {
+        mono[i]! += plane[i]! / ch;
+      }
+    }
+
+    const srcRate =
+      typeof ctx.sampleRate === "number" && ctx.sampleRate > 0
+        ? ctx.sampleRate
+        : DEFAULT_SAMPLE_RATE;
+    const dstRate = this.#targetRate;
+    const step = srcRate / dstRate;
+
+    const outSamples: number[] = [];
+    let x = this.#resamplePos;
+    for (; x <= n - 1; x += step) {
+      const f = Math.floor(x);
+      const t = x - f;
+      const a = f < 0 ? this.#resamplePrev : mono[f]!;
+      const b = mono[f + 1 < n ? f + 1 : n - 1]!;
+      outSamples.push(f + 1 < n ? a + (b - a) * t : a);
+    }
+    this.#resamplePos = x - n;
+    this.#resamplePrev = mono[n - 1]!;
+
+    if (outSamples.length > 0) {
+      this.#options.onChunk?.(new Float32Array(outSamples), dstRate);
+    }
+  };
+
+  async #buildPipeline(
+    ctx: AudioContext,
+    stream: MediaStream | null,
+    epoch: number,
+  ): Promise<void> {
+    const customInput = this.#options.inputNode ?? null;
+    let sourceNode: AudioNode;
+    let ownsSourceNode = false;
+
+    if (customInput) {
+      sourceNode = customInput;
+    } else if (
+      stream &&
+      typeof (ctx as AudioContext & { createMediaStreamSource?: unknown })
+        .createMediaStreamSource === "function"
+    ) {
+      sourceNode = ctx.createMediaStreamSource(stream);
+      ownsSourceNode = true;
+    } else {
+      throw new Error("createMediaStreamSource is unavailable");
+    }
+
+    if (typeof ctx.createGain !== "function" || !ctx.destination) {
+      throw new Error("AudioContext destination or GainNode is unavailable");
+    }
+
+    const useWorklet = await ensureCaptureWorkletModuleLoaded(ctx, this.#log);
+    if (epoch !== this.#epoch || this.#disposed || !this.#open) {
+      if (ownsSourceNode) {
+        try {
+          sourceNode.disconnect();
+        } catch {
+          /* ignore */
+        }
+      }
+      return;
+    }
+
+    const silentGain = ctx.createGain();
+    setNodeGain(silentGain, 0, ctx);
+
+    if (useWorklet && typeof AudioWorkletNode === "function") {
+      try {
+        const workletNode = new AudioWorkletNode(
+          ctx,
+          PCM_CAPTURE_WORKLET_PROCESSOR_NAME,
+          {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            outputChannelCount: [1],
+          },
+        );
+        workletNode.port.onmessage = (
+          ev: MessageEvent<{ d?: Float32Array<ArrayBuffer>; rate?: number }>,
+        ) => {
+          if (this.#disposed || !this.#capturing) return;
+          const d = ev?.data?.d;
+          const r = ev?.data?.rate;
+          if (d && d.length > 0 && typeof r === "number" && r > 0) {
+            this.#options.onChunk?.(d, r);
+          }
+        };
+        if (this.#capturing && this.#targetRate > 0) {
+          workletNode.port.postMessage({ t: "rate", rate: this.#targetRate });
+        }
+        sourceNode.connect(workletNode);
+        workletNode.connect(silentGain);
+        silentGain.connect(ctx.destination);
+
+        this.#ctx = ctx;
+        this.#sourceNode = sourceNode;
+        this.#ownsSourceNode = ownsSourceNode;
+        this.#workletNode = workletNode;
+        this.#silentGain = silentGain;
+        this.#setState("running");
+        return;
+      } catch (err) {
+        this.#log(
+          `[audio-in] AudioWorkletNode capture setup failed, falling back: ${err}`,
+        );
+      }
+    }
+
+    const createScript = (
+      ctx as AudioContext & {
+        createScriptProcessor?: (
+          bufferSize?: number,
+          numberOfInputChannels?: number,
+          numberOfOutputChannels?: number,
+        ) => ScriptProcessorNode;
+      }
+    ).createScriptProcessor;
+    if (typeof createScript !== "function") {
+      try {
+        silentGain.disconnect();
+      } catch {
+        /* ignore */
+      }
+      if (ownsSourceNode) {
+        try {
+          sourceNode.disconnect();
+        } catch {
+          /* ignore */
+        }
+      }
+      throw new Error("Neither AudioWorklet nor ScriptProcessor is available");
+    }
+
+    const scriptNode = createScript.call(ctx, SCRIPT_CAPTURE_BUFFER_SIZE, 1, 1);
+    scriptNode.onaudioprocess = this.#handleScriptAudioProcess;
+    sourceNode.connect(scriptNode);
+    scriptNode.connect(silentGain);
+    silentGain.connect(ctx.destination);
+
+    this.#ctx = ctx;
+    this.#sourceNode = sourceNode;
+    this.#ownsSourceNode = ownsSourceNode;
+    this.#scriptNode = scriptNode;
+    this.#silentGain = silentGain;
+    this.#setState("running");
+  }
+
+  #startCapture(rate: number): void {
+    if (
+      this.#disposed ||
+      this.#stateValue === "unavailable" ||
+      this.#refused ||
+      !this.#open
+    ) {
+      return;
+    }
+
+    this.#targetRate = rate;
+
+    if (this.#workletNode || this.#scriptNode) {
+      this.#updateWorkletRate(rate);
+      if (this.#ctx?.state === "running") {
+        this.#setState("running");
+      }
+      return;
+    }
+
+    let ctx = this.#host.getContext({ create: true });
+    if (!ctx) {
+      if (this.#host.state.get() === "unsupported") {
+        this.#setState("unavailable");
+        return;
+      }
+      this.#setState("waiting");
+      this.#host.markWaiting();
+      void this.#host.resume({ create: true });
+      return;
+    }
+
+    if (ctx.state === "suspended") {
+      this.#setState("waiting");
+      this.#host.markWaiting();
+      void this.#host.resume({ create: true });
+      return;
+    }
+
+    if (this.#asking) {
+      return;
+    }
+
+    if (this.#options.inputNode) {
+      this.#asking = true;
+      const myEpoch = ++this.#epoch;
+      void this.#buildPipeline(ctx, null, myEpoch)
+        .catch((err) => {
+          if (myEpoch !== this.#epoch || this.#disposed) return;
+          this.#log(`[audio-in] inputNode pipeline failed: ${err}`);
+          this.#release();
+          this.#setState("unavailable");
+        })
+        .finally(() => {
+          if (myEpoch === this.#epoch) {
+            this.#asking = false;
+          }
+        });
+      return;
+    }
+
+    if (this.#stream) {
+      this.#asking = true;
+      const myEpoch = ++this.#epoch;
+      void this.#buildPipeline(ctx, this.#stream, myEpoch)
+        .catch((err) => {
+          if (myEpoch !== this.#epoch || this.#disposed) return;
+          this.#log(`[audio-in] capture pipeline failed: ${err}`);
+          this.#release();
+          this.#setState("unavailable");
+        })
+        .finally(() => {
+          if (myEpoch === this.#epoch) {
+            this.#asking = false;
+          }
+        });
+      return;
+    }
+
+    const requestGum =
+      this.#options.getUserMedia ??
+      (() => {
+        const md = globalThis.navigator?.mediaDevices;
+        if (!md || typeof md.getUserMedia !== "function") {
+          return null;
+        }
+        return (constraints: MediaStreamConstraints) =>
+          md.getUserMedia(constraints);
+      })();
+
+    if (!requestGum) {
+      this.#log(
+        "[audio-in] navigator.mediaDevices.getUserMedia is unavailable",
+      );
+      this.#setState("unavailable");
+      return;
+    }
+
+    this.#asking = true;
+    this.#setState("asking");
+    const myEpoch = ++this.#epoch;
+
+    void requestGum({
+      audio: this.#options.constraints ?? { channelCount: { ideal: 1 } },
+      video: false,
+    })
+      .then(async (stream) => {
+        if (myEpoch !== this.#epoch || this.#disposed || !this.#open) {
+          stopMediaStreamTracks(stream);
+          return;
+        }
+        this.#stream = stream;
+        const activeCtx = this.#host.getContext({ create: true });
+        if (!activeCtx) {
+          throw new Error("AudioContext unavailable for capture");
+        }
+        await this.#buildPipeline(activeCtx, stream, myEpoch);
+      })
+      .catch((err) => {
+        if (myEpoch !== this.#epoch || this.#disposed) {
+          return;
+        }
+        if (isPermissionDeniedError(err)) {
+          this.#log(`[audio-in] microphone permission denied: ${err}`);
+          this.#release();
+          this.#refused = true;
+          this.#setState("denied");
+          return;
+        }
+        this.#log(`[audio-in] microphone capture unavailable: ${err}`);
+        this.#release();
+        this.#setState("unavailable");
+      })
+      .finally(() => {
+        if (myEpoch === this.#epoch) {
+          this.#asking = false;
+        }
+      });
+  }
+
+  handleState(event: VmAudioStateEvent, rate?: number): void {
+    if (this.#disposed) return;
+
+    if (event === "open") {
+      this.#open = true;
+      return;
+    }
+
+    if (event === "prepare") {
+      if (typeof rate === "number" && Number.isFinite(rate) && rate > 0) {
+        this.#targetRate = Math.round(rate);
+      }
+      return;
+    }
+
+    if (event === "start") {
+      this.#open = true;
+      this.#capturing = true;
+      const resolvedRate =
+        typeof rate === "number" && Number.isFinite(rate) && rate > 0
+          ? Math.round(rate)
+          : this.#targetRate > 0
+            ? this.#targetRate
+            : DEFAULT_SAMPLE_RATE;
+      this.#startCapture(resolvedRate);
+      return;
+    }
+
+    if (event === "stop" || event === "drain") {
+      this.#capturing = false;
+      this.#targetRate = 0;
+      this.#resamplePos = 0;
+      this.#resamplePrev = 0;
+      this.#updateWorkletRate(0);
+      return;
+    }
+
+    if (event === "close") {
+      this.#open = false;
+      this.#capturing = false;
+      this.#targetRate = 0;
+      this.#release();
+    }
+  }
+
+  dispose(): void {
+    if (this.#disposed) return;
+    this.#disposed = true;
+    this.#open = false;
+    this.#capturing = false;
+    this.#targetRate = 0;
+    this.#unsubHost?.();
+    this.#unsubHost = null;
+    this.#release();
+    this.#setState("closed");
+  }
+}
+
+export function createPcmAudioCapture(
+  host: AudioHostLike,
+  options?: PcmAudioCaptureOptions,
+): PcmAudioCapture {
+  return new PcmAudioCapture(host, options);
+}
+
 export class PcmAudioStream {
   readonly busName: string;
   readonly holdSeconds: number;
@@ -346,6 +1102,8 @@ export class PcmAudioStream {
   #heldSources = new Set<AudioBufferSourceNode>();
   #attachedPort: MessagePort | null = null;
   #unsubHost: (() => void) | null = null;
+  #capture: PcmAudioCapture;
+  #captureSeq = 0;
 
   constructor(host: AudioHostLike, options: PcmAudioStreamOptions = {}) {
     this.#host = host;
@@ -355,6 +1113,11 @@ export class PcmAudioStream {
         ? options.holdSeconds
         : DEFAULT_HOLD_SECONDS;
     this.#log = options.log ?? (() => {});
+    this.#capture = new PcmAudioCapture(host, {
+      ...options.capture,
+      log: this.#log,
+      onChunk: (data, rate) => this.#emitCapturePcm(data, rate),
+    });
     this.#unsubHost = this.#host.subscribe((state) => {
       if (this.#disposed) return;
       if (state === "running") {
@@ -362,6 +1125,30 @@ export class PcmAudioStream {
         this.#flushHeld();
       }
     });
+  }
+
+  #emitCapturePcm(data: Float32Array<ArrayBuffer>, rate: number): void {
+    if (!this.#attachedPort || this.#disposed || !data.length) return;
+    try {
+      const msg: VmAudioBackchannelMessage = {
+        type: "audio-capture-pcm",
+        data,
+        rate,
+        seq: ++this.#captureSeq,
+      };
+      this.#attachedPort.postMessage(msg, [data.buffer]);
+    } catch {
+      /* ignore closed port */
+    }
+  }
+
+  handleCaptureState(event: VmAudioStateEvent, rate?: number): void {
+    if (this.#disposed) return;
+    this.#capture.handleState(event, rate);
+  }
+
+  getCaptureState(): AudioCaptureState {
+    return this.#capture.state.get();
   }
 
   #getOrCreateStreamGain(ctx: AudioContext): GainNode | null {
@@ -772,6 +1559,7 @@ export class PcmAudioStream {
     }
 
     if (this.#attachedPort && this.#attachedPort !== port) {
+      this.handleCaptureState("close");
       try {
         this.#attachedPort.onmessage = null;
         this.#attachedPort.close?.();
@@ -789,6 +1577,9 @@ export class PcmAudioStream {
         case "audio-state":
           this.handleState(msg.event, msg.rate);
           break;
+        case "audio-capture-state":
+          this.handleCaptureState(msg.event, msg.rate);
+          break;
         case "audio-pcm":
           if (msg.data) {
             this.pushPcm(msg.data, msg.channels, msg.rate);
@@ -802,6 +1593,7 @@ export class PcmAudioStream {
           break;
         case "audio-end":
           this.handleState("close");
+          this.handleCaptureState("close");
           break;
       }
     };
@@ -810,6 +1602,7 @@ export class PcmAudioStream {
     return () => {
       if (this.#attachedPort === port) {
         this.#attachedPort = null;
+        this.handleCaptureState("close");
       }
       try {
         port.onmessage = null;
@@ -833,6 +1626,7 @@ export class PcmAudioStream {
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
+    this.#capture.dispose();
     this.#unsubHost?.();
     this.#unsubHost = null;
     this.#held = [];

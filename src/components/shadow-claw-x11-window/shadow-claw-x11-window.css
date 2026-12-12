@@ -247,7 +247,7 @@
 }
 
 .x11-dialog__body {
-  background: #000;
+  background: var(--shadow-claw-x11-background, #000);
   display: flex;
   flex: 1 1 auto;
   line-height: 0;
@@ -257,13 +257,14 @@
 }
 
 .x11-dialog__canvas {
+  -webkit-tap-highlight-color: transparent;
   display: block;
   image-rendering: pixelated;
   outline: none;
   touch-action: none;
 }
 
-.x11-dialog__canvas:focus-visible {
+.x11-dialog__canvas:focus-visible:not(.x11-dialog__canvas--pointer-focused) {
   outline: 2px solid var(--shadow-claw-accent-color, #6b9eff);
   outline-offset: -2px;
 }

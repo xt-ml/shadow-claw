@@ -1097,6 +1097,9 @@ describe("shadow-claw-x11-window", () => {
         }),
       );
       expect(focusSpy).toHaveBeenCalled();
+      expect(
+        canvas.classList.contains("x11-dialog__canvas--pointer-focused"),
+      ).toBe(true);
       expect(setCaptureSpy).toHaveBeenCalledWith(7);
       expect(server.injectPointerMove).toHaveBeenCalledWith(73, 108);
       expect(server.injectButton).toHaveBeenCalledWith(1, true);
@@ -1152,6 +1155,17 @@ describe("shadow-claw-x11-window", () => {
       );
       expect(releaseCaptureSpy).toHaveBeenCalledWith(7);
       expect(server.injectButton).toHaveBeenCalledWith(1, false);
+
+      canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+      expect(
+        canvas.classList.contains("x11-dialog__canvas--pointer-focused"),
+      ).toBe(false);
+
+      canvas.dispatchEvent(makePointerEv("pointerdown"));
+      canvas.dispatchEvent(new FocusEvent("blur"));
+      expect(
+        canvas.classList.contains("x11-dialog__canvas--pointer-focused"),
+      ).toBe(false);
 
       // Updating WM_NAME updates canvas aria-label
       server.win.properties.set(39, {
@@ -1262,7 +1276,13 @@ describe("shadow-claw-x11-window", () => {
 
     expect(css).toContain(".x11-dialog__canvas");
     expect(css).toMatch(/\.x11-dialog__canvas[\s\S]*touch-action:\s*none/);
-    expect(css).toContain(".x11-dialog__canvas:focus-visible");
+    expect(css).toContain(
+      ".x11-dialog__canvas:focus-visible:not(.x11-dialog__canvas--pointer-focused)",
+    );
+    expect(css).toMatch(/-webkit-tap-highlight-color:\s*transparent/);
+    expect(css).toMatch(
+      /\.x11-dialog__body\s*\{[^}]*background:\s*var\(--shadow-claw-x11-background,\s*#000\)/,
+    );
     expect(css).toContain("@media (pointer: coarse)");
     expect(css).toContain("2.75rem");
     expect(css).toContain("env(safe-area-inset-");

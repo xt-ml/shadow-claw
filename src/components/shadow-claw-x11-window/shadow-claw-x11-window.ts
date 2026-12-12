@@ -1577,6 +1577,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
         return;
       }
       ev.preventDefault();
+      canvas.classList.add("x11-dialog__canvas--pointer-focused");
       canvas.focus?.({ preventScroll: true });
       onFocusRaise();
       const button =
@@ -1626,6 +1627,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     };
 
     const onKeyDown = (ev: KeyboardEvent) => {
+      canvas.classList.remove("x11-dialog__canvas--pointer-focused");
       if (ev.key === "Escape" && onEscapeFullscreen?.()) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -1642,6 +1644,10 @@ export class ShadowClawX11Window extends ShadowClawElement {
       }
     };
 
+    const onBlur = () => {
+      canvas.classList.remove("x11-dialog__canvas--pointer-focused");
+    };
+
     canvas.addEventListener("pointermove", onCanvasPointerMove);
     canvas.addEventListener("pointerdown", onCanvasPointerDown);
     canvas.addEventListener("pointerup", releaseCanvasPointer);
@@ -1650,6 +1656,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     canvas.addEventListener("contextmenu", onContextMenu);
     canvas.addEventListener("keydown", onKeyDown);
     canvas.addEventListener("keyup", onKeyUp);
+    canvas.addEventListener("blur", onBlur);
 
     return () => {
       canvas.removeEventListener("pointermove", onCanvasPointerMove);
@@ -1660,6 +1667,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       canvas.removeEventListener("contextmenu", onContextMenu);
       canvas.removeEventListener("keydown", onKeyDown);
       canvas.removeEventListener("keyup", onKeyUp);
+      canvas.removeEventListener("blur", onBlur);
     };
   }
 

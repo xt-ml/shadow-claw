@@ -231,6 +231,47 @@ async function buildPrecacheEntry(
   };
 }
 
+async function collectPrecacheThemeStylesheets(
+  distPublicDir: string,
+): Promise<string[]> {
+  let indexHtml: string;
+  try {
+    indexHtml = await readFile(join(distPublicDir, "index.html"), "utf8");
+  } catch {
+    return [];
+  }
+
+  const stylesheets = new Set<string>();
+  for (const match of indexHtml.matchAll(/<link\b[^>]*>/giu)) {
+    const tag = match[0];
+    if (!/\bdata-theme-stylesheet(?:\s|=|>)/iu.test(tag)) {
+      continue;
+    }
+
+    const href = tag.match(/\bhref\s*=\s*["']([^"']+)["']/iu)?.[1];
+    if (!href || /^(?:[a-z]+:|\/\/)/iu.test(href) || href.startsWith("#")) {
+      continue;
+    }
+
+    const cleanUrl = href.split(/[?#]/u, 1)[0].replace(/^\/+|^\.\//gu, "");
+    if (!cleanUrl || cleanUrl.split("/").includes("..")) {
+      continue;
+    }
+
+    const themeEntry = await buildPrecacheEntry(
+      distPublicDir,
+      cleanUrl,
+      cleanUrl,
+      "",
+    );
+    if (themeEntry) {
+      stylesheets.add(cleanUrl);
+    }
+  }
+
+  return [...stylesheets];
+}
+
 /**
  * Updates `precacheAndRoute([...])` revisions inside `service-worker.js` using
  * the actual files in `distPublicDir` (plus `computeDistWorkspaceDigest` for
@@ -262,6 +303,7 @@ export async function syncServiceWorkerPrecacheRevisions(
 
   const workspaceDigest = await computeDistWorkspaceDigest(distPublicDir);
   const shellChunks = await collectPrecacheShellChunks(distPublicDir);
+  const themeStylesheets = await collectPrecacheThemeStylesheets(distPublicDir);
   const seenUrls = new Set<string>();
   const nextEntries: PrecacheEntry[] = [];
   let indexRevision = "";
@@ -293,15 +335,15 @@ export async function syncServiceWorkerPrecacheRevisions(
     }
   }
 
-  for (const chunkUrl of shellChunks) {
-    const cleanUrl = chunkUrl.replace(/^\/+/, "");
+  for (const assetUrl of [...shellChunks, ...themeStylesheets]) {
+    const cleanUrl = assetUrl.replace(/^\/+/, "");
     if (seenUrls.has(cleanUrl)) {
       continue;
     }
 
     const nextEntry = await buildPrecacheEntry(
       distPublicDir,
-      chunkUrl,
+      assetUrl,
       cleanUrl,
       workspaceDigest,
     );

@@ -99,6 +99,30 @@ describe("themeStore", () => {
     expect(shadowAgentElement.classList.contains("light-mode")).toBe(false);
   });
 
+  it("propagates computed custom theme tokens to the shadow-claw host", async () => {
+    const shadowAgentElement = document.createElement("shadow-claw");
+    document.body.appendChild(shadowAgentElement);
+    document.documentElement.style.setProperty(
+      "--shadow-claw-bg-primary",
+      "#000000",
+    );
+    document.documentElement.style.setProperty(
+      "--shadow-claw-accent-primary",
+      "#a3a3a3",
+    );
+
+    const { themeStore } = await import("./theme.js");
+
+    themeStore.setTheme("dark");
+
+    expect(
+      shadowAgentElement.style.getPropertyValue("--shadow-claw-bg-primary"),
+    ).toBe("#000000");
+    expect(
+      shadowAgentElement.style.getPropertyValue("--shadow-claw-accent-primary"),
+    ).toBe("#a3a3a3");
+  });
+
   it("dispatches theme-change event", async () => {
     const { themeStore } = await import("./theme.js");
 

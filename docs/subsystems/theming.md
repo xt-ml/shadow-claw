@@ -73,6 +73,14 @@ ShadowClaw provides automated multi-size iconography synthesis and iOS Web App i
   - Stylesheets located in resource folders (`pages/resources/`, `pages/deps/`, `resources/`, `deps/`, `pages/assets/`, or `pages/main/assets/`) are flattened to the root of the distribution directory, and their href prefix is automatically resolved.
   - Custom paths such as `pages/main/theme.css` retain their posix path relative to `<base href="/">`.
   - External stylesheets starting with `http://`, `https://`, or `//` are preserved verbatim.
+- **ShadowClaw Host Propagation**: At runtime, resolved `--shadow-claw-*`
+  custom properties are copied from the document root onto the
+  `<shadow-claw>` host. This prevents the host's `light-mode` / `dark-mode`
+  class defaults from masking site theme tokens inside WebVM kiosk boot and
+  X11 surfaces.
+- **Offline Atomicity**: Production service workers include configured custom
+  theme stylesheets in the precache manifest with content-derived revisions, so
+  a shell update cannot activate while retaining an older kiosk theme.
 
 ### Inline Theme Stylesheets (`<style id="shadow-claw-theme">`)
 

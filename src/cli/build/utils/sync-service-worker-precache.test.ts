@@ -138,6 +138,36 @@ describe("syncServiceWorkerPrecacheRevisions", () => {
     expect(rev3).not.toBe(rev2);
   });
 
+  it("precaches configured custom theme stylesheets", async () => {
+    const distDir = await createTempDist();
+    await mkdir(path.join(distDir, "pages/main"), { recursive: true });
+    await writeFile(
+      path.join(distDir, "index.html"),
+      '<html><head><link rel="stylesheet" href="pages/main/theme.css" /><link rel="stylesheet" data-theme-stylesheet="true" href="pages/main/theme.css"></head></html>',
+      "utf8",
+    );
+    await writeFile(
+      path.join(distDir, "pages/main/theme.css"),
+      ":root { --shadow-claw-bg-primary: #000; }",
+      "utf8",
+    );
+    await writeFile(
+      path.join(distDir, "service-worker.js"),
+      'e.precacheAndRoute([{url:"index.html",revision:"old"}],{})',
+      "utf8",
+    );
+
+    await syncServiceWorkerPrecacheRevisions(distDir);
+
+    const entries = extractPrecacheEntries(
+      await readFile(path.join(distDir, "service-worker.js"), "utf8"),
+    );
+    expect(entries).toContainEqual({
+      url: "pages/main/theme.css",
+      revision: md5(":root { --shadow-claw-bg-primary: #000; }"),
+    });
+  });
+
   it("removes precache entries whose target files do not exist in distPublicDir", async () => {
     const distDir = await createTempDist();
     await writeFile(

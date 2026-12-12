@@ -15,6 +15,34 @@ export const Themes = {
 };
 
 const THEME_KEY = "shadow-claw-theme";
+const SHADOW_CLAW_THEME_PROPERTIES = [
+  "--shadow-claw-accent-color",
+  "--shadow-claw-accent-hover",
+  "--shadow-claw-accent-primary",
+  "--shadow-claw-accent-secondary",
+  "--shadow-claw-bg-primary",
+  "--shadow-claw-bg-primary-reverse",
+  "--shadow-claw-bg-secondary",
+  "--shadow-claw-bg-tertiary",
+  "--shadow-claw-border-color",
+  "--shadow-claw-error-color",
+  "--shadow-claw-hljs-background-color",
+  "--shadow-claw-important-color",
+  "--shadow-claw-link",
+  "--shadow-claw-link-hover",
+  "--shadow-claw-on-error",
+  "--shadow-claw-on-primary",
+  "--shadow-claw-success-color",
+  "--shadow-claw-surface-tint",
+  "--shadow-claw-text-primary",
+  "--shadow-claw-text-secondary",
+  "--shadow-claw-text-tertiary",
+  "--shadow-claw-warning",
+  "--shadow-claw-warning-color",
+  "--shadow-claw-shadow-sm",
+  "--shadow-claw-shadow-md",
+  "--shadow-claw-shadow-lg",
+] as const;
 
 /**
  * Get the system theme preference
@@ -36,6 +64,43 @@ function resolveTheme(choice: ThemeChoice): ResolvedTheme {
   return choice === "system" ? getSystemTheme() : choice;
 }
 
+function syncShadowClawThemeProperties(
+  root: HTMLElement,
+  shadowAgent: HTMLElement,
+): void {
+  if (typeof getComputedStyle !== "function") {
+    return;
+  }
+
+  const computed = getComputedStyle(root);
+  const propertyNames = new Set<string>();
+
+  for (let index = 0; index < computed.length; index += 1) {
+    const name = computed.item(index);
+    if (name.startsWith("--shadow-claw-")) {
+      propertyNames.add(name);
+    }
+  }
+
+  for (let index = 0; index < root.style.length; index += 1) {
+    const name = root.style.item(index);
+    if (name.startsWith("--shadow-claw-")) {
+      propertyNames.add(name);
+    }
+  }
+
+  SHADOW_CLAW_THEME_PROPERTIES.forEach((name) => propertyNames.add(name));
+
+  for (const name of propertyNames) {
+    const value =
+      computed.getPropertyValue(name).trim() ||
+      root.style.getPropertyValue(name).trim();
+    if (value) {
+      shadowAgent.style.setProperty(name, value);
+    }
+  }
+}
+
 /**
  * Apply theme to DOM
  */
@@ -49,9 +114,13 @@ function applyTheme(resolved: ResolvedTheme): void {
     root.classList.remove("dark-mode");
   }
 
-  // Apply to shadow-claw element directly
-  const shadowAgent = document.querySelector("shadow-claw");
-  if (shadowAgent) {
+  // Apply to ShadowClaw hosts directly so class-scoped defaults cannot mask
+  // custom properties inherited from the document root.
+  for (const shadowAgent of document.querySelectorAll("shadow-claw")) {
+    if (!(shadowAgent instanceof HTMLElement)) {
+      continue;
+    }
+
     if (resolved === "dark") {
       shadowAgent.classList.add("dark-mode");
       shadowAgent.classList.remove("light-mode");
@@ -59,6 +128,8 @@ function applyTheme(resolved: ResolvedTheme): void {
       shadowAgent.classList.add("light-mode");
       shadowAgent.classList.remove("dark-mode");
     }
+
+    syncShadowClawThemeProperties(root, shadowAgent);
   }
 
   // Apply to body element directly if present

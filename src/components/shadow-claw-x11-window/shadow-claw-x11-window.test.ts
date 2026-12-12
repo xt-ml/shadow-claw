@@ -1283,6 +1283,9 @@ describe("shadow-claw-x11-window", () => {
     expect(css).toMatch(
       /\.x11-dialog__body\s*\{[^}]*background:\s*var\(--shadow-claw-x11-background,\s*#000\)/,
     );
+    expect(css).toMatch(
+      /\.x11-dialog--maximized\s*\{[^}]*background:\s*var\(--shadow-claw-x11-background,\s*#000\)[^}]*border:\s*none[^}]*box-shadow:\s*none/,
+    );
     expect(css).toContain("@media (pointer: coarse)");
     expect(css).toContain("2.75rem");
     expect(css).toContain("env(safe-area-inset-");

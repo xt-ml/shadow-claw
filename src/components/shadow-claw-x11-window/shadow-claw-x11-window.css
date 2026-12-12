@@ -82,7 +82,10 @@
 }
 
 .x11-dialog--maximized {
+  background: var(--shadow-claw-x11-background, #000);
+  border: none;
   border-radius: 0;
+  box-shadow: none;
   height: 100dvh;
   inset: 0;
   left: 0;

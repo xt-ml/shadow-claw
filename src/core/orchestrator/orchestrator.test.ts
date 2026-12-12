@@ -2129,6 +2129,46 @@ describe("Orchestrator", () => {
       }
     });
 
+    it("loads persisted tool selection during init on kiosk sites so reloads keep seeded tools", async () => {
+      const origWorker = (globalThis as unknown as { Worker?: unknown }).Worker;
+      (globalThis as any).Worker = class {
+        postMessage() {}
+        terminate() {}
+        addEventListener() {}
+        removeEventListener() {}
+      } as unknown as typeof Worker;
+
+      const configEl = document.createElement("script");
+      configEl.id = "shadow-claw-site-config";
+      configEl.type = "application/json";
+      configEl.textContent = JSON.stringify({
+        enabledTools: ["vm_status"],
+        webvm: { enabled: true, mode: "kiosk" },
+      });
+      document.head.appendChild(configEl);
+
+      try {
+        const o = new Orchestrator();
+        jest.spyOn(o.roomManager, "loadRooms").mockImplementation(() => {});
+        const loadSpy = jest
+          .spyOn(toolsStore, "load")
+          .mockResolvedValue(undefined);
+        jest.spyOn(o, "loadApiKeyForProvider").mockResolvedValue();
+        jest.spyOn(o, "loadSecretConfig").mockResolvedValue("");
+
+        loadSpy.mockClear();
+        await o.init();
+        expect(loadSpy).toHaveBeenCalled();
+      } finally {
+        configEl.remove();
+        if (!origWorker) {
+          delete (globalThis as unknown as { Worker?: unknown }).Worker;
+        } else {
+          (globalThis as any).Worker = origWorker;
+        }
+      }
+    });
+
     it("defers initWorkerAndScheduler when static routing script is present during init", async () => {
       const script = document.createElement("script");
       script.id = "shadow-claw-static-routing";

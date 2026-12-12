@@ -573,6 +573,9 @@ export class Orchestrator {
         ? (globalThis as any).window
         : undefined;
     if (isKioskSite) {
+      // Restore persisted (site-config seeded or user-chosen) tool selection
+      // before WebMCP registration so reloads don't fall back to defaults.
+      await toolsStore.load(db);
       if (webvmConfig?.kiosk.exposeWebMcp !== false) {
         syncWebMcpRegistration(this, db);
       }

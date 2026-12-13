@@ -46,6 +46,7 @@ import { getImageMimeType } from "../../utils/mime.js";
 import { resolveRuntimeAsset } from "../../utils/runtime-assets.js";
 import { DEFAULT_FILE_VIEWER_HIGHLIGHT_CSS } from "./utils/highlight-theme.js";
 
+import { navigateTopLevelPreviewLink } from "../common/navigate-preview-link.js";
 import "../shadow-claw-dialog/shadow-claw-dialog.js";
 import { IframeBroadcastProxy } from "../shadow-claw-pages/utils/iframe-broadcast-proxy.js";
 import {
@@ -720,6 +721,7 @@ export class ShadowClawFileViewer extends ShadowClawElement {
     const payload = event.data as {
       type?: unknown;
       href?: unknown;
+      target?: unknown;
       height?: unknown;
       channel?: unknown;
       payload?: unknown;
@@ -806,6 +808,16 @@ export class ShadowClawFileViewer extends ShadowClawElement {
       window.location.origin,
     );
     if (!resolved) {
+      return;
+    }
+
+    if (
+      navigateTopLevelPreviewLink(
+        typeof payload.target === "string" ? payload.target : undefined,
+        resolved.href,
+        window.location,
+      )
+    ) {
       return;
     }
 

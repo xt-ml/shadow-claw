@@ -61,10 +61,12 @@ describe("parseIframeMessage", () => {
     const raw = {
       type: "shadow-claw-file-viewer-link",
       href: "docs/page.md",
+      target: "_top",
     };
     expect(parseIframeMessage(raw)).toEqual({
       kind: "file-viewer-link",
       href: "docs/page.md",
+      target: "_top",
     });
   });
 

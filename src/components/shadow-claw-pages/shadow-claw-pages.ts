@@ -88,6 +88,7 @@ import { shouldRunAutoRefresh } from "./utils/should-run-auto-refresh.js";
 import { syncIframeTheme } from "./utils/sync-iframe-theme.js";
 import { toggleSidebarState } from "./utils/toggle-sidebar-state.js";
 
+import { navigateTopLevelPreviewLink } from "../common/navigate-preview-link.js";
 import ShadowClawElement, { defineElement } from "../shadow-claw-element.js";
 
 import type { Config } from "dompurify";
@@ -567,6 +568,12 @@ export class ShadowClawPages extends ShadowClawElement {
       window.location.origin,
     );
     if (!resolved) {
+      return;
+    }
+
+    if (
+      navigateTopLevelPreviewLink(msg.target, resolved.href, window.location)
+    ) {
       return;
     }
 

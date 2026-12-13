@@ -2392,6 +2392,34 @@ describe("shadow-claw-pages", () => {
       delete (orchestratorStore as any).webvmConfig;
     });
 
+    it("requests kiosk re-entry when clicking a local ?kiosk=1 link rendered directly in pages", async () => {
+      const component = new ShadowClawPages();
+      document.body.appendChild(component);
+      await component.connectedCallback();
+      (orchestratorStore as any).webvmConfig = { enabled: true, mode: "kiosk" };
+      const root = component.shadowRoot!;
+      const rendered = root.querySelector(
+        "[data-pages-rendered]",
+      ) as HTMLElement;
+      rendered.innerHTML = '<a href="/?kiosk=1" target="_top">the kiosk</a>';
+      const link = rendered.querySelector("a") as HTMLAnchorElement;
+      const onEnter = jest.fn((event: Event) => event.preventDefault());
+      component.addEventListener("shadow-claw-kiosk-enter-request", onEnter);
+
+      const clickEvent = new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        button: 0,
+      });
+      link.dispatchEvent(clickEvent);
+
+      expect(onEnter).toHaveBeenCalledTimes(1);
+      expect(clickEvent.defaultPrevented).toBe(true);
+      component.remove();
+      delete (orchestratorStore as any).webvmConfig;
+    });
+
     it("handles handleIframeMessage file-viewer-link navigation and gameSave", async () => {
       const component = new ShadowClawPages();
       const fakeWin = { postMessage: jest.fn() } as unknown as Window;

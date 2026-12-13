@@ -252,19 +252,8 @@ export class ShadowClawPages extends ShadowClawElement {
     document.addEventListener("shadow-claw-file-saved", this.handleFileSaved);
     document.addEventListener("keydown", this.handleKeyDown);
 
-    root.addEventListener("click", (event: Event) => {
-      const dropdown = root.querySelector("[data-pages-dropdown]");
-      if (dropdown instanceof HTMLDetailsElement && dropdown.open) {
-        const target = event.target as HTMLElement;
-        const toggleBtn = root.querySelector("[data-pages-sidebar-toggle]");
-        if (
-          !dropdown.contains(target) &&
-          (!toggleBtn || !toggleBtn.contains(target))
-        ) {
-          dropdown.removeAttribute("open");
-        }
-      }
-    });
+    root.removeEventListener("click", this.handleRootClick);
+    root.addEventListener("click", this.handleRootClick);
 
     const viewer = root.querySelector(".pages__viewer");
     const viewerScroll = root.querySelector(".pages__viewer-scroll");
@@ -363,6 +352,7 @@ export class ShadowClawPages extends ShadowClawElement {
   }
 
   disconnectedCallback() {
+    this.shadowRoot?.removeEventListener("click", this.handleRootClick);
     this.renderedKey = null;
     this.renderedContent = null;
     this.renderedFrontmatterToggle = null;
@@ -492,6 +482,82 @@ export class ShadowClawPages extends ShadowClawElement {
     }
   };
 
+  private handleRootClick = (event: Event): void => {
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+
+    const dropdown = root.querySelector("[data-pages-dropdown]");
+    if (dropdown instanceof HTMLDetailsElement && dropdown.open) {
+      const target = event.target as HTMLElement;
+      const toggleBtn = root.querySelector("[data-pages-sidebar-toggle]");
+      if (
+        !dropdown.contains(target) &&
+        (!toggleBtn || !toggleBtn.contains(target))
+      ) {
+        dropdown.removeAttribute("open");
+      }
+    }
+
+    if (
+      event instanceof MouseEvent &&
+      (event.button !== 0 ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        event.altKey)
+    ) {
+      return;
+    }
+
+    const path =
+      typeof event.composedPath === "function" ? event.composedPath() : [];
+    const anchor = (path.find(
+      (node): node is HTMLAnchorElement => node instanceof HTMLAnchorElement,
+    ) ??
+      (event.target instanceof Element
+        ? event.target.closest("a[href]")
+        : null)) as HTMLAnchorElement | null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute("href");
+    if (!href) {
+      return;
+    }
+
+    try {
+      const resolved = new URL(href, window.location.href);
+      if (this.tryDispatchKioskEnterRequest(resolved)) {
+        event.preventDefault();
+      }
+    } catch {
+      // Ignore invalid URLs
+    }
+  };
+
+  private tryDispatchKioskEnterRequest(resolved: URL): boolean {
+    const kioskConfig = orchestratorStore.webvmConfig;
+    if (
+      !kioskConfig?.enabled ||
+      kioskConfig.mode !== "kiosk" ||
+      resolved.origin !== window.location.origin ||
+      resolved.pathname !== getAppBasePath() ||
+      resolved.searchParams.get("kiosk") !== "1"
+    ) {
+      return false;
+    }
+
+    const request = new CustomEvent("shadow-claw-kiosk-enter-request", {
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+    });
+    return !this.dispatchEvent(request);
+  }
+
   handleIframeMessage = (event: MessageEvent) => {
     const msg = parseIframeMessage(event.data);
     if (!msg) {
@@ -572,24 +638,12 @@ export class ShadowClawPages extends ShadowClawElement {
       return;
     }
 
-    const kioskConfig = orchestratorStore.webvmConfig;
     if (
-      kioskConfig?.enabled &&
-      kioskConfig.mode === "kiosk" &&
       this.previewFrameWindow &&
       event.source === this.previewFrameWindow &&
-      resolved.origin === window.location.origin &&
-      resolved.pathname === getAppBasePath() &&
-      resolved.searchParams.get("kiosk") === "1"
+      this.tryDispatchKioskEnterRequest(resolved)
     ) {
-      const request = new CustomEvent("shadow-claw-kiosk-enter-request", {
-        bubbles: true,
-        composed: true,
-        cancelable: true,
-      });
-      if (!this.dispatchEvent(request)) {
-        return;
-      }
+      return;
     }
 
     if (

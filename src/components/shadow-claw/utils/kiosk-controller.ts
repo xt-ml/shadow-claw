@@ -388,6 +388,22 @@ export function setupKioskController(
         webvmConfig.kiosk.readyWhen === "http-port"
       ) {
         dismissOverlay();
+        return;
+      }
+      if (webvmConfig.kiosk.readyWhen === "x11-window") {
+        const x11Host = shadowRoot.querySelector("shadow-claw-x11-window") as {
+          listWindows?: () => X11WindowSnapshot[];
+        } | null;
+        const windows =
+          typeof x11Host?.listWindows === "function"
+            ? x11Host.listWindows()
+            : [];
+        const hasTopLevel = Array.isArray(windows)
+          ? windows.some((w) => w?.mode !== "popup")
+          : false;
+        if (hasTopLevel) {
+          dismissOverlay();
+        }
       }
     }
   };

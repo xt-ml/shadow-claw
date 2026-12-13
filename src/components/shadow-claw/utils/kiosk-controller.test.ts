@@ -32,7 +32,7 @@ function buildShadowDom() {
     </div>
     <section class="kiosk-boot-overlay" hidden aria-labelledby="kioskBootTitle">
       <div class="kiosk-boot-card">
-        <h1 id="kioskBootTitle" class="kiosk-boot-title">Starting WebVM</h1>
+        <h1 id="kioskBootTitle" class="kiosk-boot-title" tabindex="-1">Starting WebVM</h1>
         <p class="kiosk-boot-status" role="status" aria-live="polite"></p>
         <progress class="kiosk-boot-progress" aria-label="WebVM startup progress"></progress>
         <div class="kiosk-boot-error" role="alert" hidden>
@@ -201,6 +201,172 @@ describe("kiosk-controller", () => {
       false,
     );
     expect(setKioskActive).toHaveBeenCalledWith(false);
+    cleanup();
+  });
+
+  it("re-enters an existing X11 kiosk without launching a duplicate", () => {
+    const { host, shadow } = buildShadowDom();
+    const events = createEventBus();
+    const startWebVMKiosk = jest.fn(async () => {});
+    const relaunchWebVMKiosk = jest.fn(async () => {});
+    const x11Host = document.createElement("shadow-claw-x11-window") as any;
+    x11Host.setKioskConfig = jest.fn();
+    x11Host.focusKioskWindow = jest.fn();
+    x11Host.listWindows = () => [
+      { windowId: 1, title: "xeyes", mode: "normal" },
+    ];
+    shadow.appendChild(x11Host);
+    const webvmConfig = normalizeSiteConfigWebVM({
+      webvm: {
+        enabled: true,
+        mode: "kiosk",
+        kiosk: { readyWhen: "x11-window" },
+      },
+    })!;
+    const store = {
+      kioskActive: true,
+      webvmConfig,
+      startWebVMKiosk,
+      relaunchWebVMKiosk,
+      setKioskActive(active: boolean) {
+        this.kioskActive = active;
+      },
+    };
+    const cleanup = setupKioskController({
+      host,
+      shadowRoot: shadow,
+      orchestrator: { events },
+      orchestratorStore: store,
+    });
+
+    shadow.dispatchEvent(new CustomEvent("shadow-claw-kiosk-exit-request"));
+    expect(store.kioskActive).toBe(false);
+    shadow.dispatchEvent(new CustomEvent("shadow-claw-kiosk-enter-request"));
+
+    expect(store.kioskActive).toBe(true);
+    expect(host.getAttribute("data-kiosk")).toBe("true");
+    expect((shadow.querySelector(".app") as HTMLElement).inert).toBe(true);
+    expect(
+      (shadow.querySelector(".kiosk-boot-overlay") as HTMLElement).hidden,
+    ).toBe(true);
+    expect(x11Host.setKioskConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: true }),
+    );
+    expect(x11Host.focusKioskWindow).toHaveBeenCalledTimes(1);
+    expect(startWebVMKiosk).toHaveBeenCalledTimes(1);
+    expect(relaunchWebVMKiosk).not.toHaveBeenCalled();
+    cleanup();
+  });
+
+  it("starts a bypassed kiosk on request and ignores requests after cleanup", () => {
+    const { host, shadow } = buildShadowDom();
+    const originalUrl = window.location.href;
+    window.history.replaceState(null, "", "/?kiosk=0&other=1#test");
+    const startWebVMKiosk = jest.fn(async () => {});
+    const store = {
+      kioskActive: false,
+      webvmConfig: normalizeSiteConfigWebVM({
+        webvm: {
+          enabled: true,
+          mode: "kiosk",
+          kiosk: { readyWhen: "x11-window" },
+        },
+      })!,
+      startWebVMKiosk,
+      relaunchWebVMKiosk: jest.fn(async () => {}),
+      setKioskActive(active: boolean) {
+        this.kioskActive = active;
+      },
+    };
+    const cleanup = setupKioskController({
+      host,
+      shadowRoot: shadow,
+      orchestrator: { events: createEventBus() },
+      orchestratorStore: store,
+    });
+    expect(startWebVMKiosk).not.toHaveBeenCalled();
+    shadow.dispatchEvent(new CustomEvent("shadow-claw-kiosk-enter-request"));
+    expect(store.kioskActive).toBe(true);
+    expect(startWebVMKiosk).toHaveBeenCalledTimes(1);
+    expect(window.location.search).toBe("?other=1");
+    expect(window.location.hash).toBe("#test");
+    expect(shadow.activeElement).toBe(
+      shadow.querySelector(".kiosk-boot-title"),
+    );
+    expect(
+      (shadow.querySelector(".kiosk-boot-overlay") as HTMLElement).hidden,
+    ).toBe(false);
+    cleanup();
+    shadow.dispatchEvent(new CustomEvent("shadow-claw-kiosk-enter-request"));
+    expect(startWebVMKiosk).toHaveBeenCalledTimes(1);
+    window.history.replaceState(null, "", originalUrl);
+  });
+
+  it("relaunches a closed kiosk after exit and ignores exit events while inactive", () => {
+    const { host, shadow } = buildShadowDom();
+    const events = createEventBus();
+    const startWebVMKiosk = jest.fn(async () => {});
+    const relaunchWebVMKiosk = jest.fn(async () => {});
+    const store = {
+      kioskActive: true,
+      webvmConfig: normalizeSiteConfigWebVM({
+        webvm: {
+          enabled: true,
+          mode: "kiosk",
+          kiosk: { readyWhen: "x11-window" },
+        },
+      })!,
+      startWebVMKiosk,
+      relaunchWebVMKiosk,
+      setKioskActive(active: boolean) {
+        this.kioskActive = active;
+      },
+    };
+    const cleanup = setupKioskController({
+      host,
+      shadowRoot: shadow,
+      orchestrator: { events },
+      orchestratorStore: store,
+    });
+    events.emit("vm-kiosk-stage", { stage: "ready", message: "Ready" });
+    shadow.dispatchEvent(new CustomEvent("shadow-claw-kiosk-exit-request"));
+    events.emit("vm-kiosk-process-exit");
+    expect(relaunchWebVMKiosk).not.toHaveBeenCalled();
+    shadow.dispatchEvent(new CustomEvent("shadow-claw-kiosk-enter-request"));
+    expect(relaunchWebVMKiosk).toHaveBeenCalledTimes(1);
+    expect(startWebVMKiosk).toHaveBeenCalledTimes(1);
+    cleanup();
+  });
+
+  it("does not start a second application when re-entering during startup", () => {
+    const { host, shadow } = buildShadowDom();
+    const startWebVMKiosk = jest.fn(async () => {});
+    const relaunchWebVMKiosk = jest.fn(async () => {});
+    const store = {
+      kioskActive: true,
+      webvmConfig: normalizeSiteConfigWebVM({
+        webvm: {
+          enabled: true,
+          mode: "kiosk",
+          kiosk: { readyWhen: "x11-window" },
+        },
+      })!,
+      startWebVMKiosk,
+      relaunchWebVMKiosk,
+      setKioskActive(active: boolean) {
+        this.kioskActive = active;
+      },
+    };
+    const cleanup = setupKioskController({
+      host,
+      shadowRoot: shadow,
+      orchestrator: { events: createEventBus() },
+      orchestratorStore: store,
+    });
+    shadow.dispatchEvent(new CustomEvent("shadow-claw-kiosk-exit-request"));
+    shadow.dispatchEvent(new CustomEvent("shadow-claw-kiosk-enter-request"));
+    expect(startWebVMKiosk).toHaveBeenCalledTimes(1);
+    expect(relaunchWebVMKiosk).not.toHaveBeenCalled();
     cleanup();
   });
 

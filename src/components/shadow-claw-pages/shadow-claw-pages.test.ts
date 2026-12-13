@@ -2352,6 +2352,46 @@ describe("shadow-claw-pages", () => {
       component.previewFrameWindow = null;
     });
 
+    it("requests kiosk re-entry only for the local kiosk link from its preview", () => {
+      const component = new ShadowClawPages();
+      const preview = { postMessage: jest.fn() } as unknown as Window;
+      component.previewFrameWindow = preview;
+      component.db = {} as any;
+      component.selectedPage = { groupId: "group-1", path: "index.html" };
+      (orchestratorStore as any).webvmConfig = { enabled: true, mode: "kiosk" };
+      const onEnter = jest.fn((event: Event) => event.preventDefault());
+      component.addEventListener("shadow-claw-kiosk-enter-request", onEnter);
+      const message = {
+        data: {
+          type: "shadow-claw-file-viewer-link",
+          href: "/?kiosk=1",
+          target: "_top",
+        },
+        source: preview,
+      } as MessageEvent;
+      component.handleIframeMessage({
+        ...message,
+        source: window,
+      } as MessageEvent);
+      expect(onEnter).not.toHaveBeenCalled();
+      component.handleIframeMessage(message);
+      expect(onEnter).toHaveBeenCalledTimes(1);
+      const openSpy = jest.spyOn(window, "open").mockImplementation(() => null);
+      for (const href of [
+        "https://example.com/?kiosk=1",
+        "/another-app/?kiosk=1",
+        "/?kiosk=0",
+      ]) {
+        component.handleIframeMessage({
+          data: { type: "shadow-claw-file-viewer-link", href },
+          source: preview,
+        } as MessageEvent);
+      }
+      expect(onEnter).toHaveBeenCalledTimes(1);
+      openSpy.mockRestore();
+      delete (orchestratorStore as any).webvmConfig;
+    });
+
     it("handles handleIframeMessage file-viewer-link navigation and gameSave", async () => {
       const component = new ShadowClawPages();
       const fakeWin = { postMessage: jest.fn() } as unknown as Window;

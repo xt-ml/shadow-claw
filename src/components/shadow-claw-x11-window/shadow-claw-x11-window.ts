@@ -163,6 +163,16 @@ export class ShadowClawX11Window extends ShadowClawElement {
     this.syncKioskWindows();
   }
 
+  focusKioskWindow(): void {
+    const entry = Array.from(this.dialogs.values()).find(
+      (candidate) => candidate.isKioskPrimary && !candidate.isPopup,
+    );
+    if (entry) {
+      this.bringToFront(entry.dialog, entry.windowId);
+      entry.canvas.focus({ preventScroll: true });
+    }
+  }
+
   private matchesKioskPrimary(entry: DialogEntry): boolean {
     if (!this.kioskConfig?.enabled || entry.isPopup) {
       return false;

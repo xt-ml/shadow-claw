@@ -5,6 +5,7 @@ import { effect } from "../../../utils/signals.js";
 import type { NormalizedSiteConfigWebVM } from "../../../utils/webvm-config.js";
 import type { ShadowClawTerminal } from "../../shadow-claw-terminal/shadow-claw-terminal.js";
 import type { X11KioskConfig } from "../../shadow-claw-x11-window/shadow-claw-x11-window.js";
+import type { X11WindowSnapshot } from "../../../subsystems/worker/types.js";
 
 export interface KioskControllerOptions {
   host: HTMLElement;
@@ -68,11 +69,7 @@ export function setupKioskController(
 ): () => void {
   const { host, shadowRoot, orchestrator, orchestratorStore } = options;
   const webvmConfig = orchestratorStore.webvmConfig;
-  if (
-    !orchestratorStore.kioskActive ||
-    !webvmConfig?.enabled ||
-    webvmConfig.mode !== "kiosk"
-  ) {
+  if (!webvmConfig?.enabled || webvmConfig.mode !== "kiosk") {
     return () => {};
   }
 
@@ -122,6 +119,9 @@ export function setupKioskController(
   ) as HTMLElement | null;
 
   let disposed = false;
+  let active = orchestratorStore.kioskActive;
+  let kioskStarted = false;
+  let bootPending = false;
   let readyDismissed = false;
   let readyTimer: ReturnType<typeof setTimeout> | null = null;
   const logLines: string[] = [];
@@ -159,6 +159,9 @@ export function setupKioskController(
   };
 
   const showError = (message: string) => {
+    if (disposed || !active) {
+      return;
+    }
     clearReadyTimer();
     readyDismissed = false;
     if (overlay) {
@@ -238,9 +241,10 @@ export function setupKioskController(
   };
 
   const exitKioskMode = () => {
-    if (disposed) {
+    if (disposed || !active) {
       return;
     }
+    active = false;
     clearReadyTimer();
     host.removeAttribute("data-kiosk");
     if (appEl) {
@@ -265,10 +269,10 @@ export function setupKioskController(
     terminalEl?.setKioskMode?.(false);
 
     orchestratorStore.setKioskActive(false);
-    cleanup();
   };
 
   const triggerBoot = (forceReprovision = false) => {
+    bootPending = true;
     readyDismissed = false;
     hideError();
     if (overlay) {
@@ -279,12 +283,13 @@ export function setupKioskController(
     void orchestratorStore
       .startWebVMKiosk({ forceReprovision })
       .catch((err) => {
+        bootPending = false;
         showError(err instanceof Error ? err.message : String(err));
       });
   };
 
   const handlePrimaryClosedOrExit = () => {
-    if (disposed) {
+    if (disposed || !active) {
       return;
     }
     const action = webvmConfig.kiosk.onExit;
@@ -338,6 +343,15 @@ export function setupKioskController(
     if (disposed || !payload) {
       return;
     }
+    if (payload.stage === "ready") {
+      kioskStarted = true;
+    }
+    if (payload.stage === "ready" || payload.stage === "error") {
+      bootPending = false;
+    }
+    if (!active) {
+      return;
+    }
     if (payload.stage === "error") {
       showError(payload.detail || payload.message || "WebVM kiosk failed.");
       return;
@@ -379,7 +393,7 @@ export function setupKioskController(
   };
 
   const onVmStatus = (status: VMStatus) => {
-    if (disposed || !status) {
+    if (disposed || !active || !status) {
       return;
     }
     if (status.error && !readyDismissed) {
@@ -388,7 +402,7 @@ export function setupKioskController(
   };
 
   const onTerminalOpened = () => {
-    if (disposed) {
+    if (disposed || !active) {
       return;
     }
     if (
@@ -400,7 +414,7 @@ export function setupKioskController(
   };
 
   const onX11WindowsChange = (ev: Event) => {
-    if (disposed) {
+    if (disposed || !active) {
       return;
     }
     const x11Host =
@@ -426,6 +440,68 @@ export function setupKioskController(
     }
   };
 
+  const onEnterRequest = (event: Event) => {
+    if (disposed) {
+      return;
+    }
+    event.preventDefault();
+    if (active) {
+      return;
+    }
+
+    active = true;
+    orchestratorStore.setKioskActive(true);
+    if (typeof document !== "undefined") {
+      document.documentElement.classList.add("sc-kiosk-mode");
+    }
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("kiosk")) {
+        url.searchParams.delete("kiosk");
+        window.history.replaceState(window.history.state, "", url);
+      }
+    }
+    applyInitialHostState();
+
+    const x11Host = shadowRoot.querySelector("shadow-claw-x11-window") as {
+      setKioskConfig?: (cfg: X11KioskConfig | null) => void;
+      listWindows?: () => X11WindowSnapshot[];
+      focusKioskWindow?: () => void;
+    } | null;
+    const match = webvmConfig.kiosk.windowMatch?.trim().toLowerCase();
+    const hasWindow =
+      webvmConfig.kiosk.surface === "x11" &&
+      x11Host
+        ?.listWindows?.()
+        .some(
+          (window) =>
+            window.mode !== "popup" &&
+            (!match || window.title.toLowerCase().includes(match)),
+        );
+    x11Host?.setKioskConfig?.(buildX11KioskConfig(webvmConfig, true));
+    if (hasWindow) {
+      readyDismissed = false;
+      dismissOverlay();
+      x11Host?.focusKioskWindow?.();
+    } else if (bootPending) {
+      readyDismissed = false;
+      titleEl?.focus();
+      setStatus("Starting WebVM kiosk...", "checking");
+      startReadyTimeout();
+    } else if (kioskStarted) {
+      readyDismissed = false;
+      titleEl?.focus();
+      setStatus("Restarting application...", "launching");
+      startReadyTimeout();
+      void orchestratorStore.relaunchWebVMKiosk().catch((err) => {
+        showError(err instanceof Error ? err.message : String(err));
+      });
+    } else {
+      titleEl?.focus();
+      triggerBoot(false);
+    }
+  };
+
   const onRetryClick = () => {
     triggerBoot(false);
   };
@@ -439,7 +515,7 @@ export function setupKioskController(
     void options
       .resetDataDisk()
       .then(() => {
-        if (!disposed) {
+        if (!disposed && active) {
           triggerBoot(true);
         }
       })
@@ -461,6 +537,7 @@ export function setupKioskController(
 
   const onKeyDown = (ev: KeyboardEvent) => {
     if (
+      active &&
       webvmConfig.kiosk.allowExit &&
       ev.ctrlKey &&
       ev.shiftKey &&
@@ -481,14 +558,15 @@ export function setupKioskController(
     });
   }
 
-  applyInitialHostState();
-
-  const existingX11Host = shadowRoot.querySelector(
-    "shadow-claw-x11-window",
-  ) as {
-    setKioskConfig?: (cfg: X11KioskConfig | null) => void;
-  } | null;
-  existingX11Host?.setKioskConfig?.(buildX11KioskConfig(webvmConfig, true));
+  if (active) {
+    applyInitialHostState();
+    const existingX11Host = shadowRoot.querySelector(
+      "shadow-claw-x11-window",
+    ) as {
+      setKioskConfig?: (cfg: X11KioskConfig | null) => void;
+    } | null;
+    existingX11Host?.setKioskConfig?.(buildX11KioskConfig(webvmConfig, true));
+  }
 
   orchestrator?.events?.on?.("vm-kiosk-stage", onKioskStage);
   orchestrator?.events?.on?.("vm-status", onVmStatus);
@@ -504,6 +582,10 @@ export function setupKioskController(
     onPrimaryClosed,
   );
   shadowRoot.addEventListener("shadow-claw-kiosk-exit-request", onExitRequest);
+  shadowRoot.addEventListener(
+    "shadow-claw-kiosk-enter-request",
+    onEnterRequest,
+  );
   retryBtn?.addEventListener("click", onRetryClick);
   resetDiskBtn?.addEventListener("click", onResetDiskClick);
   exitBtn?.addEventListener("click", onExitClick);
@@ -512,7 +594,9 @@ export function setupKioskController(
     window.addEventListener("keydown", onKeyDown);
   }
 
-  triggerBoot(false);
+  if (active) {
+    triggerBoot(false);
+  }
 
   const cleanup = () => {
     if (disposed) {
@@ -539,6 +623,10 @@ export function setupKioskController(
     shadowRoot.removeEventListener(
       "shadow-claw-kiosk-exit-request",
       onExitRequest,
+    );
+    shadowRoot.removeEventListener(
+      "shadow-claw-kiosk-enter-request",
+      onEnterRequest,
     );
     retryBtn?.removeEventListener("click", onRetryClick);
     resetDiskBtn?.removeEventListener("click", onResetDiskClick);

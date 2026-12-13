@@ -685,7 +685,7 @@ export class ShadowClaw extends ShadowClawElement {
     // React to store changes using effect()
     setupEffects(this.shadowRoot, this, this.db, orchestratorStore);
 
-    if (orchestratorStore.kioskActive && this.shadowRoot) {
+    if (orchestratorStore.webvmConfig?.enabled && this.shadowRoot) {
       this.kioskCleanup = setupKioskController({
         host: this,
         shadowRoot: this.shadowRoot,

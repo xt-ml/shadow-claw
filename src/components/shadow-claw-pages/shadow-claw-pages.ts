@@ -11,6 +11,7 @@ import { CONFIG_KEYS } from "../../config/config.js";
 import {
   applyBasePath,
   buildRoutePath,
+  getAppBasePath,
   getFileRouteDirPath,
   isFeedRoute,
   isPossibleAppRoute,
@@ -569,6 +570,26 @@ export class ShadowClawPages extends ShadowClawElement {
     );
     if (!resolved) {
       return;
+    }
+
+    const kioskConfig = orchestratorStore.webvmConfig;
+    if (
+      kioskConfig?.enabled &&
+      kioskConfig.mode === "kiosk" &&
+      this.previewFrameWindow &&
+      event.source === this.previewFrameWindow &&
+      resolved.origin === window.location.origin &&
+      resolved.pathname === getAppBasePath() &&
+      resolved.searchParams.get("kiosk") === "1"
+    ) {
+      const request = new CustomEvent("shadow-claw-kiosk-enter-request", {
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+      });
+      if (!this.dispatchEvent(request)) {
+        return;
+      }
     }
 
     if (

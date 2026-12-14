@@ -241,6 +241,93 @@ describe("vm-recipe-runner", () => {
     expect(deps.syncVMDataDisk).toHaveBeenCalledTimes(1);
   });
 
+  it("does not reboot after self-heal on ephemeral disk so provisioned binaries are preserved (multi-tab kiosk)", async () => {
+    const config = makeKioskConfig();
+    let binaryExists = false;
+    let bootCount = 0;
+    const { deps, bootCalls, executed } = makeFakeDeps({
+      diskMode: "ephemeral",
+      storedState: JSON.stringify({
+        hash: "recipe-hash-v1",
+        appliedAt: "2026-12-11T00:00:00.000Z",
+        recipeIds: ["xeyes-demo"],
+        engine: "unkernel",
+      }),
+      checkPasses: () => binaryExists,
+    });
+
+    const origBoot = deps.bootVM;
+    deps.bootVM = jest.fn(async () => {
+      bootCount += 1;
+      if (bootCount > 1) {
+        // Rebooting an ephemeral VM wipes its snapshot disk back to the base image
+        binaryExists = false;
+      }
+      await origBoot();
+    });
+    const origExec = deps.execute;
+    deps.execute = jest.fn(async (cmd, timeout, sig) => {
+      if (cmd.includes("apk add")) {
+        binaryExists = true;
+      }
+      return origExec(cmd, timeout, sig);
+    });
+
+    const result = await runWebVMKioskPipeline({ config, deps });
+
+    expect(result.ok).toBe(true);
+    expect(result.provisioned).toBe(true);
+    expect(result.selfHealed).toBe(true);
+    expect(result.activeDiskMode).toBe("ephemeral");
+    expect(binaryExists).toBe(true);
+    expect(bootCalls).toEqual([
+      null,
+      { allowFullInternetAccess: true, netMode: "packages" },
+    ]);
+    expect(deps.syncVMDataDisk).not.toHaveBeenCalled();
+    expect(
+      executed.some(
+        (e) => e.cmd.includes("</dev/null") && e.cmd.includes("xeyes"),
+      ),
+    ).toBe(true);
+  });
+
+  it("does not reboot after initial provision on ephemeral disk", async () => {
+    const config = makeKioskConfig();
+    let binaryExists = false;
+    const { deps, bootCalls } = makeFakeDeps({
+      diskMode: "ephemeral",
+      checkPasses: () => binaryExists,
+    });
+    const origBoot = deps.bootVM;
+    let bootCount = 0;
+    deps.bootVM = jest.fn(async () => {
+      bootCount += 1;
+      if (bootCount > 1) {
+        binaryExists = false;
+      }
+      await origBoot();
+    });
+    const origExec = deps.execute;
+    deps.execute = jest.fn(async (cmd, timeout, sig) => {
+      if (cmd.includes("apk add")) {
+        binaryExists = true;
+      }
+      return origExec(cmd, timeout, sig);
+    });
+
+    const result = await runWebVMKioskPipeline({ config, deps });
+
+    expect(result.ok).toBe(true);
+    expect(result.provisioned).toBe(true);
+    expect(result.activeDiskMode).toBe("ephemeral");
+    expect(binaryExists).toBe(true);
+    expect(bootCalls).toEqual([
+      { allowFullInternetAccess: true, netMode: "packages" },
+    ]);
+    expect(deps.syncVMDataDisk).not.toHaveBeenCalled();
+  });
+
   it("fails gracefully without infinite loop if check still fails after provisioning", async () => {
     const config = makeKioskConfig();
     const { deps, bootCalls } = makeFakeDeps({

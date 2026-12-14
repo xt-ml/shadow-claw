@@ -834,7 +834,10 @@ export async function runWebVMKioskPipeline(
         );
       }
 
-      if (isRuntimeStricterThanProvision(options.config)) {
+      if (
+        status.diskMode === "persistent" &&
+        isRuntimeStricterThanProvision(options.config)
+      ) {
         status = await bootWithNetwork(
           false,
           "Locking down runtime network policy...",
@@ -899,7 +902,10 @@ export async function runWebVMKioskPipeline(
           );
         }
 
-        if (isRuntimeStricterThanProvision(options.config)) {
+        if (
+          status.diskMode === "persistent" &&
+          isRuntimeStricterThanProvision(options.config)
+        ) {
           status = await bootWithNetwork(
             false,
             "Restoring offline runtime policy...",

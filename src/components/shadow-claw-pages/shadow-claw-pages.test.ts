@@ -2376,6 +2376,15 @@ describe("shadow-claw-pages", () => {
       expect(onEnter).not.toHaveBeenCalled();
       component.handleIframeMessage(message);
       expect(onEnter).toHaveBeenCalledTimes(1);
+      component.handleIframeMessage({
+        data: {
+          type: "shadow-claw-file-viewer-link",
+          href: "?kiosk=1",
+          target: "_top",
+        },
+        source: preview,
+      } as MessageEvent);
+      expect(onEnter).toHaveBeenCalledTimes(2);
       const openSpy = jest.spyOn(window, "open").mockImplementation(() => null);
       for (const href of [
         "https://example.com/?kiosk=1",
@@ -2387,12 +2396,14 @@ describe("shadow-claw-pages", () => {
           source: preview,
         } as MessageEvent);
       }
-      expect(onEnter).toHaveBeenCalledTimes(1);
+      expect(onEnter).toHaveBeenCalledTimes(2);
       openSpy.mockRestore();
       delete (orchestratorStore as any).webvmConfig;
     });
 
     it("requests kiosk re-entry when clicking a local ?kiosk=1 link rendered directly in pages", async () => {
+      const originalUrl = window.location.href;
+      window.history.replaceState(null, "", "/main/");
       const component = new ShadowClawPages();
       document.body.appendChild(component);
       await component.connectedCallback();
@@ -2401,7 +2412,7 @@ describe("shadow-claw-pages", () => {
       const rendered = root.querySelector(
         "[data-pages-rendered]",
       ) as HTMLElement;
-      rendered.innerHTML = '<a href="/?kiosk=1" target="_top">the kiosk</a>';
+      rendered.innerHTML = '<a href="?kiosk=1" target="_top">the kiosk</a>';
       const link = rendered.querySelector("a") as HTMLAnchorElement;
       const onEnter = jest.fn((event: Event) => event.preventDefault());
       component.addEventListener("shadow-claw-kiosk-enter-request", onEnter);
@@ -2418,6 +2429,7 @@ describe("shadow-claw-pages", () => {
       expect(clickEvent.defaultPrevented).toBe(true);
       component.remove();
       delete (orchestratorStore as any).webvmConfig;
+      window.history.replaceState(null, "", originalUrl);
     });
 
     it("handles handleIframeMessage file-viewer-link navigation and gameSave", async () => {

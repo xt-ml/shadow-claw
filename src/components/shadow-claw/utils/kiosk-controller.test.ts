@@ -34,15 +34,16 @@ function buildShadowDom() {
       <div class="kiosk-boot-card">
         <h1 id="kioskBootTitle" class="kiosk-boot-title" tabindex="-1">Starting WebVM</h1>
         <p class="kiosk-boot-status" role="status" aria-live="polite"></p>
+        <p class="kiosk-boot-elapsed"></p>
         <progress class="kiosk-boot-progress" aria-label="WebVM startup progress"></progress>
         <div class="kiosk-boot-error" role="alert" hidden>
           <p class="kiosk-boot-error-message"></p>
           <div class="kiosk-boot-actions">
             <button type="button" data-action="kiosk-retry">Retry</button>
             <button type="button" data-action="kiosk-reset-disk">Reset Data Disk</button>
-            <button type="button" data-action="kiosk-exit">Open ShadowClaw</button>
           </div>
         </div>
+        <button type="button" data-action="kiosk-exit" hidden>Open ShadowClaw</button>
         <div class="kiosk-boot-audio" hidden>
           <button type="button" data-action="kiosk-unlock-audio">Enable Audio</button>
         </div>
@@ -59,8 +60,156 @@ function buildShadowDom() {
 
 describe("kiosk-controller", () => {
   afterEach(() => {
+    jest.useRealTimers();
     document.body.innerHTML = "";
     document.documentElement.classList.remove("sc-kiosk-mode");
+  });
+
+  it("waits for provisioning without applying the application readiness timeout", () => {
+    jest.useFakeTimers();
+    const { host, shadow } = buildShadowDom();
+    const events = createEventBus();
+    const cleanup = setupKioskController({
+      host,
+      shadowRoot: shadow,
+      orchestrator: { events },
+      orchestratorStore: {
+        kioskActive: true,
+        webvmConfig: normalizeSiteConfigWebVM({
+          webvm: {
+            enabled: true,
+            mode: "kiosk",
+            kiosk: { readyWhen: "x11-window", readyTimeoutMs: 5000 },
+          },
+        })!,
+        startWebVMKiosk: jest.fn(async () => {}),
+        relaunchWebVMKiosk: jest.fn(async () => {}),
+        setKioskActive: jest.fn(),
+      },
+    });
+    const error = shadow.querySelector(".kiosk-boot-error") as HTMLElement;
+    events.emit("vm-kiosk-stage", {
+      stage: "provisioning",
+      message: "Downloading and installing packages...",
+    });
+    shadow.dispatchEvent(new CustomEvent("shadow-claw-kiosk-exit-request"));
+    shadow.dispatchEvent(new CustomEvent("shadow-claw-kiosk-enter-request"));
+    jest.advanceTimersByTime(600_000);
+    expect(error.hidden).toBe(true);
+    expect(shadow.querySelector(".kiosk-boot-elapsed")?.textContent).toBe(
+      "Elapsed: 10m 0s",
+    );
+    events.emit("vm-kiosk-stage", {
+      stage: "provisioning",
+      message: "Installing",
+      log: "(1/2) Installing package",
+    });
+    events.emit("vm-kiosk-stage", {
+      stage: "provisioning",
+      message: "Installing",
+      logChunk: "Down",
+    });
+    events.emit("vm-kiosk-stage", {
+      stage: "provisioning",
+      message: "Installing",
+      logChunk: "loading\n",
+    });
+    expect(shadow.querySelector(".kiosk-boot-status")?.textContent).toBe(
+      "Downloading and installing packages...",
+    );
+    expect(
+      shadow.querySelector(".kiosk-boot-log-output")?.textContent,
+    ).toContain("(1/2) Installing package");
+    expect(
+      shadow.querySelector(".kiosk-boot-log-output")?.textContent,
+    ).toContain("Downloading\n");
+    events.emit("vm-kiosk-stage", { stage: "launching", message: "Launching" });
+    jest.advanceTimersByTime(5000);
+    expect(error.hidden).toBe(false);
+    expect(
+      shadow.querySelector(".kiosk-boot-error-message")?.textContent,
+    ).toContain("Timed out waiting for kiosk application");
+    cleanup();
+  });
+
+  it("offers a neutral escape during provisioning only when allowed", () => {
+    jest.useFakeTimers();
+    const { host, shadow } = buildShadowDom();
+    const events = createEventBus();
+    const setKioskActive = jest.fn();
+    const config = normalizeSiteConfigWebVM({
+      webvm: {
+        enabled: true,
+        mode: "kiosk",
+        kiosk: { allowExit: true },
+      },
+    })!;
+    const cleanup = setupKioskController({
+      host,
+      shadowRoot: shadow,
+      orchestrator: { events },
+      orchestratorStore: {
+        kioskActive: true,
+        webvmConfig: config,
+        startWebVMKiosk: jest.fn(async () => {}),
+        relaunchWebVMKiosk: jest.fn(async () => {}),
+        setKioskActive,
+      },
+    });
+    const exit = shadow.querySelector(
+      '[data-action="kiosk-exit"]',
+    ) as HTMLButtonElement;
+    jest.advanceTimersByTime(30_000);
+    expect(exit.hidden).toBe(true);
+    events.emit("vm-kiosk-stage", {
+      stage: "provisioning",
+      message: "Installing",
+      exitDelayMs: 60_000,
+    });
+    expect(exit.hidden).toBe(true);
+    exit.click();
+    expect(setKioskActive).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(29_999);
+    expect(exit.hidden).toBe(true);
+    jest.advanceTimersByTime(1);
+    expect(exit.hidden).toBe(false);
+    expect(exit.closest(".kiosk-boot-error")).toBeNull();
+    expect(
+      (shadow.querySelector(".kiosk-boot-error") as HTMLElement).hidden,
+    ).toBe(true);
+    exit.click();
+    expect(setKioskActive).toHaveBeenCalledWith(false);
+    expect(
+      (shadow.querySelector(".kiosk-boot-overlay") as HTMLElement).hidden,
+    ).toBe(true);
+    cleanup();
+
+    const second = buildShadowDom();
+    config.kiosk.allowExit = false;
+    const lockedEvents = createEventBus();
+    const cleanupLocked = setupKioskController({
+      host: second.host,
+      shadowRoot: second.shadow,
+      orchestrator: { events: lockedEvents },
+      orchestratorStore: {
+        kioskActive: true,
+        webvmConfig: config,
+        startWebVMKiosk: jest.fn(async () => {}),
+        relaunchWebVMKiosk: jest.fn(async () => {}),
+        setKioskActive: jest.fn(),
+      },
+    });
+    lockedEvents.emit("vm-kiosk-stage", {
+      stage: "provisioning",
+      message: "Installing",
+      exitDelayMs: 500,
+    });
+    jest.advanceTimersByTime(1000);
+    expect(
+      (second.shadow.querySelector('[data-action="kiosk-exit"]') as HTMLElement)
+        .hidden,
+    ).toBe(true);
+    cleanupLocked();
   });
 
   it("mounts kiosk overlay, sets inert on .app, updates stage, and dismisses when x11 window maps", () => {
@@ -139,6 +288,7 @@ describe("kiosk-controller", () => {
   });
 
   it("shows error alert with retry and escape hatch to restore ShadowClaw chrome", () => {
+    jest.useFakeTimers();
     const { host, shadow } = buildShadowDom();
     document.documentElement.classList.add("sc-kiosk-mode");
     const events = createEventBus();
@@ -185,6 +335,12 @@ describe("kiosk-controller", () => {
     retryBtn.click();
     expect(errPanel.hidden).toBe(true);
     expect(startWebVMKiosk).toHaveBeenCalledTimes(2);
+    events.emit("vm-kiosk-stage", {
+      stage: "provisioning",
+      message: "Installing",
+      exitDelayMs: 500,
+    });
+    jest.advanceTimersByTime(500);
 
     const exitBtn = shadow.querySelector(
       '[data-action="kiosk-exit"]',
@@ -367,6 +523,61 @@ describe("kiosk-controller", () => {
     shadow.dispatchEvent(new CustomEvent("shadow-claw-kiosk-enter-request"));
     expect(startWebVMKiosk).toHaveBeenCalledTimes(1);
     expect(relaunchWebVMKiosk).not.toHaveBeenCalled();
+    cleanup();
+  });
+
+  it("returns to the waiting screen after launch without launching a duplicate", () => {
+    jest.useFakeTimers();
+    const { host, shadow } = buildShadowDom();
+    const events = createEventBus();
+    const startWebVMKiosk = jest.fn(async () => {});
+    const relaunchWebVMKiosk = jest.fn(async () => {});
+    const cleanup = setupKioskController({
+      host,
+      shadowRoot: shadow,
+      orchestrator: { events },
+      orchestratorStore: {
+        kioskActive: true,
+        webvmConfig: normalizeSiteConfigWebVM({
+          webvm: {
+            enabled: true,
+            mode: "kiosk",
+            kiosk: { readyWhen: "x11-window" },
+          },
+        })!,
+        startWebVMKiosk,
+        relaunchWebVMKiosk,
+        setKioskActive: jest.fn(),
+      },
+    });
+    events.emit("vm-kiosk-stage", {
+      stage: "checking",
+      message: "Checking",
+      exitDelayMs: 60_000,
+    });
+    events.emit("vm-kiosk-stage", { stage: "ready", message: "Ready" });
+    jest.advanceTimersByTime(60_000);
+    (
+      shadow.querySelector('[data-action="kiosk-exit"]') as HTMLButtonElement
+    ).click();
+    jest.advanceTimersByTime(10_000);
+    shadow.dispatchEvent(new CustomEvent("shadow-claw-kiosk-enter-request"));
+
+    expect(relaunchWebVMKiosk).not.toHaveBeenCalled();
+    expect(startWebVMKiosk).toHaveBeenCalledTimes(1);
+    expect(
+      (shadow.querySelector(".kiosk-boot-overlay") as HTMLElement).hidden,
+    ).toBe(false);
+    expect(shadow.querySelector(".kiosk-boot-status")?.textContent).toBe(
+      "Waiting for the application window...",
+    );
+    expect(shadow.querySelector(".kiosk-boot-elapsed")?.textContent).toBe(
+      "Elapsed: 1m 10s",
+    );
+    expect(
+      (shadow.querySelector('[data-action="kiosk-exit"]') as HTMLElement)
+        .hidden,
+    ).toBe(false);
     cleanup();
   });
 

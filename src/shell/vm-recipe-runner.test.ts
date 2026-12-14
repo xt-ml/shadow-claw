@@ -138,6 +138,50 @@ function makeFakeDeps(
 }
 
 describe("vm-recipe-runner", () => {
+  it("reports the longest resolved recipe healthcheck timeout, or the kiosk fallback", async () => {
+    const config = makeKioskConfig({
+      recipes: [
+        { id: "local", healthcheck: { type: "x11-window", timeoutMs: 30_000 } },
+        "./remote.json",
+      ],
+    });
+    const { deps } = makeFakeDeps({
+      fetchMap: {
+        "./remote.json": new TextEncoder().encode(
+          JSON.stringify({
+            id: "remote",
+            healthcheck: { type: "x11-window", timeoutMs: 60_000 },
+          }),
+        ),
+      },
+    });
+    const stages: VMKioskStagePayload[] = [];
+    expect(
+      (
+        await runWebVMKioskPipeline({
+          config,
+          deps,
+          onStage: (s) => stages.push(s),
+        })
+      ).ok,
+    ).toBe(true);
+    expect(stages.find((s) => s.exitDelayMs !== undefined)?.exitDelayMs).toBe(
+      60_000,
+    );
+
+    const fallback = makeKioskConfig({ recipes: [] });
+    const fallbackStages: VMKioskStagePayload[] = [];
+    const fallbackDeps = makeFakeDeps();
+    await runWebVMKioskPipeline({
+      config: fallback,
+      deps: fallbackDeps.deps,
+      onStage: (s) => fallbackStages.push(s),
+    });
+    expect(
+      fallbackStages.find((s) => s.exitDelayMs !== undefined)?.exitDelayMs,
+    ).toBe(fallback.kiosk.readyTimeoutMs);
+  });
+
   it("provisions directly on first boot, syncs disk, locks runtime network off, and launches detached", async () => {
     const config = makeKioskConfig();
     const { deps, executed, bootCalls, stored } = makeFakeDeps();
@@ -176,8 +220,79 @@ describe("vm-recipe-runner", () => {
     expect(savedState.hash).toBe("recipe-hash-v1");
     expect(savedState.recipeIds).toEqual(["xeyes-demo"]);
     expect(stages.map((s) => s.stage)).toContain("provisioning");
+    expect(stages.map((s) => s.message)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("Downloading and installing packages"),
+        "Running setup for Xeyes...",
+      ]),
+    );
     expect(stages.map((s) => s.stage)).toContain("syncing");
     expect(stages[stages.length - 1]?.stage).toBe("ready");
+  });
+
+  it("reports package command output and a meaningful timeout error", async () => {
+    const config = makeKioskConfig();
+    const { deps } = makeFakeDeps();
+    const execute = deps.execute;
+    deps.execute = async (command, timeout, signal) =>
+      command.includes("apk add")
+        ? {
+            stdout: "(1/2) Installing xeyes",
+            stderr: "",
+            exitCode: 1,
+            timedOut: true,
+          }
+        : execute(command, timeout, signal);
+    const stages: VMKioskStagePayload[] = [];
+    const result = await runWebVMKioskPipeline({
+      config,
+      deps,
+      onStage: (stage) => stages.push(stage),
+    });
+    expect(
+      stages.some((stage) => stage.log?.includes("Installing xeyes")),
+    ).toBe(true);
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("command timed out after 300s");
+  });
+
+  it("forwards command output before provisioning finishes without replaying it", async () => {
+    const config = makeKioskConfig();
+    const { deps } = makeFakeDeps();
+    const execute = deps.execute;
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let outputStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      outputStarted = resolve;
+    });
+    deps.execute = async (command, timeout, signal, onOutput) => {
+      if (command.includes("apk add")) {
+        onOutput?.("(1/2) Installing ");
+        outputStarted();
+        await blocked;
+        onOutput?.("xeyes\n");
+      }
+      return execute(command, timeout, signal);
+    };
+    const stages: VMKioskStagePayload[] = [];
+    const run = runWebVMKioskPipeline({
+      config,
+      deps,
+      onStage: (stage) => stages.push(stage),
+    });
+    await started;
+    expect(stages.some((stage) => stage.log?.includes("$ apk add"))).toBe(true);
+    expect(stages.map((stage) => stage.logChunk).join("")).toContain(
+      "(1/2) Installing ",
+    );
+    release();
+    expect((await run).ok).toBe(true);
+    expect(stages.map((stage) => stage.logChunk).join("")).toContain(
+      "(1/2) Installing xeyes\n",
+    );
   });
 
   it("boots fast path offline on subsequent boots when state matches and check passes", async () => {

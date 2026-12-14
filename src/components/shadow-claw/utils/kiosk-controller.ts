@@ -32,17 +32,6 @@ export interface KioskControllerOptions {
   resetDataDisk?: () => Promise<void>;
 }
 
-const STAGE_PROGRESS_PCT: Record<string, number> = {
-  checking: 15,
-  downloading: 30,
-  booting: 45,
-  provisioning: 65,
-  syncing: 80,
-  restarting: 85,
-  launching: 92,
-  ready: 100,
-};
-
 const MAX_BOOT_LOG_LINES = 150;
 
 export function buildX11KioskConfig(
@@ -87,9 +76,9 @@ export function setupKioskController(
   const statusEl = shadowRoot.querySelector(
     ".kiosk-boot-status",
   ) as HTMLElement | null;
-  const progressEl = shadowRoot.querySelector(
-    ".kiosk-boot-progress",
-  ) as HTMLProgressElement | null;
+  const elapsedEl = shadowRoot.querySelector(
+    ".kiosk-boot-elapsed",
+  ) as HTMLElement | null;
   const errorPanel = shadowRoot.querySelector(
     ".kiosk-boot-error",
   ) as HTMLElement | null;
@@ -122,9 +111,62 @@ export function setupKioskController(
   let active = orchestratorStore.kioskActive;
   let kioskStarted = false;
   let bootPending = false;
+  let waitingForSurface = false;
   let readyDismissed = false;
   let readyTimer: ReturnType<typeof setTimeout> | null = null;
-  const logLines: string[] = [];
+  let elapsedTimer: ReturnType<typeof setInterval> | null = null;
+  let exitTimer: ReturnType<typeof setTimeout> | null = null;
+  let exitDelayMs: number | null = null;
+  let startedAt = 0;
+  let currentStage: VMKioskStagePayload["stage"] = "checking";
+  let currentStageMessage = "";
+  let logText = "";
+
+  const stopElapsedTimer = () => {
+    if (elapsedTimer !== null) {
+      clearInterval(elapsedTimer);
+      elapsedTimer = null;
+    }
+  };
+
+  const clearExitTimer = () => {
+    if (exitTimer !== null) {
+      clearTimeout(exitTimer);
+      exitTimer = null;
+    }
+  };
+
+  const updateExitButton = () => {
+    clearExitTimer();
+    if (!exitBtn) return;
+    exitBtn.hidden = true;
+    if (!active || !webvmConfig.kiosk.allowExit || exitDelayMs === null) return;
+    const remaining = exitDelayMs - (Date.now() - startedAt);
+    if (remaining <= 0) {
+      exitBtn.hidden = false;
+    } else {
+      exitTimer = setTimeout(
+        updateExitButton,
+        Math.min(remaining, 2_147_483_647),
+      );
+    }
+  };
+
+  const startElapsedTimer = (reset = true) => {
+    stopElapsedTimer();
+    if (reset) {
+      startedAt = Date.now();
+    }
+    const update = () => {
+      if (elapsedEl) {
+        const seconds = Math.floor((Date.now() - startedAt) / 1000);
+        elapsedEl.textContent = `Elapsed: ${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+      }
+    };
+    update();
+    elapsedTimer = setInterval(update, 1000);
+    updateExitButton();
+  };
 
   const clearReadyTimer = () => {
     if (readyTimer !== null) {
@@ -133,27 +175,37 @@ export function setupKioskController(
     }
   };
 
-  const appendLog = (line: string) => {
-    const trimmed = line.trim();
-    if (!trimmed) {
-      return;
-    }
-    logLines.push(trimmed);
-    if (logLines.length > MAX_BOOT_LOG_LINES) {
-      logLines.splice(0, logLines.length - MAX_BOOT_LOG_LINES);
+  const appendLogChunk = (chunk: string) => {
+    logText = (logText + chunk).slice(-32_768);
+    const lines = logText.split("\n");
+    if (lines.length > MAX_BOOT_LOG_LINES) {
+      logText = lines.slice(-MAX_BOOT_LOG_LINES).join("\n");
     }
     if (logsPre) {
-      logsPre.textContent = logLines.join("\n");
+      const follow =
+        logsPre.scrollHeight - logsPre.scrollTop - logsPre.clientHeight <= 8;
+      logsPre.textContent = logText
+        .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+        .replace(/\r/g, "\n")
+        .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
+      if (follow) {
+        logsPre.scrollTop = logsPre.scrollHeight;
+      }
+    }
+  };
+
+  const appendLog = (line: string) => {
+    const trimmed = line.trim();
+    if (trimmed) {
+      appendLogChunk(
+        `${logText && !logText.endsWith("\n") ? "\n" : ""}${trimmed}\n`,
+      );
     }
   };
 
   const setStatus = (message: string, stage?: string) => {
     if (statusEl) {
       statusEl.textContent = message;
-    }
-    if (progressEl && stage && STAGE_PROGRESS_PCT[stage] !== undefined) {
-      progressEl.max = 100;
-      progressEl.value = STAGE_PROGRESS_PCT[stage]!;
     }
     appendLog(stage ? `[${stage}] ${message}` : message);
   };
@@ -163,6 +215,7 @@ export function setupKioskController(
       return;
     }
     clearReadyTimer();
+    stopElapsedTimer();
     readyDismissed = false;
     if (overlay) {
       overlay.hidden = false;
@@ -176,9 +229,8 @@ export function setupKioskController(
     if (resetDiskBtn) {
       resetDiskBtn.hidden = !options.resetDataDisk;
     }
-    if (exitBtn) {
-      exitBtn.hidden = !webvmConfig.kiosk.allowExit;
-    }
+    exitDelayMs ??= webvmConfig.kiosk.readyTimeoutMs;
+    updateExitButton();
     appendLog(`[error] ${message}`);
   };
 
@@ -196,7 +248,10 @@ export function setupKioskController(
       return;
     }
     readyDismissed = true;
+    waitingForSurface = false;
     clearReadyTimer();
+    stopElapsedTimer();
+    clearExitTimer();
     hideError();
     if (overlay) {
       overlay.hidden = true;
@@ -231,7 +286,7 @@ export function setupKioskController(
       logsDetails.hidden = !webvmConfig.kiosk.showBootLogs;
     }
     if (exitBtn) {
-      exitBtn.hidden = !webvmConfig.kiosk.allowExit;
+      exitBtn.hidden = true;
     }
     if (overlay) {
       overlay.hidden = false;
@@ -246,6 +301,8 @@ export function setupKioskController(
     }
     active = false;
     clearReadyTimer();
+    stopElapsedTimer();
+    clearExitTimer();
     host.removeAttribute("data-kiosk");
     if (appEl) {
       appEl.inert = false;
@@ -273,12 +330,17 @@ export function setupKioskController(
 
   const triggerBoot = (forceReprovision = false) => {
     bootPending = true;
+    waitingForSurface = false;
     readyDismissed = false;
+    exitDelayMs = null;
+    currentStage = "checking";
+    currentStageMessage = "";
     hideError();
     if (overlay) {
       overlay.hidden = false;
     }
     setStatus("Starting WebVM kiosk...", "checking");
+    startElapsedTimer();
     startReadyTimeout();
     void orchestratorStore
       .startWebVMKiosk({ forceReprovision })
@@ -329,10 +391,13 @@ export function setupKioskController(
     }
     // Default "restart"
     readyDismissed = false;
+    waitingForSurface = true;
+    exitDelayMs = null;
     if (overlay) {
       overlay.hidden = false;
     }
     setStatus("Restarting application...", "launching");
+    startElapsedTimer();
     startReadyTimeout();
     void orchestratorStore.relaunchWebVMKiosk().catch((err) => {
       showError(err instanceof Error ? err.message : String(err));
@@ -345,9 +410,36 @@ export function setupKioskController(
     }
     if (payload.stage === "ready") {
       kioskStarted = true;
+      waitingForSurface =
+        !readyDismissed &&
+        (webvmConfig.kiosk.readyWhen === "x11-window" ||
+          webvmConfig.kiosk.readyWhen === "terminal");
     }
     if (payload.stage === "ready" || payload.stage === "error") {
       bootPending = false;
+    }
+    currentStage = payload.stage;
+    if (
+      typeof payload.exitDelayMs === "number" &&
+      Number.isFinite(payload.exitDelayMs) &&
+      payload.exitDelayMs >= 500
+    ) {
+      exitDelayMs = payload.exitDelayMs;
+      updateExitButton();
+    }
+    if (payload.stage === "error") {
+      waitingForSurface = false;
+    }
+    if (!payload.log && payload.logChunk === undefined) {
+      currentStageMessage = payload.message;
+    }
+    if (payload.logChunk !== undefined) {
+      appendLogChunk(payload.logChunk);
+      return;
+    }
+    if (payload.log) {
+      appendLog(payload.log);
+      return;
     }
     if (!active) {
       return;
@@ -356,7 +448,17 @@ export function setupKioskController(
       showError(payload.detail || payload.message || "WebVM kiosk failed.");
       return;
     }
-    setStatus(payload.message, payload.stage);
+    if (payload.stage === "provisioning") {
+      clearReadyTimer();
+    } else if (!readyDismissed) {
+      startReadyTimeout();
+    }
+    setStatus(
+      payload.stage === "ready" && webvmConfig.kiosk.readyWhen === "x11-window"
+        ? "Waiting for the application window..."
+        : payload.message,
+      payload.stage,
+    );
     if (payload.stage === "ready") {
       if (webvmConfig.kiosk.surface === "terminal") {
         const term = options.getTerminalElement?.() as
@@ -447,6 +549,7 @@ export function setupKioskController(
   };
 
   const onPrimaryClosed = () => {
+    waitingForSurface = false;
     handlePrimaryClosedOrExit();
   };
 
@@ -499,15 +602,28 @@ export function setupKioskController(
       readyDismissed = false;
       dismissOverlay();
       x11Host?.focusKioskWindow?.();
-    } else if (bootPending) {
+    } else if (bootPending || waitingForSurface) {
       readyDismissed = false;
       titleEl?.focus();
-      setStatus("Starting WebVM kiosk...", "checking");
-      startReadyTimeout();
+      setStatus(
+        waitingForSurface &&
+          currentStage === "ready" &&
+          webvmConfig.kiosk.readyWhen === "x11-window"
+          ? "Waiting for the application window..."
+          : currentStageMessage || "Starting WebVM kiosk...",
+        currentStage,
+      );
+      startElapsedTimer(false);
+      if (currentStage !== "provisioning") {
+        startReadyTimeout();
+      }
     } else if (kioskStarted) {
       readyDismissed = false;
+      waitingForSurface = true;
+      exitDelayMs = null;
       titleEl?.focus();
       setStatus("Restarting application...", "launching");
+      startElapsedTimer();
       startReadyTimeout();
       void orchestratorStore.relaunchWebVMKiosk().catch((err) => {
         showError(err instanceof Error ? err.message : String(err));
@@ -541,7 +657,7 @@ export function setupKioskController(
   };
 
   const onExitClick = () => {
-    if (webvmConfig.kiosk.allowExit) {
+    if (webvmConfig.kiosk.allowExit && exitBtn && !exitBtn.hidden) {
       exitKioskMode();
     }
   };
@@ -620,6 +736,8 @@ export function setupKioskController(
     }
     disposed = true;
     clearReadyTimer();
+    stopElapsedTimer();
+    clearExitTimer();
     disposeAudioEffect?.();
     disposeAudioEffect = null;
 

@@ -959,6 +959,7 @@ button:tool-submit-active {
 
 .kiosk-boot-subtitle,
 .kiosk-boot-status,
+.kiosk-boot-elapsed,
 .kiosk-boot-error-message {
   color: var(--shadow-claw-text-secondary);
   font-size: clamp(0.875rem, 0.85rem + 0.25vw, 1rem);

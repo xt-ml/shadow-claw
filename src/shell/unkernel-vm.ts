@@ -126,6 +126,19 @@ export interface UnkernelPty {
   readonly ended: Promise<unknown>;
 }
 
+export interface UnkernelSubprocess {
+  readonly stdin: WritableStream<Uint8Array | string>;
+  readonly stdout: ReadableStream<Uint8Array>;
+  readonly stderr: ReadableStream<Uint8Array>;
+  readonly ended: Promise<
+    | { type: "exit"; code: number }
+    | { type: "signal"; signal: number }
+    | { type: "closed" | "lost" }
+  >;
+  kill(signal?: string): void;
+  close(): Promise<void>;
+}
+
 export interface UnkernelKernelInstance {
   readonly exited: Promise<unknown>;
   readonly distro?: { name?: string };
@@ -150,8 +163,9 @@ export interface UnkernelKernelInstance {
       rows?: number;
       term?: string;
       signal?: AbortSignal;
+      pty?: boolean;
     },
-  ): Promise<UnkernelPty>;
+  ): Promise<UnkernelPty | UnkernelSubprocess>;
   sync?: (opts?: { timeout?: number }) => Promise<boolean>;
   stop(): void;
 }
@@ -2282,6 +2296,7 @@ export async function createUnkernelVM(
     command: string,
     timeoutSec: number,
     externalSignal?: AbortSignal,
+    onOutput?: (chunk: string) => void,
   ): Promise<VMResult> => {
     if (!isReady()) {
       return {
@@ -2329,6 +2344,70 @@ export async function createUnkernelVM(
         : null;
 
     try {
+      if (onOutput) {
+        const process = await kernel.spawn("/bin/sh", ["-c", command], {
+          cwd: WORKSPACE_MOUNT_PATH,
+          env: guestEnv,
+          signal: controller.signal,
+          pty: false,
+        });
+        if (!("stdout" in process)) {
+          await process.close();
+          throw new Error("Unkernel did not provide command output pipes.");
+        }
+        const abortProcess = () => process.kill("KILL");
+        controller.signal.addEventListener("abort", abortProcess);
+        if (controller.signal.aborted) {
+          abortProcess();
+        }
+        const collect = async (stream: ReadableStream<Uint8Array>) => {
+          const reader = stream.getReader();
+          const decoder = new TextDecoder();
+          let output = "";
+          try {
+            for (;;) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              const chunk = decoder.decode(value, { stream: true });
+              if (chunk) {
+                output = (output + chunk).slice(-65_536);
+                onOutput(chunk);
+              }
+            }
+            const last = decoder.decode();
+            if (last) {
+              output = (output + last).slice(-65_536);
+              onOutput(last);
+            }
+            return output.trimEnd();
+          } finally {
+            reader.releaseLock();
+          }
+        };
+        try {
+          const [stdout, stderr, , end] = await Promise.all([
+            collect(process.stdout),
+            collect(process.stderr),
+            process.stdin.getWriter().close(),
+            process.ended,
+          ]);
+          if (controller.signal.aborted) {
+            throw new Error("Command aborted.");
+          }
+          if (end.type !== "exit" && end.type !== "signal") {
+            throw new Error(`Command connection ${end.type}.`);
+          }
+          return {
+            stdout,
+            stderr,
+            exitCode: end.type === "exit" ? end.code : 128 + end.signal,
+            timedOut: false,
+          };
+        } finally {
+          controller.signal.removeEventListener("abort", abortProcess);
+          await process.close();
+        }
+      }
       const res = await kernel.exec("/bin/sh", ["-c", command], {
         cwd: WORKSPACE_MOUNT_PATH,
         env: guestEnv,
@@ -2480,6 +2559,10 @@ export async function createUnkernelVM(
         if (closed || !isReady()) {
           void spawned.close().catch(() => {});
           return;
+        }
+        if (!("output" in spawned)) {
+          void spawned.close().catch(() => {});
+          throw new Error("Unkernel did not provide a terminal PTY.");
         }
         pty = spawned;
         if (pendingResize) {

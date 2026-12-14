@@ -921,6 +921,116 @@ describe("unkernel-vm", () => {
   });
 
   describe("boot, execution, and teardown", () => {
+    it("streams both command output pipes before exit and kills an aborted command", async () => {
+      let endKernel!: (value: unknown) => void;
+      const exited = new Promise((resolve) => {
+        endKernel = resolve;
+      });
+      let stdout!: ReadableStreamDefaultController<Uint8Array>;
+      let stderr!: ReadableStreamDefaultController<Uint8Array>;
+      let endProcess!: (
+        value:
+          { type: "exit"; code: number } | { type: "signal"; signal: number },
+      ) => void;
+      const kill = jest.fn(() => {
+        stdout.close();
+        stderr.close();
+        endProcess({ type: "signal", signal: 9 });
+      });
+      const spawn = jest.fn<any>(async () => ({
+        stdin: new WritableStream(),
+        stdout: new ReadableStream<Uint8Array>({
+          start: (c) => {
+            stdout = c;
+          },
+        }),
+        stderr: new ReadableStream<Uint8Array>({
+          start: (c) => {
+            stderr = c;
+          },
+        }),
+        ended: new Promise((resolve) => {
+          endProcess = resolve;
+        }),
+        kill,
+        close: async () => {},
+      }));
+      const vm = await createUnkernelVM({
+        loadDistro: async () => new Uint8Array(64),
+        loadSdk: async () => ({
+          MemoryFs: FakeMemoryFs as any,
+          createKernel: async () => ({
+            exited,
+            exec: async () => ({
+              stdout: "",
+              stderr: "",
+              exitCode: 0,
+              signal: null,
+            }),
+            spawn,
+            stop: () => endKernel({ code: 0 }),
+          }),
+        }),
+      });
+
+      let received!: () => void;
+      const firstOutput = new Promise<void>((resolve) => {
+        received = resolve;
+      });
+      const chunks: string[] = [];
+      let finished = false;
+      const run = vm
+        .execute("apk add example", 30, undefined, (chunk) => {
+          chunks.push(chunk);
+          received();
+        })
+        .then((result) => {
+          finished = true;
+          return result;
+        });
+      await Promise.resolve();
+      stdout.enqueue(new TextEncoder().encode("Installing "));
+      await firstOutput;
+      expect(finished).toBe(false);
+      expect(chunks.join("")).toBe("Installing ");
+      stderr.enqueue(new TextEncoder().encode("warning\n"));
+      stdout.enqueue(new TextEncoder().encode("example\n"));
+      stdout.close();
+      stderr.close();
+      endProcess({ type: "exit", code: 0 });
+      expect(await run).toEqual({
+        stdout: "Installing example",
+        stderr: "warning",
+        exitCode: 0,
+        timedOut: false,
+      });
+      expect(spawn).toHaveBeenCalledWith(
+        "/bin/sh",
+        ["-c", "apk add example"],
+        expect.objectContaining({ pty: false }),
+      );
+
+      const abort = new AbortController();
+      const aborted = vm.execute("slow", 30, abort.signal, () => {});
+      await Promise.resolve();
+      abort.abort();
+      expect(await aborted).toEqual({
+        stdout: "",
+        stderr: "Command aborted.",
+        exitCode: 1,
+        timedOut: false,
+      });
+      expect(kill).toHaveBeenCalledWith("KILL");
+      expect(await vm.execute("timeout", 0.02, undefined, () => {})).toEqual({
+        stdout: "",
+        stderr: "",
+        exitCode: 1,
+        timedOut: true,
+      });
+      expect(kill).toHaveBeenCalledTimes(2);
+      await vm.destroy();
+    });
+
     it("boots using pinned hosted URLs and maps exec results, signals, and timeouts", async () => {
       let exitResolve!: (v: unknown) => void;
       const exited = new Promise((res) => {

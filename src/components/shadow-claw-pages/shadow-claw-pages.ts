@@ -530,7 +530,7 @@ export class ShadowClawPages extends ShadowClawElement {
 
     try {
       const resolved = new URL(href, window.location.href);
-      if (this.tryDispatchKioskEnterRequest(resolved)) {
+      if (this.tryDispatchKioskEnterRequest(resolved, href.startsWith("?"))) {
         event.preventDefault();
       }
     } catch {
@@ -538,13 +538,16 @@ export class ShadowClawPages extends ShadowClawElement {
     }
   };
 
-  private tryDispatchKioskEnterRequest(resolved: URL): boolean {
+  private tryDispatchKioskEnterRequest(
+    resolved: URL,
+    queryOnly = false,
+  ): boolean {
     const kioskConfig = orchestratorStore.webvmConfig;
     if (
       !kioskConfig?.enabled ||
       kioskConfig.mode !== "kiosk" ||
       resolved.origin !== window.location.origin ||
-      resolved.pathname !== getAppBasePath() ||
+      (!queryOnly && resolved.pathname !== getAppBasePath()) ||
       resolved.searchParams.get("kiosk") !== "1"
     ) {
       return false;
@@ -641,7 +644,7 @@ export class ShadowClawPages extends ShadowClawElement {
     if (
       this.previewFrameWindow &&
       event.source === this.previewFrameWindow &&
-      this.tryDispatchKioskEnterRequest(resolved)
+      this.tryDispatchKioskEnterRequest(resolved, msg.href.startsWith("?"))
     ) {
       return;
     }

@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 
 const KIOSK_SITE_CONFIG = {
   site: { title: "Xeyes Kiosk E2E" },
@@ -53,6 +53,21 @@ function injectKioskMetaAndConfig(html: string): string {
   return next.replace("</head>", `${tags}\n</head>`);
 }
 
+async function blockKioskStartup(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const postMessage = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = new Proxy(postMessage, {
+      apply(target, worker, args) {
+        if (args[0]?.type === "vm-kiosk-start") {
+          Reflect.set(window, "__SHADOWCLAW_E2E_KIOSK_START_BLOCKED__", true);
+          return;
+        }
+        return Reflect.apply(target, worker, args);
+      },
+    });
+  });
+}
+
 test.describe("WebVM Kiosk Mode", () => {
   test("renders accessible kiosk overlay on mobile viewport, supports error alert + escape hatch", async ({
     page,
@@ -81,6 +96,7 @@ test.describe("WebVM Kiosk Mode", () => {
       (window as any).__SHADOWCLAW_E2E_ENABLE__ = true;
     });
 
+    await blockKioskStartup(page);
     await page.goto("/");
 
     const host = page.locator("shadow-claw");
@@ -113,7 +129,17 @@ test.describe("WebVM Kiosk Mode", () => {
     });
     expect(appInert).toBe(true);
 
-    // Emit a simulated error stage and verify role="alert" + Open ShadowClaw escape hatch
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            Reflect.get(window, "__SHADOWCLAW_E2E_KIOSK_START_BLOCKED__") ===
+            true,
+        ),
+      )
+      .toBe(true);
+
+    await page.clock.install();
     await page.evaluate(() => {
       const sc = document.querySelector("shadow-claw") as any;
       sc?.orchestrator?.events?.emit("vm-kiosk-stage", {
@@ -129,7 +155,11 @@ test.describe("WebVM Kiosk Mode", () => {
       "WebAssembly JSPI",
     );
 
-    await host.locator('[data-action="kiosk-exit"]').click();
+    const exit = host.locator('[data-action="kiosk-exit"]');
+    await expect(exit).toBeHidden();
+    await page.clock.fastForward(120_000);
+    await expect(exit).toBeVisible();
+    await exit.click();
     await expect(host).not.toHaveAttribute("data-kiosk", "true");
     await expect(overlay).toBeHidden();
     await expect(host.locator(".app > header.header")).toBeVisible();

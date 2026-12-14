@@ -48,6 +48,9 @@ export interface VMKioskStagePayload {
   recipeId?: string;
   detail?: string;
   activeDiskMode?: string;
+  exitDelayMs?: number;
+  log?: string;
+  logChunk?: string;
 }
 
 export interface WebVMKioskRunnerDeps {
@@ -67,6 +70,7 @@ export interface WebVMKioskRunnerDeps {
     command: string,
     timeoutSec: number,
     signal?: AbortSignal,
+    onOutput?: (chunk: string) => void,
   ) => Promise<VMResult>;
   getConfig: (key: string) => Promise<string | null | undefined>;
   setConfig: (key: string, value: string) => Promise<void>;
@@ -362,8 +366,8 @@ function createDefaultDeps(db?: ShadowClawDatabase): WebVMKioskRunnerDeps {
     shutdownVM: _defaultShutdownVM,
     syncVMDataDisk: _defaultSyncVMDataDisk,
     getVMStatus: _defaultGetVMStatus,
-    execute: (command, timeoutSec, signal) =>
-      _defaultExecuteInVMRaw(command, timeoutSec, signal),
+    execute: (command, timeoutSec, signal, onOutput) =>
+      _defaultExecuteInVMRaw(command, timeoutSec, signal, onOutput),
     getConfig: async (key) => (db ? _defaultGetConfig(db, key) : null),
     setConfig: async (key, value) => {
       if (db) {
@@ -547,6 +551,45 @@ async function provisionRecipes(
       message: `Provisioning ${recipe.name}...`,
     });
 
+    const executeWithLog = async (command: string, displayCommand: string) => {
+      const message = `Provisioning ${recipe.name}...`;
+      onStage({
+        stage: "provisioning",
+        recipeId: recipe.id,
+        message,
+        log: `$ ${displayCommand}`,
+      });
+      let streamed = false;
+      const result = await deps.execute(
+        command,
+        timeoutSec,
+        signal,
+        (chunk) => {
+          streamed = true;
+          onStage({
+            stage: "provisioning",
+            recipeId: recipe.id,
+            message,
+            logChunk: chunk,
+          });
+        },
+      );
+      if (!streamed) {
+        const output = [result.stdout, result.stderr]
+          .filter(Boolean)
+          .join("\n");
+        if (output) {
+          onStage({
+            stage: "provisioning",
+            recipeId: recipe.id,
+            message,
+            log: output.slice(-32_768),
+          });
+        }
+      }
+      return result;
+    };
+
     for (const file of recipe.files) {
       if (
         !file.dest.startsWith("/etc/apk/keys/") ||
@@ -554,6 +597,11 @@ async function provisionRecipes(
       ) {
         continue;
       }
+      onStage({
+        stage: "provisioning",
+        recipeId: recipe.id,
+        message: `Preparing signing key for ${recipe.name}...`,
+      });
       const bytes = await resolveFileBytes(file, deps, signal);
       await writeGuestFile(file, bytes, deps, timeoutSec, signal);
     }
@@ -582,13 +630,21 @@ async function provisionRecipes(
     }
 
     if (recipe.packages.apk.length > 0) {
+      onStage({
+        stage: "provisioning",
+        recipeId: recipe.id,
+        message: `Downloading and installing packages for ${recipe.name}... This may take several minutes on first start.`,
+      });
       const pkgList = recipe.packages.apk.map(shellQuote).join(" ");
       const apkCmd = `${buildRootRunHelper()}
 sc_run_root apk add --no-cache ${pkgList}`;
-      const apkRes = await deps.execute(apkCmd, timeoutSec, signal);
+      const apkRes = await executeWithLog(
+        apkCmd,
+        `apk add --no-cache ${pkgList}`,
+      );
       if (apkRes.exitCode !== 0) {
         throw new Error(
-          `Failed installing Alpine packages (${recipe.packages.apk.join(", ")}): ${(apkRes.stderr || apkRes.stdout).trim()}`,
+          `Failed installing Alpine packages (${recipe.packages.apk.join(", ")}): ${apkRes.timedOut ? `command timed out after ${timeoutSec}s` : (apkRes.stderr || apkRes.stdout).trim() || `exit code ${apkRes.exitCode}`}`,
         );
       }
     }
@@ -600,17 +656,27 @@ sc_run_root apk add --no-cache ${pkgList}`;
       ) {
         continue;
       }
+      onStage({
+        stage: "provisioning",
+        recipeId: recipe.id,
+        message: `Preparing ${file.dest} for ${recipe.name}...`,
+      });
       const bytes = await resolveFileBytes(file, deps, signal);
       await writeGuestFile(file, bytes, deps, timeoutSec, signal);
     }
 
     for (const step of recipe.setup) {
+      onStage({
+        stage: "provisioning",
+        recipeId: recipe.id,
+        message: `Running setup for ${recipe.name}...`,
+      });
       const envPrefix = buildEnvPrefix(recipe);
       const cmd = envPrefix ? `${envPrefix}\n${step}` : step;
-      const res = await deps.execute(cmd, timeoutSec, signal);
+      const res = await executeWithLog(cmd, step);
       if (res.exitCode !== 0) {
         throw new Error(
-          `Setup command failed in "${recipe.id}": ${(res.stderr || res.stdout || step).trim()}`,
+          `Setup command failed in "${recipe.id}": ${res.timedOut ? `command timed out after ${timeoutSec}s` : (res.stderr || res.stdout || step).trim()}`,
         );
       }
     }
@@ -698,6 +764,22 @@ export async function runWebVMKioskPipeline(
       deps,
       options.signal,
     );
+    const healthcheckTimeouts = recipes
+      .map((recipe) => recipe.healthcheck?.timeoutMs)
+      .filter(
+        (timeout): timeout is number =>
+          typeof timeout === "number" &&
+          Number.isFinite(timeout) &&
+          timeout >= 500,
+      );
+    emitStage({
+      stage: "checking",
+      message: "Checking WebVM recipes and state...",
+      exitDelayMs:
+        healthcheckTimeouts.length > 0
+          ? Math.max(...healthcheckTimeouts)
+          : options.config.kiosk.readyTimeoutMs,
+    });
     const recipeHash = await deps.computeRecipeHash(recipes);
 
     if (deps.getBootMode() === "disabled") {

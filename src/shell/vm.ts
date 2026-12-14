@@ -89,6 +89,7 @@ export interface VMInstance {
     command: string,
     timeoutSec: number,
     signal?: AbortSignal,
+    onOutput?: (chunk: string) => void,
   ) => Promise<VMResult>;
   getEmulator: () => any;
   getEngine?: () => VMEngine;
@@ -829,6 +830,7 @@ export async function executeInVMRaw(
   command: string,
   timeoutSec: number = BASH_DEFAULT_TIMEOUT_SEC,
   signal?: AbortSignal,
+  onOutput?: (chunk: string) => void,
 ): Promise<VMResult> {
   if (!instance?.isReady()) {
     return {
@@ -849,7 +851,7 @@ export async function executeInVMRaw(
   const previousUsage = activeUsage;
   activeUsage = "command";
   try {
-    return await instance.execute(command, timeoutSec, signal);
+    return await instance.execute(command, timeoutSec, signal, onOutput);
   } finally {
     activeUsage = previousUsage;
   }

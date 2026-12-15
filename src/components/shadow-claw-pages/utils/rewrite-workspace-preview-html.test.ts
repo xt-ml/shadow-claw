@@ -57,4 +57,17 @@ describe("rewriteWorkspacePreviewHtml", () => {
       'href="/shadow-claw/files/br:main/01M1A1R4Y708YJNPGV2NHQKYF7-IMG_0233.jpeg"',
     );
   });
+
+  it("preserves query-only hrefs such as ?kiosk=1 without rewriting to workspace file routes", () => {
+    const html = '<a href="?kiosk=1" target="_top">Launch LibreOffice</a>';
+    const rewritten = rewriteWorkspacePreviewHtml(
+      html,
+      "index.html",
+      "/libreoffice/files/br%3Amain/",
+      groupId,
+      origin,
+    );
+    expect(rewritten).toContain('href="?kiosk=1"');
+    expect(rewritten).not.toContain("/libreoffice/files/");
+  });
 });

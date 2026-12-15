@@ -31,7 +31,8 @@ export function rewriteWorkspacePreviewHtml(
       if (
         !trimmed ||
         trimmed.startsWith("#") ||
-        trimmed.startsWith("javascript:")
+        trimmed.startsWith("javascript:") ||
+        (attribute === "href" && trimmed.startsWith("?"))
       ) {
         continue;
       }

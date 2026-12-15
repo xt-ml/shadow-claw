@@ -201,4 +201,18 @@ describe("buildHtmlPageSrcdoc", () => {
       html.indexOf('<script type="module"'),
     );
   });
+
+  it("preserves query-only kiosk re-entry links in srcdoc HTML", async () => {
+    const html = await buildHtmlPageSrcdoc({
+      content: '<p><a href="?kiosk=1" target="_top">Launch LibreOffice</a></p>',
+      filePath: "index.html",
+      groupId: "br:main",
+      origin: "https://xt-ml.github.io",
+    });
+
+    expect(html).toContain('href="?kiosk=1"');
+    expect(html).toContain('target="_top"');
+    expect(html).not.toContain("/files/main/?kiosk=1");
+    expect(html).not.toContain("/files/br%3Amain/?kiosk=1");
+  });
 });

@@ -2432,6 +2432,59 @@ describe("shadow-claw-pages", () => {
       window.history.replaceState(null, "", originalUrl);
     });
 
+    it("preserves ?kiosk=1 in srcdoc HTML and falls back to [data-pages-iframe].contentWindow when previewFrameWindow is null", async () => {
+      const component = new ShadowClawPages();
+      jest.spyOn(component, "renderSelectedPage").mockResolvedValue(undefined);
+      component.db = {} as any;
+      component.selectedPage = { groupId: "br:main", path: "index.html" };
+      (orchestratorStore as any).webvmConfig = { enabled: true, mode: "kiosk" };
+
+      const srcdoc = await component.buildHtmlPageSrcdoc(
+        '<article><p><a href="?kiosk=1" target="_top">Launch LibreOffice</a></p></article>',
+        "index.html",
+      );
+      expect(srcdoc).toContain('href="?kiosk=1"');
+      expect(srcdoc).not.toContain("/files/main/?kiosk=1");
+
+      const iframe = document.createElement("iframe");
+      iframe.setAttribute("data-pages-iframe", "");
+      const iframeWin = { postMessage: jest.fn() } as unknown as Window;
+      Object.defineProperty(iframe, "contentWindow", {
+        configurable: true,
+        get: () => iframeWin,
+      });
+      component.shadowRoot!.appendChild(iframe);
+      component.previewFrameWindow = null;
+
+      const onEnter = jest.fn((event: Event) => event.preventDefault());
+      component.addEventListener("shadow-claw-kiosk-enter-request", onEnter);
+
+      // Unrelated source must still be ignored
+      component.handleIframeMessage({
+        data: {
+          type: "shadow-claw-file-viewer-link",
+          href: "?kiosk=1",
+          target: "_top",
+        },
+        source: window,
+      } as unknown as MessageEvent);
+      expect(onEnter).not.toHaveBeenCalled();
+
+      // Message from mounted [data-pages-iframe].contentWindow succeeds and syncs previewFrameWindow
+      component.handleIframeMessage({
+        data: {
+          type: "shadow-claw-file-viewer-link",
+          href: "?kiosk=1",
+          target: "_top",
+        },
+        source: iframeWin,
+      } as unknown as MessageEvent);
+      expect(onEnter).toHaveBeenCalledTimes(1);
+      expect(component.previewFrameWindow).toBe(iframeWin);
+
+      delete (orchestratorStore as any).webvmConfig;
+    });
+
     it("handles handleIframeMessage file-viewer-link navigation and gameSave", async () => {
       const component = new ShadowClawPages();
       const fakeWin = { postMessage: jest.fn() } as unknown as Window;

@@ -11,7 +11,6 @@ import { CONFIG_KEYS } from "../../config/config.js";
 import {
   applyBasePath,
   buildRoutePath,
-  getAppBasePath,
   getFileRouteDirPath,
   isFeedRoute,
   isPossibleAppRoute,
@@ -89,7 +88,10 @@ import { shouldRunAutoRefresh } from "./utils/should-run-auto-refresh.js";
 import { syncIframeTheme } from "./utils/sync-iframe-theme.js";
 import { toggleSidebarState } from "./utils/toggle-sidebar-state.js";
 
-import { navigateTopLevelPreviewLink } from "../common/navigate-preview-link.js";
+import {
+  navigateTopLevelPreviewLink,
+  tryDispatchKioskEnterRequest as dispatchKioskEnterRequest,
+} from "../common/navigate-preview-link.js";
 import ShadowClawElement, { defineElement } from "../shadow-claw-element.js";
 
 import type { Config } from "dompurify";
@@ -530,7 +532,9 @@ export class ShadowClawPages extends ShadowClawElement {
 
     try {
       const resolved = new URL(href, window.location.href);
-      if (this.tryDispatchKioskEnterRequest(resolved, href.startsWith("?"))) {
+      if (
+        this.tryDispatchKioskEnterRequest(resolved, href.trim().startsWith("?"))
+      ) {
         event.preventDefault();
       }
     } catch {
@@ -542,23 +546,12 @@ export class ShadowClawPages extends ShadowClawElement {
     resolved: URL,
     queryOnly = false,
   ): boolean {
-    const kioskConfig = orchestratorStore.webvmConfig;
-    if (
-      !kioskConfig?.enabled ||
-      kioskConfig.mode !== "kiosk" ||
-      resolved.origin !== window.location.origin ||
-      (!queryOnly && resolved.pathname !== getAppBasePath()) ||
-      resolved.searchParams.get("kiosk") !== "1"
-    ) {
-      return false;
-    }
-
-    const request = new CustomEvent("shadow-claw-kiosk-enter-request", {
-      bubbles: true,
-      composed: true,
-      cancelable: true,
-    });
-    return !this.dispatchEvent(request);
+    return dispatchKioskEnterRequest(
+      this,
+      resolved,
+      queryOnly,
+      orchestratorStore.webvmConfig,
+    );
   }
 
   handleIframeMessage = (event: MessageEvent) => {
@@ -624,8 +617,19 @@ export class ShadowClawPages extends ShadowClawElement {
       return;
     }
 
-    if (this.previewFrameWindow && event.source !== this.previewFrameWindow) {
+    const iframe = this.shadowRoot?.querySelector("[data-pages-iframe]");
+    const iframeWindow =
+      iframe instanceof HTMLIFrameElement ? iframe.contentWindow : null;
+    const livePreviewWindow = this.previewFrameWindow || iframeWindow;
+    if (livePreviewWindow && event.source !== livePreviewWindow) {
       return;
+    }
+    if (
+      !this.previewFrameWindow &&
+      iframeWindow &&
+      event.source === iframeWindow
+    ) {
+      this.previewFrameWindow = iframeWindow;
     }
 
     const basePath = this.selectedPage?.path || "";
@@ -642,9 +646,12 @@ export class ShadowClawPages extends ShadowClawElement {
     }
 
     if (
-      this.previewFrameWindow &&
-      event.source === this.previewFrameWindow &&
-      this.tryDispatchKioskEnterRequest(resolved, msg.href.startsWith("?"))
+      livePreviewWindow &&
+      event.source === livePreviewWindow &&
+      this.tryDispatchKioskEnterRequest(
+        resolved,
+        msg.href.trim().startsWith("?"),
+      )
     ) {
       return;
     }

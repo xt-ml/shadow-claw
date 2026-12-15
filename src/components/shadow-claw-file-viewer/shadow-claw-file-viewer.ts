@@ -46,7 +46,10 @@ import { getImageMimeType } from "../../utils/mime.js";
 import { resolveRuntimeAsset } from "../../utils/runtime-assets.js";
 import { DEFAULT_FILE_VIEWER_HIGHLIGHT_CSS } from "./utils/highlight-theme.js";
 
-import { navigateTopLevelPreviewLink } from "../common/navigate-preview-link.js";
+import {
+  navigateTopLevelPreviewLink,
+  tryDispatchKioskEnterRequest,
+} from "../common/navigate-preview-link.js";
 import "../shadow-claw-dialog/shadow-claw-dialog.js";
 import { IframeBroadcastProxy } from "../shadow-claw-pages/utils/iframe-broadcast-proxy.js";
 import {
@@ -793,8 +796,19 @@ export class ShadowClawFileViewer extends ShadowClawElement {
       return;
     }
 
-    if (this.previewFrameWindow && event.source !== this.previewFrameWindow) {
+    const iframe = this.shadowRoot?.querySelector(".file-content-iframe");
+    const iframeWindow =
+      iframe instanceof HTMLIFrameElement ? iframe.contentWindow : null;
+    const livePreviewWindow = this.previewFrameWindow || iframeWindow;
+    if (livePreviewWindow && event.source !== livePreviewWindow) {
       return;
+    }
+    if (
+      !this.previewFrameWindow &&
+      iframeWindow &&
+      event.source === iframeWindow
+    ) {
+      this.previewFrameWindow = iframeWindow;
     }
 
     const current = fileViewerStore.file;
@@ -808,6 +822,20 @@ export class ShadowClawFileViewer extends ShadowClawElement {
       window.location.origin,
     );
     if (!resolved) {
+      return;
+    }
+
+    if (
+      livePreviewWindow &&
+      event.source === livePreviewWindow &&
+      tryDispatchKioskEnterRequest(
+        this,
+        resolved,
+        payload.href.trim().startsWith("?"),
+        orchestratorStore.webvmConfig,
+      )
+    ) {
+      fileViewerStore.closeFile();
       return;
     }
 
@@ -1227,7 +1255,8 @@ export class ShadowClawFileViewer extends ShadowClawElement {
         if (
           !trimmed ||
           trimmed.startsWith("#") ||
-          trimmed.startsWith("javascript:")
+          trimmed.startsWith("javascript:") ||
+          (attribute === "href" && trimmed.startsWith("?"))
         ) {
           continue;
         }
@@ -1606,6 +1635,20 @@ export class ShadowClawFileViewer extends ShadowClawElement {
       routeDir,
       window.location.origin,
     );
+
+    if (
+      resolved &&
+      tryDispatchKioskEnterRequest(
+        this,
+        resolved,
+        href.trim().startsWith("?"),
+        orchestratorStore.webvmConfig,
+      )
+    ) {
+      event.preventDefault();
+      fileViewerStore.closeFile();
+      return;
+    }
 
     const isInternal =
       resolved &&

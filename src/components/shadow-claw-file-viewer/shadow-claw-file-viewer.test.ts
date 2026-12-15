@@ -1677,6 +1677,16 @@ describe("shadow-claw-file-viewer", () => {
       }
     });
 
+    it("preserves query-only hrefs such as ?kiosk=1 in preview HTML", () => {
+      const component = new ShadowClawFileViewer();
+      const rewritten = component.rewriteWorkspacePreviewHtml(
+        '<p><a href="?kiosk=1" target="_top">Launch LibreOffice</a></p>',
+        "index.html",
+      );
+      expect(rewritten).toContain('href="?kiosk=1"');
+      expect(rewritten).not.toContain("/files/test-group/?kiosk=1");
+    });
+
     it("bindEventListeners delegates clicks within .file-content to handlePreviewLinkClick", () => {
       const component = new ShadowClawFileViewer();
       const root = document.createElement("div");
@@ -4021,6 +4031,83 @@ describe("shadow-claw-file-viewer", () => {
       component.handleIframeMessage({
         data: { type: "shadow-claw-file-viewer-link", href: "/chat" },
       } as any);
+    });
+
+    it("handles ?kiosk=1 re-entry links from file-viewer iframe and direct preview without navigating to /files/", () => {
+      const component = new ShadowClawFileViewer() as any;
+      document.body.appendChild(component);
+      component.db = {};
+      (orchestratorStore as any).webvmConfig = { enabled: true, mode: "kiosk" };
+      (fileViewerStore as any).file = {
+        name: "index.html",
+        path: "index.html",
+      };
+      (fileViewerStore.closeFile as jest.Mock).mockClear();
+
+      const iframe = document.createElement("iframe");
+      iframe.className = "file-content-iframe";
+      const iframeWin = { postMessage: jest.fn() } as unknown as Window;
+      Object.defineProperty(iframe, "contentWindow", {
+        configurable: true,
+        get: () => iframeWin,
+      });
+      component.shadowRoot.appendChild(iframe);
+      component.previewFrameWindow = null;
+
+      const onEnter = jest.fn((event: Event) => event.preventDefault());
+      component.addEventListener("shadow-claw-kiosk-enter-request", onEnter);
+
+      const pushStateSpy = jest.spyOn(window.history, "pushState");
+      const openSpy = jest.spyOn(window, "open").mockImplementation(() => null);
+
+      // 1. Iframe message with ?kiosk=1 when previewFrameWindow was initially null
+      component.handleIframeMessage({
+        data: {
+          type: "shadow-claw-file-viewer-link",
+          href: "?kiosk=1",
+          target: "_top",
+        },
+        source: iframeWin,
+      } as any);
+      expect(onEnter).toHaveBeenCalledTimes(1);
+      expect(fileViewerStore.closeFile).toHaveBeenCalledTimes(1);
+      expect(component.previewFrameWindow).toBe(iframeWin);
+      expect(pushStateSpy).not.toHaveBeenCalled();
+
+      // 2. Direct preview click on <a href="/?kiosk=1">
+      const link = document.createElement("a");
+      link.setAttribute("href", "/?kiosk=1");
+      link.setAttribute("target", "_top");
+      const clickEv = {
+        defaultPrevented: false,
+        button: 0,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        target: link,
+        preventDefault: jest.fn(),
+      } as unknown as MouseEvent;
+      component.handlePreviewLinkClick(clickEv);
+      expect(onEnter).toHaveBeenCalledTimes(2);
+      expect(clickEv.preventDefault).toHaveBeenCalled();
+      expect(fileViewerStore.closeFile).toHaveBeenCalledTimes(2);
+
+      // 3. External/unrelated ?kiosk=1 links must NOT trigger kiosk re-entry
+      component.handleIframeMessage({
+        data: {
+          type: "shadow-claw-file-viewer-link",
+          href: "https://example.com/?kiosk=1",
+        },
+        source: iframeWin,
+      } as any);
+      expect(onEnter).toHaveBeenCalledTimes(2);
+
+      pushStateSpy.mockRestore();
+      openSpy.mockRestore();
+      (fileViewerStore as any).file = null;
+      delete (orchestratorStore as any).webvmConfig;
+      component.remove();
     });
 
     it("handles UI event listeners and updateView edit/binary branches", async () => {

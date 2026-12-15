@@ -270,7 +270,7 @@ export function setupKioskController(
     }, timeoutMs);
   };
 
-  const applyInitialHostState = () => {
+  const applyInitialHostState = (opts?: { setInitialStatus?: boolean }) => {
     host.setAttribute("data-kiosk", "true");
     if (appEl) {
       appEl.inert = true;
@@ -292,7 +292,9 @@ export function setupKioskController(
       overlay.hidden = false;
     }
     hideError();
-    setStatus("Initializing WebVM kiosk...", "checking");
+    if (opts?.setInitialStatus !== false) {
+      setStatus("Initializing WebVM kiosk...", "checking");
+    }
   };
 
   const exitKioskMode = () => {
@@ -580,7 +582,7 @@ export function setupKioskController(
         window.history.replaceState(window.history.state, "", url);
       }
     }
-    applyInitialHostState();
+    applyInitialHostState({ setInitialStatus: false });
 
     const x11Host = shadowRoot.querySelector("shadow-claw-x11-window") as {
       setKioskConfig?: (cfg: X11KioskConfig | null) => void;
@@ -612,14 +614,14 @@ export function setupKioskController(
     } else if (bootPending || waitingForSurface) {
       readyDismissed = false;
       titleEl?.focus();
-      setStatus(
-        waitingForSurface &&
+      if (statusEl) {
+        statusEl.textContent =
+          waitingForSurface &&
           currentStage === "ready" &&
           webvmConfig.kiosk.readyWhen === "x11-window"
-          ? "Waiting for the application window..."
-          : currentStageMessage || "Starting WebVM kiosk...",
-        currentStage,
-      );
+            ? "Waiting for the application window..."
+            : currentStageMessage || "Starting WebVM kiosk...";
+      }
       startElapsedTimer(false);
       if (currentStage !== "provisioning") {
         startReadyTimeout();

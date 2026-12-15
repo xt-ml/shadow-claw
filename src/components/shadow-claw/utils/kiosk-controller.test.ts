@@ -581,6 +581,98 @@ describe("kiosk-controller", () => {
     cleanup();
   });
 
+  it("preserves live provisioning logs and status without logging duplicate initialization lines on kiosk re-entry", () => {
+    jest.useFakeTimers();
+    const { host, shadow } = buildShadowDom();
+    const events = createEventBus();
+    const startWebVMKiosk = jest.fn(async () => {});
+    const relaunchWebVMKiosk = jest.fn(async () => {});
+    const store = {
+      kioskActive: true,
+      webvmConfig: normalizeSiteConfigWebVM({
+        webvm: {
+          enabled: true,
+          mode: "kiosk",
+          kiosk: {
+            readyWhen: "x11-window",
+            showBootLogs: true,
+            allowExit: true,
+          },
+        },
+      })!,
+      startWebVMKiosk,
+      relaunchWebVMKiosk,
+      setKioskActive(active: boolean) {
+        this.kioskActive = active;
+      },
+    };
+    const cleanup = setupKioskController({
+      host,
+      shadowRoot: shadow,
+      orchestrator: { events },
+      orchestratorStore: store,
+    });
+
+    events.emit("vm-kiosk-stage", {
+      stage: "provisioning",
+      message: "Downloading and installing packages for libreoffice...",
+      exitDelayMs: 180_000,
+    });
+    events.emit("vm-kiosk-stage", {
+      stage: "provisioning",
+      message: "",
+      logChunk: "(288/302) Installing libreoffice-calc (25.8.7.3-r5)\n",
+    });
+
+    jest.advanceTimersByTime(180_000);
+    const exitBtn = shadow.querySelector(
+      '[data-action="kiosk-exit"]',
+    ) as HTMLButtonElement;
+    expect(exitBtn.hidden).toBe(false);
+    exitBtn.click();
+    expect(store.kioskActive).toBe(false);
+
+    events.emit("vm-kiosk-stage", {
+      stage: "provisioning",
+      message: "",
+      logChunk: "(289/302) Installing libreoffice-writer (25.8.7.3-r5)\n",
+    });
+    jest.advanceTimersByTime(15_000);
+
+    shadow.dispatchEvent(new CustomEvent("shadow-claw-kiosk-enter-request"));
+
+    expect(startWebVMKiosk).toHaveBeenCalledTimes(1);
+    expect(relaunchWebVMKiosk).not.toHaveBeenCalled();
+    expect(host.getAttribute("data-kiosk")).toBe("true");
+    expect(
+      (shadow.querySelector(".kiosk-boot-overlay") as HTMLElement).hidden,
+    ).toBe(false);
+    expect(shadow.querySelector(".kiosk-boot-status")?.textContent).toBe(
+      "Downloading and installing packages for libreoffice...",
+    );
+    expect(shadow.querySelector(".kiosk-boot-elapsed")?.textContent).toBe(
+      "Elapsed: 3m 15s",
+    );
+    expect(exitBtn.hidden).toBe(false);
+
+    const logOutput =
+      shadow.querySelector(".kiosk-boot-log-output")?.textContent || "";
+    expect(logOutput).toContain(
+      "(288/302) Installing libreoffice-calc (25.8.7.3-r5)",
+    );
+    expect(logOutput).toContain(
+      "(289/302) Installing libreoffice-writer (25.8.7.3-r5)",
+    );
+    const afterWriterLog = logOutput.split(
+      "(289/302) Installing libreoffice-writer (25.8.7.3-r5)",
+    )[1];
+    expect(afterWriterLog).not.toContain(
+      "[checking] Initializing WebVM kiosk...",
+    );
+    expect(afterWriterLog).not.toContain("[provisioning]");
+    cleanup();
+  });
+
   it("buildX11KioskConfig forwards normalized kiosk.titlebar configuration", () => {
     const webvmConfig = normalizeSiteConfigWebVM({
       webvm: {

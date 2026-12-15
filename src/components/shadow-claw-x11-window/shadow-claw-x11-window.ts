@@ -46,6 +46,7 @@ import {
 } from "./utils/x11-input-proxy.js";
 import { X11OnScreenKeyboard } from "./utils/x11-osk.js";
 import { installX11XInput2Extension } from "./utils/x11-xinput2-extension.js";
+import { installX11XkbExtension } from "./utils/x11-xkb-extension.js";
 import { getSharedAudioHost } from "../../utils/audio.js";
 import { effect } from "../../utils/signals.js";
 import shadowClawX11WindowStyles from "./shadow-claw-x11-window.css" with { type: "css" };
@@ -1221,6 +1222,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     }
     this.teardownPresenter();
     this.server = server;
+    installX11XkbExtension(server);
     installX11XInput2Extension(server);
     this.presenter = new RootlessX11Presenter(server, {
       onWindowOpen: (info) => this.handleWindowOpen(info),

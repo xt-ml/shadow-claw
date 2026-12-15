@@ -2743,6 +2743,22 @@ describe("shadow-claw-x11-window", () => {
     }
   });
 
+  it("installs both XKEYBOARD and XInputExtension on attached XServer", async () => {
+    const xserverPkg = await import("x11/lib/xserver");
+    const { XServer } = (xserverPkg as any).default ?? xserverPkg;
+    const server = new XServer({ width: 640, height: 480 });
+    const el = new ShadowClawX11Window();
+    document.body.appendChild(el);
+    try {
+      el.attachServer(server);
+      expect(server.extensions.has("XKEYBOARD")).toBe(true);
+      expect(server.extensions.has("XInputExtension")).toBe(true);
+      expect(server.extensions.has("Generic Event Extension")).toBe(true);
+    } finally {
+      el.remove();
+    }
+  });
+
   it("constrains OSK and accessory bar CSS width for narrow floating dialogs", async () => {
     const css = await readFile(
       path.resolve(

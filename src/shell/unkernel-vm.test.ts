@@ -2100,8 +2100,12 @@ describe("unkernel-vm", () => {
       expect(execEnvsTcp[execEnvsTcp.length - 1]?.env?.GSK_RENDERER).toBe(
         "cairo",
       );
+      expect(
+        execEnvsTcp[execEnvsTcp.length - 1]?.env?.GDK_CORE_DEVICE_EVENTS,
+      ).toBe("1");
       expect(spawnEnvsTcp[0]?.DISPLAY).toBe("127.0.0.1:0");
       expect(spawnEnvsTcp[0]?.GSK_RENDERER).toBe("cairo");
+      expect(spawnEnvsTcp[0]?.GDK_CORE_DEVICE_EVENTS).toBe("1");
       tcpSession?.close();
       await vmTcp.destroy();
 
@@ -2157,8 +2161,12 @@ describe("unkernel-vm", () => {
       expect(execEnvsUnix[execEnvsUnix.length - 1]?.env?.GSK_RENDERER).toBe(
         "cairo",
       );
+      expect(
+        execEnvsUnix[execEnvsUnix.length - 1]?.env?.GDK_CORE_DEVICE_EVENTS,
+      ).toBe("1");
       expect(spawnEnvsUnix[0]?.DISPLAY).toBe(":0");
       expect(spawnEnvsUnix[0]?.GSK_RENDERER).toBe("cairo");
+      expect(spawnEnvsUnix[0]?.GDK_CORE_DEVICE_EVENTS).toBe("1");
       unixSession?.close();
       await vmUnix.destroy();
     });

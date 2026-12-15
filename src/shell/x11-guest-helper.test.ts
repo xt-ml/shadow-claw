@@ -36,6 +36,9 @@ describe("x11-guest-helper", () => {
     expect(script).not.toContain("socat");
     expect(script).toContain("export DISPLAY=127.0.0.1:0");
     expect(script).toContain('export GSK_RENDERER="${GSK_RENDERER:-cairo}"');
+    expect(script).toContain(
+      'export GDK_CORE_DEVICE_EVENTS="${GDK_CORE_DEVICE_EVENTS:-1}"',
+    );
     expect(script).toContain('exec "$@"');
 
     const customPortScript = buildX11GuestHelperScript(6010, "tcp");
@@ -58,6 +61,9 @@ describe("x11-guest-helper", () => {
     );
     expect(script).toContain("export DISPLAY=:0");
     expect(script).toContain('export GSK_RENDERER="${GSK_RENDERER:-cairo}"');
+    expect(script).toContain(
+      'export GDK_CORE_DEVICE_EVENTS="${GDK_CORE_DEVICE_EVENTS:-1}"',
+    );
     expect(script).toContain('exec "$@"');
 
     const customPortScript = buildX11GuestHelperScript(6010, "unix");

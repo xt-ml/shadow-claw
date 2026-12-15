@@ -87,6 +87,7 @@ fi
 
 export DISPLAY=:0
 export GSK_RENDERER="\${GSK_RENDERER:-cairo}"
+export GDK_CORE_DEVICE_EVENTS="\${GDK_CORE_DEVICE_EVENTS:-1}"
 if [ $# -gt 0 ]; then
   exec "$@"
 fi
@@ -113,6 +114,7 @@ fi
 
 export DISPLAY=127.0.0.1:0
 export GSK_RENDERER="\${GSK_RENDERER:-cairo}"
+export GDK_CORE_DEVICE_EVENTS="\${GDK_CORE_DEVICE_EVENTS:-1}"
 if [ $# -gt 0 ]; then
   exec "$@"
 fi

@@ -35,6 +35,7 @@ describe("x11-guest-helper", () => {
     );
     expect(script).not.toContain("socat");
     expect(script).toContain("export DISPLAY=127.0.0.1:0");
+    expect(script).toContain('export GSK_RENDERER="${GSK_RENDERER:-cairo}"');
     expect(script).toContain('exec "$@"');
 
     const customPortScript = buildX11GuestHelperScript(6010, "tcp");
@@ -56,6 +57,7 @@ describe("x11-guest-helper", () => {
       'socat UNIX-LISTEN:/tmp/.X11-unix/X0,fork,mode=777 EXEC:"kwbox vsock connect 6000" </dev/null >/tmp/x11-relay.log 2>&1 &',
     );
     expect(script).toContain("export DISPLAY=:0");
+    expect(script).toContain('export GSK_RENDERER="${GSK_RENDERER:-cairo}"');
     expect(script).toContain('exec "$@"');
 
     const customPortScript = buildX11GuestHelperScript(6010, "unix");

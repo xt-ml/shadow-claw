@@ -362,4 +362,49 @@ describe("X11OnScreenKeyboard", () => {
     osk.dispose();
     presenter.dispose();
   });
+
+  it("invokes onBeforeKeyInject prior to key, keysym, combo, and paste injection", async () => {
+    const order: string[] = [];
+    const presenter = {
+      handleKey: jest.fn(() => true),
+      injectKeysym: jest.fn(() => {
+        order.push("keysym");
+        return true;
+      }),
+      injectText: jest.fn(() => {
+        order.push("text");
+        return 1;
+      }),
+      injectKeyCombo: jest.fn(() => true),
+    };
+
+    const osk = new X11OnScreenKeyboard({
+      presenter,
+      onBeforeKeyInject: () => order.push("before"),
+      onPasteRequest: async () => "hi",
+    });
+    osk.setBuiltInKeyboardVisible(true);
+
+    pointerTap(osk.oskEl.querySelector('[data-osk-char="a"]')!);
+    expect(order[0]).toBe("before");
+    expect(order[1]).toBe("keysym");
+
+    order.length = 0;
+    pointerTap(osk.toolbarEl.querySelector('[data-key-label="Escape"]')!);
+    expect(order[0]).toBe("before");
+    expect(order[1]).toBe("keysym");
+
+    order.length = 0;
+    pointerTap(osk.toolbarEl.querySelector('[data-key-action="combo"]')!);
+    expect(order[0]).toBe("before");
+    expect(order[1]).toBe("keysym");
+
+    order.length = 0;
+    pointerTap(osk.toolbarEl.querySelector('[data-key-action="paste"]')!);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(order[0]).toBe("before");
+    expect(order[1]).toBe("text");
+
+    osk.dispose();
+  });
 });

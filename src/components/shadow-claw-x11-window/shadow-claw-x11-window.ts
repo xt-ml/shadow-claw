@@ -45,6 +45,7 @@ import {
   shouldPreventX11BrowserShortcut,
 } from "./utils/x11-input-proxy.js";
 import { X11OnScreenKeyboard } from "./utils/x11-osk.js";
+import { installX11XInput2Extension } from "./utils/x11-xinput2-extension.js";
 import { getSharedAudioHost } from "../../utils/audio.js";
 import { effect } from "../../utils/signals.js";
 import shadowClawX11WindowStyles from "./shadow-claw-x11-window.css" with { type: "css" };
@@ -736,10 +737,36 @@ export class ShadowClawX11Window extends ShadowClawElement {
     }
   }
 
+  private clampFloatingEntryToViewport(entry: DialogEntry): void {
+    if (entry.isPopup || entry.mode !== "normal") {
+      return;
+    }
+    const clampNow = () => {
+      if (!this.dialogs.has(entry.windowId) || entry.mode !== "normal") {
+        return;
+      }
+      const rect = entry.dialog.getBoundingClientRect?.();
+      const width =
+        rect && rect.width > 0 ? rect.width : entry.canvas.width || 320;
+      const height =
+        rect && rect.height > 0
+          ? Math.max(1, rect.height - FALLBACK_HEADER_HEIGHT)
+          : entry.canvas.height || 240;
+      this.clampDialogToViewport(entry.dialog, width, height);
+      this.syncWindowServerPosition(entry);
+    };
+    clampNow();
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(clampNow);
+    }
+  }
+
   private armEntryKeyboard(entry: DialogEntry): void {
     if (this.keyboardConfig.virtualKeyboard === "off") {
       return;
     }
+    this.activeWindowId = entry.windowId;
+    this.presenter?.focusWindow(entry.windowId);
     entry.oskArmed = true;
     entry.oskActivitySinceArm = false;
     if (entry.oskFallbackTimer) {
@@ -753,11 +780,13 @@ export class ShadowClawX11Window extends ShadowClawElement {
 
     if (this.keyboardConfig.virtualKeyboard === "builtin") {
       entry.osk?.setBuiltInKeyboardVisible(true);
+      this.clampFloatingEntryToViewport(entry);
       this.announceStatus("Built-in X11 keyboard shown");
       return;
     }
 
     entry.inputProxy?.focus();
+    this.clampFloatingEntryToViewport(entry);
     if (this.keyboardConfig.virtualKeyboard === "auto") {
       entry.oskFallbackTimer = setTimeout(() => {
         entry.oskFallbackTimer = null;
@@ -766,6 +795,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
         }
         if (!this.nativeKeyboardOpen && !entry.oskActivitySinceArm) {
           entry.osk?.setBuiltInKeyboardVisible(true);
+          this.clampFloatingEntryToViewport(entry);
           this.announceStatus("Built-in X11 keyboard shown");
         }
       }, 400);
@@ -1191,6 +1221,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     }
     this.teardownPresenter();
     this.server = server;
+    installX11XInput2Extension(server);
     this.presenter = new RootlessX11Presenter(server, {
       onWindowOpen: (info) => this.handleWindowOpen(info),
       onWindowUpdate: (info) => this.handleWindowUpdate(info),
@@ -1575,6 +1606,28 @@ export class ShadowClawX11Window extends ShadowClawElement {
     return false;
   }
 
+  private isEventInsideSelector(ev: Event, selector: string): boolean {
+    const path = typeof ev.composedPath === "function" ? ev.composedPath() : [];
+    const nodes = path.length > 0 ? path : ev.target ? [ev.target] : [];
+    for (const node of nodes) {
+      if (
+        node &&
+        typeof (node as Element).closest === "function" &&
+        (node as Element).closest(selector)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private isEventInsideX11Chrome(ev: Event): boolean {
+    return this.isEventInsideSelector(
+      ev,
+      ".x11-osk, .x11-dialog__keys, .x11-dialog__header, .x11-kiosk-pill, .x11-dialog__drop-notice",
+    );
+  }
+
   private hasOpenPopup(): boolean {
     for (const entry of this.dialogs.values()) {
       if (entry.isPopup) {
@@ -1595,7 +1648,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       if (!this.presenter || this.dialogs.size === 0) {
         return;
       }
-      if (this.isEventInsideX11Canvas(ev)) {
+      if (this.isEventInsideX11Canvas(ev) || this.isEventInsideX11Chrome(ev)) {
         return;
       }
       let targetEntry: DialogEntry | undefined;
@@ -1626,7 +1679,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
       if (
         !this.presenter ||
         !this.hasOpenPopup() ||
-        this.isEventInsideX11Canvas(ev)
+        this.isEventInsideX11Canvas(ev) ||
+        this.isEventInsideSelector(ev, ".x11-osk, .x11-dialog__keys")
       ) {
         return;
       }
@@ -1685,6 +1739,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     this.activeWindowId = windowId;
     el.style.zIndex = String(nextFloatingWindowZIndex());
     this.presenter?.raiseWindow(windowId);
+    this.presenter?.focusWindow(windowId);
   }
 
   private getFullscreenElementInScope(): Element | null {
@@ -2695,6 +2750,10 @@ export class ShadowClawX11Window extends ShadowClawElement {
         onFocusProxy: () => entry.inputProxy?.focus(),
         onDone: () => this.dismissEntryKeyboard(entry),
         onAnnounce: (msg) => this.announceStatus(msg),
+        onBeforeKeyInject: () => {
+          this.activeWindowId = entry.windowId;
+          this.presenter?.focusWindow(entry.windowId);
+        },
       });
       const inputProxy = new X11InputProxy({
         presenter: this.presenter,
@@ -3480,6 +3539,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       this.applyKioskStateToEntry(entry, true);
     }
     this.syncWindowServerPosition(entry);
+    this.presenter?.focusWindow(info.id);
     if (typeof requestAnimationFrame === "function") {
       initialSyncRaf = requestAnimationFrame(() => {
         initialSyncRaf = 0;
@@ -3573,12 +3633,21 @@ export class ShadowClawX11Window extends ShadowClawElement {
         this.dialogs.keys().next().value ??
         null;
     }
-    if (entry.isPopup && hadFocus) {
-      const parentEntry =
-        (this.activeWindowId !== null
-          ? this.dialogs.get(this.activeWindowId)
-          : undefined) ?? this.findPreferredActiveEntry();
-      parentEntry?.canvas.focus?.({ preventScroll: true });
+    const nextEntry =
+      (this.activeWindowId !== null
+        ? this.dialogs.get(this.activeWindowId)
+        : undefined) ?? this.findPreferredActiveEntry();
+    if (nextEntry && !nextEntry.isPopup) {
+      this.presenter?.focusWindow(nextEntry.windowId);
+      if (hadFocus) {
+        if (nextEntry.oskArmed) {
+          nextEntry.inputProxy?.focus();
+        } else {
+          nextEntry.canvas.focus?.({ preventScroll: true });
+        }
+      }
+    } else if (!entry.isPopup) {
+      this.presenter?.resetFocusToPointerRoot();
     }
     if (this.dialogs.size === 0) {
       this.teardownDocumentPointerTracking();

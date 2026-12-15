@@ -2588,4 +2588,172 @@ describe("shadow-claw-x11-window", () => {
       el.remove();
     }
   });
+
+  it("transfers X11 input focus between floating windows/dialogs, prevents OSK chrome pointermove from leaving the window, and restores focus on close", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as any;
+    document.body.appendChild(el);
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    try {
+      const server = createFakeServer() as any;
+      server.focus = { wid: 1, revertTo: 1 };
+      server.handlers = [];
+      server.handlers[42] = jest.fn(
+        (_client: any, revertTo: number, body: Uint8Array) => {
+          const dv = new DataView(
+            body.buffer,
+            body.byteOffset,
+            body.byteLength,
+          );
+          server.focus = { wid: dv.getUint32(0, true), revertTo };
+        },
+      );
+      const win2 = {
+        id: 202,
+        x: 40,
+        y: 50,
+        width: 240,
+        height: 180,
+        mapped: true,
+        raster: {
+          width: 240,
+          height: 180,
+          data: new Uint32Array(240 * 180).fill(0xeeeeee),
+        },
+        children: [],
+        properties: new Map([
+          [
+            39,
+            {
+              type: 31,
+              format: 8,
+              data: new TextEncoder().encode("Create a New Image"),
+            },
+          ],
+        ]),
+        owner: { destroy: jest.fn(), sendEvent: jest.fn() },
+      };
+
+      el.setKeyboardConfig({
+        virtualKeyboard: "builtin",
+        showToolbar: "always",
+        showToggleButton: "always",
+      });
+      el.attachServer(server);
+      server.emitEvent("MapWindow", { id: 101 });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(server.focus.wid).toBe(101);
+
+      // Map secondary floating dialog (like GIMP "Create a New Image") -> focus moves to 202
+      server.root.children.push(win2);
+      server.emitEvent("damage", { x: 0, y: 0, width: 240, height: 180 });
+      await new Promise((r) => setTimeout(r, 25));
+      expect(server.focus.wid).toBe(202);
+
+      const dialog1 = el.shadowRoot?.querySelector(
+        'dialog[data-x11-window-id="101"]',
+      ) as HTMLElement;
+      const dialog2 = el.shadowRoot?.querySelector(
+        'dialog[data-x11-window-id="202"]',
+      ) as HTMLElement;
+      const canvas1 = dialog1.querySelector(
+        ".x11-dialog__canvas",
+      ) as HTMLCanvasElement;
+      const kbdBtn2 = dialog2.querySelector(
+        '[data-action="toggle-keyboard"]',
+      ) as HTMLButtonElement;
+      const toolbar2 = dialog2.querySelector(
+        ".x11-dialog__keys",
+      ) as HTMLElement;
+      const osk2 = dialog2.querySelector(".x11-osk") as HTMLElement;
+
+      // Click back on window 101 -> focus switches to 101
+      canvas1.dispatchEvent(
+        new MouseEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 15,
+          clientY: 15,
+        }),
+      );
+      expect(server.focus.wid).toBe(101);
+
+      // Arm OSK on dialog 202 -> focus returns to 202
+      kbdBtn2.click();
+      expect(server.focus.wid).toBe(202);
+      expect(osk2.hidden).toBe(false);
+
+      // Moving pointer over OSK / toolbar chrome must NOT fire handlePointerMove outside window
+      (server.injectPointerMove as jest.Mock).mockClear();
+      const aKey =
+        osk2.querySelector('[data-osk-char="1"]') ??
+        osk2.querySelector('[data-osk-char="a"]')!;
+      aKey.dispatchEvent(
+        new MouseEvent("pointermove", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 80,
+          clientY: 400,
+        }),
+      );
+      toolbar2.dispatchEvent(
+        new MouseEvent("pointermove", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 80,
+          clientY: 360,
+        }),
+      );
+      expect(server.injectPointerMove).not.toHaveBeenCalled();
+
+      // Clicking OSK key while focus was temporarily elsewhere re-focuses 202 before injecting key
+      server.focus.wid = 101;
+      aKey.dispatchEvent(
+        new Event("pointerdown", { bubbles: true, cancelable: true }),
+      );
+      aKey.dispatchEvent(new Event("pointerup", { bubbles: true }));
+      expect(server.focus.wid).toBe(202);
+      expect(server.injectKey).toHaveBeenCalled();
+
+      // Closing dialog 202 restores focus to dialog 101
+      server.root.children = server.root.children.filter(
+        (w: any) => w.id !== 202,
+      );
+      server.emitEvent("damage", { x: 0, y: 0, width: 150, height: 100 });
+      await new Promise((r) => setTimeout(r, 25));
+      expect(server.focus.wid).toBe(101);
+
+      // Closing last window 101 resets focus to PointerRoot (1)
+      server.root.children = [];
+      server.emitEvent("damage", { x: 0, y: 0, width: 150, height: 100 });
+      await new Promise((r) => setTimeout(r, 25));
+      expect(server.focus.wid).toBe(1);
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("constrains OSK and accessory bar CSS width for narrow floating dialogs", async () => {
+    const css = await readFile(
+      path.resolve(
+        process.cwd(),
+        "src/components/shadow-claw-x11-window/shadow-claw-x11-window.css",
+      ),
+      "utf8",
+    );
+    expect(css).toContain("width: 0;");
+    expect(css).toContain("min-width: min(22rem, calc(100vw - 1rem));");
+    expect(css).toContain(".x11-dialog--osk-open .x11-dialog__body");
+    expect(css).toContain("justify-content: center;");
+  });
 });

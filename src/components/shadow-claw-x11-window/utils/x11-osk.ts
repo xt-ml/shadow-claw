@@ -71,6 +71,7 @@ export interface X11OnScreenKeyboardOptions {
   onDone?: () => void;
   onAnnounce?: (message: string) => void;
   onBuiltInToggle?: (visible: boolean) => void;
+  onBeforeKeyInject?: () => void;
   onPasteRequest?: () =>
     Promise<string | null | undefined> | string | null | undefined;
 }
@@ -89,6 +90,7 @@ export class X11OnScreenKeyboard {
   private readonly onDone?: () => void;
   private readonly onAnnounce?: (message: string) => void;
   private readonly onBuiltInToggle?: (visible: boolean) => void;
+  private readonly onBeforeKeyInject?: () => void;
   private readonly onPasteRequest?: () =>
     Promise<string | null | undefined> | string | null | undefined;
 
@@ -127,6 +129,7 @@ export class X11OnScreenKeyboard {
     this.onDone = options.onDone;
     this.onAnnounce = options.onAnnounce;
     this.onBuiltInToggle = options.onBuiltInToggle;
+    this.onBeforeKeyInject = options.onBeforeKeyInject;
     this.onPasteRequest = options.onPasteRequest;
 
     this.toolbarEl = document.createElement("div");
@@ -513,6 +516,7 @@ export class X11OnScreenKeyboard {
   }
 
   private sendKeysymWithStickyModifiers(keysym: number): void {
+    this.onBeforeKeyInject?.();
     const mods = this.getActiveModifierKeysyms();
     const pressed: number[] = [];
     for (const m of mods) {
@@ -540,6 +544,7 @@ export class X11OnScreenKeyboard {
     if (!mapped.keysym) {
       return;
     }
+    this.onBeforeKeyInject?.();
     const respectStickyShift = opts.respectStickyShift !== false;
     let mods = this.getActiveModifierKeysyms();
     if (!respectStickyShift) {
@@ -590,6 +595,7 @@ export class X11OnScreenKeyboard {
             : META_LEFT_KEYSYM;
     const keyMapped = charToKeysym(parts[1]!);
     if (!keyMapped.keysym) return;
+    this.onBeforeKeyInject?.();
 
     const pressed: number[] = [];
     if (this.presenter.injectKeysym(modKeysym, true)) {
@@ -613,6 +619,7 @@ export class X11OnScreenKeyboard {
   }
 
   private async triggerPaste(): Promise<void> {
+    this.onBeforeKeyInject?.();
     if (this.onPasteRequest) {
       try {
         const text = await this.onPasteRequest();

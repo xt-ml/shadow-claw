@@ -2097,7 +2097,11 @@ describe("unkernel-vm", () => {
       expect(execEnvsTcp[execEnvsTcp.length - 1]?.env?.DISPLAY).toBe(
         "127.0.0.1:0",
       );
+      expect(execEnvsTcp[execEnvsTcp.length - 1]?.env?.GSK_RENDERER).toBe(
+        "cairo",
+      );
       expect(spawnEnvsTcp[0]?.DISPLAY).toBe("127.0.0.1:0");
+      expect(spawnEnvsTcp[0]?.GSK_RENDERER).toBe("cairo");
       tcpSession?.close();
       await vmTcp.destroy();
 
@@ -2150,7 +2154,11 @@ describe("unkernel-vm", () => {
       await vmUnix.execute("echo hi", 5);
       const unixSession = vmUnix.createTerminalSession?.(() => {});
       expect(execEnvsUnix[execEnvsUnix.length - 1]?.env?.DISPLAY).toBe(":0");
+      expect(execEnvsUnix[execEnvsUnix.length - 1]?.env?.GSK_RENDERER).toBe(
+        "cairo",
+      );
       expect(spawnEnvsUnix[0]?.DISPLAY).toBe(":0");
+      expect(spawnEnvsUnix[0]?.GSK_RENDERER).toBe("cairo");
       unixSession?.close();
       await vmUnix.destroy();
     });
@@ -2197,7 +2205,9 @@ describe("unkernel-vm", () => {
       await vm.execute("echo hi", 5);
       const session = vm.createTerminalSession?.(() => {});
       expect(execEnvs[execEnvs.length - 1]?.DISPLAY).toBeUndefined();
+      expect(execEnvs[execEnvs.length - 1]?.GSK_RENDERER).toBeUndefined();
       expect(spawnEnvs[0]?.DISPLAY).toBeUndefined();
+      expect(spawnEnvs[0]?.GSK_RENDERER).toBeUndefined();
       session?.close();
       await vm.destroy();
     });

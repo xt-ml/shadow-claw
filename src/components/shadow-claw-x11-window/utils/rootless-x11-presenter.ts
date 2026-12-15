@@ -107,6 +107,7 @@ export interface XServerLike {
   selections?: Map<number, X11SelectionOwnerRecord>;
   clients?: Set<X11ClientLike>;
   pressedKeys?: Uint8Array;
+  focus?: { wid: number; revertTo: number };
   allocResourceBase?: () => number;
   keymap?: {
     minKeycode?: number;
@@ -775,53 +776,142 @@ export class RootlessX11Presenter {
     return ok;
   }
 
+  private supportsWmProtocol(
+    win: X11WindowLike,
+    protocolName: string,
+  ): { protocolsAtom: number; targetAtom: number } | null {
+    const protocolsAtom = this.server.atomsByName?.get("WM_PROTOCOLS");
+    const targetAtom = this.server.atomsByName?.get(protocolName);
+    if (protocolsAtom === undefined || targetAtom === undefined) {
+      return null;
+    }
+    const prop = win.properties?.get(protocolsAtom);
+    if (!prop || prop.format !== 32 || prop.data.byteLength < 4) {
+      return null;
+    }
+    const dv = new DataView(
+      prop.data.buffer,
+      prop.data.byteOffset,
+      prop.data.byteLength,
+    );
+    for (let off = 0; off + 4 <= prop.data.byteLength; off += 4) {
+      if (dv.getUint32(off, true) === targetAtom) {
+        return { protocolsAtom, targetAtom };
+      }
+    }
+    return null;
+  }
+
+  private sendWmProtocolMessage(
+    win: X11WindowLike,
+    protocolsAtom: number,
+    targetAtom: number,
+    timestamp: number,
+  ): boolean {
+    if (!win.owner?.sendEvent) {
+      return false;
+    }
+    const msg = new Uint8Array(32);
+    const dv = new DataView(msg.buffer);
+    msg[0] = 33; // ClientMessage
+    msg[1] = 32; // format
+    dv.setUint32(4, win.id >>> 0, true);
+    dv.setUint32(8, protocolsAtom >>> 0, true);
+    dv.setUint32(12, targetAtom >>> 0, true);
+    dv.setUint32(16, timestamp >>> 0, true);
+    win.owner.sendEvent(msg);
+    return true;
+  }
+
+  private acceptsWmInput(win: X11WindowLike): boolean {
+    const hintsAtom = this.server.atomsByName?.get("WM_HINTS") ?? 35;
+    const hintsProp = win.properties?.get(hintsAtom);
+    if (
+      !hintsProp ||
+      hintsProp.format !== 32 ||
+      hintsProp.data.byteLength < 8
+    ) {
+      return true;
+    }
+    const dv = new DataView(
+      hintsProp.data.buffer,
+      hintsProp.data.byteOffset,
+      hintsProp.data.byteLength,
+    );
+    const flags = dv.getUint32(0, true);
+    if ((flags & 1) === 0) {
+      return true; // InputHint not specified
+    }
+    return dv.getUint32(4, true) !== 0;
+  }
+
+  private setServerInputFocus(wid: number, revertTo = 1): void {
+    if (typeof this.server.handlers?.[42] === "function") {
+      const buf = new Uint8Array(8);
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(0, wid >>> 0, true);
+      dv.setUint32(4, 0, true); // CurrentTime
+      this.server.handlers[42](null, revertTo, makeX11BodyBuffer(buf));
+    } else if (this.server.focus) {
+      this.server.focus = { wid, revertTo };
+    }
+  }
+
+  /**
+   * Assigns X11 keyboard input focus to `windowId` following ICCCM focus models:
+   * - Passive / Locally Active: calls SetInputFocus (opcode 42, RevertToPointerRoot).
+   * - Locally Active / Globally Active: sends WM_TAKE_FOCUS ClientMessage.
+   * - No-Input or override-redirect popups: leaves focus untouched and returns false.
+   */
+  focusWindow(windowId: number): boolean {
+    if (this.disposed) return false;
+    const win = this.findTopWindow(windowId);
+    if (!win || win.overrideRedirect) {
+      return false;
+    }
+    const acceptsInput = this.acceptsWmInput(win);
+    const takeFocus = this.supportsWmProtocol(win, "WM_TAKE_FOCUS");
+    if (!acceptsInput && !takeFocus) {
+      return false;
+    }
+    if (acceptsInput) {
+      this.setServerInputFocus(win.id, 1);
+    }
+    if (takeFocus) {
+      const ts = (this.server.now?.() || 1) >>> 0;
+      this.sendWmProtocolMessage(
+        win,
+        takeFocus.protocolsAtom,
+        takeFocus.targetAtom,
+        ts,
+      );
+    }
+    return true;
+  }
+
+  /**
+   * Reverts X11 keyboard input focus back to PointerRoot (wid = 1).
+   */
+  resetFocusToPointerRoot(): void {
+    if (this.disposed) return;
+    this.setServerInputFocus(1, 1);
+  }
+
   closeWindow(windowId: number): void {
     if (this.disposed) return;
     const win = this.findTopWindow(windowId);
     if (!win) return;
 
-    const protocolsAtom = this.server.atomsByName?.get("WM_PROTOCOLS");
-    const deleteAtom = this.server.atomsByName?.get("WM_DELETE_WINDOW");
-    const protocolsProp =
-      protocolsAtom !== undefined
-        ? win.properties?.get(protocolsAtom)
-        : undefined;
-
-    let supportsDelete = false;
+    const deleteProto = this.supportsWmProtocol(win, "WM_DELETE_WINDOW");
     if (
-      protocolsProp &&
-      deleteAtom !== undefined &&
-      protocolsProp.format === 32 &&
-      protocolsProp.data.byteLength >= 4
+      deleteProto &&
+      this.sendWmProtocolMessage(
+        win,
+        deleteProto.protocolsAtom,
+        deleteProto.targetAtom,
+        (this.server.now?.() ?? 0) >>> 0,
+      )
     ) {
-      const dv = new DataView(
-        protocolsProp.data.buffer,
-        protocolsProp.data.byteOffset,
-        protocolsProp.data.byteLength,
-      );
-      for (let off = 0; off + 4 <= protocolsProp.data.byteLength; off += 4) {
-        if (dv.getUint32(off, true) === deleteAtom) {
-          supportsDelete = true;
-          break;
-        }
-      }
-    }
-
-    if (
-      supportsDelete &&
-      protocolsAtom !== undefined &&
-      deleteAtom !== undefined &&
-      win.owner?.sendEvent
-    ) {
-      const msg = new Uint8Array(32);
-      const dv = new DataView(msg.buffer);
-      msg[0] = 33; // ClientMessage
-      msg[1] = 32; // format
-      dv.setUint32(4, win.id >>> 0, true);
-      dv.setUint32(8, protocolsAtom >>> 0, true);
-      dv.setUint32(12, deleteAtom >>> 0, true);
-      dv.setUint32(16, (this.server.now?.() ?? 0) >>> 0, true);
-      win.owner.sendEvent(msg);
       return;
     }
 

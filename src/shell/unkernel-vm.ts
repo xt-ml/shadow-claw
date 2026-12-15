@@ -2266,6 +2266,7 @@ export async function createUnkernelVM(
     ? {
         ...GUEST_DEFAULT_ENV,
         DISPLAY: getX11DisplayForTransport(x11Transport),
+        GSK_RENDERER: "cairo",
       }
     : GUEST_DEFAULT_ENV;
 

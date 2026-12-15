@@ -1315,4 +1315,254 @@ describe("RootlessX11Presenter", () => {
       delete (globalThis as any).setImmediate;
     }
   });
+
+  it("sets X11 input focus via SetInputFocus, delivers FocusIn/FocusOut even with pointer outside, honors ICCCM WM_HINTS & WM_TAKE_FOCUS, skips override-redirect, and resets to PointerRoot", async () => {
+    const origSetImmediate = (globalThis as any).setImmediate;
+    if (typeof origSetImmediate !== "function") {
+      (globalThis as any).setImmediate = (
+        fn: (...args: any[]) => void,
+        ...args: any[]
+      ) => setTimeout(fn, 0, ...args);
+    }
+
+    const server = new XServer({ width: 800, height: 600 });
+    const [clientStream, serverStream] = createStreamPair();
+    server.addClientStream(serverStream);
+
+    const presenter = new RootlessX11Presenter(server, {
+      onWindowOpen: jest.fn(),
+      onWindowUpdate: jest.fn(),
+      onWindowClose: jest.fn(),
+      getCanvasContext: () => null,
+    });
+
+    const receivedChunks: Buffer[] = [];
+    clientStream.on("data", (d: Buffer) => receivedChunks.push(d));
+
+    const setup = Buffer.alloc(12);
+    setup[0] = 0x6c;
+    setup.writeUInt16LE(11, 2);
+    clientStream.write(setup);
+
+    const deadline = Date.now() + 500;
+    while (Buffer.concat(receivedChunks).length < 40 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const setupReply = Buffer.concat(receivedChunks);
+    receivedChunks.length = 0;
+    const vendorLen = setupReply.readUInt16LE(24);
+    const numFormats = setupReply[29];
+    const screenOff = 40 + ((vendorLen + 3) & ~3) + numFormats * 8;
+    const rootId = setupReply.readUInt32LE(screenOff);
+    const baseId = setupReply.readUInt32LE(12);
+    const win1 = baseId + 1;
+    const win2 = baseId + 2;
+    const popupWin = baseId + 3;
+    const noInputWin = baseId + 4;
+    const globallyActiveWin = baseId + 5;
+
+    const sendReq = (opcode: number, detail: number, bodyWords: number[]) => {
+      const b = Buffer.alloc(4 + bodyWords.length * 4);
+      b[0] = opcode;
+      b[1] = detail;
+      b.writeUInt16LE(1 + bodyWords.length, 2);
+      bodyWords.forEach((w, i) => b.writeUInt32LE(w >>> 0, 4 + i * 4));
+      clientStream.write(b);
+    };
+
+    const internAtom = (name: string): number => {
+      const existing = server.atomsByName.get(name);
+      if (existing !== undefined) return existing;
+      const id = server.nextAtomId++;
+      server.atomsByName.set(name, id);
+      server.atomsById.set(id, name);
+      return id;
+    };
+
+    const protocolsAtom = internAtom("WM_PROTOCOLS");
+    const takeFocusAtom = internAtom("WM_TAKE_FOCUS");
+
+    // KeyPressMask (1) | KeyReleaseMask (2) | FocusChangeMask (1 << 21 = 0x200000)
+    const eventMaskVal = 0x200003;
+    // Create win1 at (100, 100) 200x150
+    sendReq(1, 24, [
+      win1,
+      rootId,
+      (100 << 16) | 100,
+      (150 << 16) | 200,
+      0,
+      0,
+      0x00000800,
+      eventMaskVal,
+    ]);
+    // Create win2 at (400, 100) 200x150
+    sendReq(1, 24, [
+      win2,
+      rootId,
+      (100 << 16) | 400,
+      (150 << 16) | 200,
+      0,
+      0,
+      0x00000800,
+      eventMaskVal,
+    ]);
+    // Create override-redirect popupWin
+    sendReq(1, 24, [
+      popupWin,
+      rootId,
+      (120 << 16) | 420,
+      (60 << 16) | 120,
+      0,
+      0,
+      0x00000a00, // override-redirect + eventMask
+      1,
+      eventMaskVal,
+    ]);
+    // Create noInputWin and globallyActiveWin
+    sendReq(1, 24, [
+      noInputWin,
+      rootId,
+      (300 << 16) | 100,
+      (80 << 16) | 100,
+      0,
+      0,
+      0x00000800,
+      eventMaskVal,
+    ]);
+    sendReq(1, 24, [
+      globallyActiveWin,
+      rootId,
+      (300 << 16) | 250,
+      (80 << 16) | 100,
+      0,
+      0,
+      0x00000800,
+      eventMaskVal,
+    ]);
+
+    for (const w of [win1, win2, popupWin, noInputWin, globallyActiveWin]) {
+      sendReq(8, 0, [w]); // MapWindow
+    }
+    await new Promise((r) => setTimeout(r, 30));
+    presenter.syncNow();
+    receivedChunks.length = 0;
+
+    // 1. Focus win1 while X11 pointer sits at root (0, 0) outside win1
+    server.injectPointerMove(0, 0);
+    expect(presenter.focusWindow(win1)).toBe(true);
+    expect(server.focus.wid).toBe(win1);
+
+    // Key injection must still reach win1 even though pointer is over root (0, 0)
+    expect(presenter.injectText("a")).toBe(1);
+    await new Promise((r) => setTimeout(r, 25));
+
+    const buf1 = Buffer.concat(receivedChunks);
+    const events1: Array<{ type: number; wid: number }> = [];
+    for (let off = 0; off + 32 <= buf1.length; off += 32) {
+      const type = buf1[off]! & 0x7f;
+      const wid =
+        type === 9 || type === 10
+          ? buf1.readUInt32LE(off + 4)
+          : buf1.readUInt32LE(off + 12);
+      events1.push({ type, wid });
+    }
+    expect(events1.some((e) => e.type === 9 && e.wid === win1)).toBe(true); // FocusIn
+    expect(events1.some((e) => e.type === 2 && e.wid === win1)).toBe(true); // KeyPress
+
+    // 2. Focus win2 (Locally Active: WM_HINTS input=1 + WM_TAKE_FOCUS) while pointer is over win1
+    const w2Obj = server.getWindow(win2);
+    const hints1 = new Uint8Array(36);
+    new DataView(hints1.buffer).setUint32(0, 1, true); // InputHint
+    new DataView(hints1.buffer).setUint32(4, 1, true); // input = true
+    w2Obj.properties.set(35, { type: 35, format: 32, data: hints1 });
+    const protos2 = new Uint8Array(4);
+    new DataView(protos2.buffer).setUint32(0, takeFocusAtom, true);
+    w2Obj.properties.set(protocolsAtom, {
+      type: 4,
+      format: 32,
+      data: protos2,
+    });
+
+    receivedChunks.length = 0;
+    server.injectPointerMove(120, 120); // over win1
+    expect(presenter.focusWindow(win2)).toBe(true);
+    expect(server.focus.wid).toBe(win2);
+    expect(presenter.injectText("b")).toBe(1);
+    await new Promise((r) => setTimeout(r, 25));
+
+    const buf2 = Buffer.concat(receivedChunks);
+    let sawFocusOutWin1 = false;
+    let sawFocusInWin2 = false;
+    let sawTakeFocusWin2 = false;
+    let sawKeyPressWin2 = false;
+    for (let off = 0; off + 32 <= buf2.length; off += 32) {
+      const type = buf2[off]! & 0x7f;
+      if (type === 10 && buf2.readUInt32LE(off + 4) === win1) {
+        sawFocusOutWin1 = true;
+      } else if (type === 9 && buf2.readUInt32LE(off + 4) === win2) {
+        sawFocusInWin2 = true;
+      } else if (
+        type === 33 &&
+        buf2.readUInt32LE(off + 4) === win2 &&
+        buf2.readUInt32LE(off + 8) === protocolsAtom &&
+        buf2.readUInt32LE(off + 12) === takeFocusAtom &&
+        buf2.readUInt32LE(off + 16) > 0
+      ) {
+        sawTakeFocusWin2 = true;
+      } else if (type === 2 && buf2.readUInt32LE(off + 12) === win2) {
+        sawKeyPressWin2 = true;
+      }
+    }
+    expect(sawFocusOutWin1).toBe(true);
+    expect(sawFocusInWin2).toBe(true);
+    expect(sawTakeFocusWin2).toBe(true);
+    expect(sawKeyPressWin2).toBe(true);
+
+    // 3. Skip override-redirect popup windows and No-Input windows
+    expect(presenter.focusWindow(popupWin)).toBe(false);
+    expect(server.focus.wid).toBe(win2);
+
+    const noInputObj = server.getWindow(noInputWin);
+    const hints0 = new Uint8Array(36);
+    new DataView(hints0.buffer).setUint32(0, 1, true); // InputHint
+    new DataView(hints0.buffer).setUint32(4, 0, true); // input = false
+    noInputObj.properties.set(35, { type: 35, format: 32, data: hints0 });
+    expect(presenter.focusWindow(noInputWin)).toBe(false);
+    expect(server.focus.wid).toBe(win2);
+
+    // 4. Globally Active window (input=0, WM_TAKE_FOCUS present): sends WM_TAKE_FOCUS without forcing SetInputFocus
+    const gaObj = server.getWindow(globallyActiveWin);
+    gaObj.properties.set(35, { type: 35, format: 32, data: hints0 });
+    gaObj.properties.set(protocolsAtom, {
+      type: 4,
+      format: 32,
+      data: protos2,
+    });
+    receivedChunks.length = 0;
+    expect(presenter.focusWindow(globallyActiveWin)).toBe(true);
+    expect(server.focus.wid).toBe(win2); // unchanged unless client requests SetInputFocus
+    await new Promise((r) => setTimeout(r, 20));
+    const buf3 = Buffer.concat(receivedChunks);
+    let sawTakeFocusGA = false;
+    for (let off = 0; off + 32 <= buf3.length; off += 32) {
+      if (
+        (buf3[off]! & 0x7f) === 33 &&
+        buf3.readUInt32LE(off + 4) === globallyActiveWin &&
+        buf3.readUInt32LE(off + 12) === takeFocusAtom
+      ) {
+        sawTakeFocusGA = true;
+      }
+    }
+    expect(sawTakeFocusGA).toBe(true);
+
+    // 5. Reset focus back to PointerRoot
+    presenter.resetFocusToPointerRoot();
+    expect(server.focus.wid).toBe(1);
+
+    presenter.dispose();
+    clientStream.end();
+    if (origSetImmediate === undefined) {
+      delete (globalThis as any).setImmediate;
+    }
+  });
 });

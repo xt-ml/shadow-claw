@@ -86,6 +86,7 @@ if [ "$relay_running" -eq 0 ]; then
 fi
 
 export DISPLAY=:0
+export GSK_RENDERER="\${GSK_RENDERER:-cairo}"
 if [ $# -gt 0 ]; then
   exec "$@"
 fi
@@ -111,6 +112,7 @@ if [ "$relay_running" -eq 0 ]; then
 fi
 
 export DISPLAY=127.0.0.1:0
+export GSK_RENDERER="\${GSK_RENDERER:-cairo}"
 if [ $# -gt 0 ]; then
   exec "$@"
 fi

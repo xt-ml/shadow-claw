@@ -481,6 +481,10 @@ WORKER_MESSAGE_HANDLERS.set("vm-workspace-synced", (o, _db, payload) => {
   o.events.emit("file-change", { groupId: payload?.groupId });
 });
 
+WORKER_MESSAGE_HANDLERS.set("vm-stage-files-result", (o, _db, payload) => {
+  o.events.emit("vm-stage-files-result", payload);
+});
+
 WORKER_MESSAGE_HANDLERS.set("vm-terminal-error", (o, _db, payload) => {
   o.events.emit("vm-terminal-error", payload);
 });

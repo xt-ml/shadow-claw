@@ -369,6 +369,77 @@
             💾 Save X11 Transport
           </button>
         </div>
+
+        <div class="form-group">
+          <label class="form-label" for="vm-x11-keyboard-mode-select">
+            X11 Virtual Keyboard
+          </label>
+          <select
+            class="form-select"
+            data-setting="vm-x11-keyboard-mode-select"
+            id="vm-x11-keyboard-mode-select"
+          >
+            <option value="">Site Default (Auto)</option>
+            <option value="auto">
+              Auto (Native OS keyboard with built-in fallback)
+            </option>
+            <option value="builtin">
+              Built-In Keyboard (Always open ShadowClaw OSK)
+            </option>
+            <option value="system">System / Native Keyboard Only</option>
+            <option value="off">Off (Disabled)</option>
+          </select>
+
+          <label class="form-label" for="vm-x11-keyboard-toggle-select">
+            X11 Keyboard Button
+          </label>
+          <select
+            class="form-select"
+            data-setting="vm-x11-keyboard-toggle-select"
+            id="vm-x11-keyboard-toggle-select"
+          >
+            <option value="">Site Default (Auto)</option>
+            <option value="auto">Auto (Available on X11 windows)</option>
+            <option value="always">
+              Always Show (Titlebar &amp; Kiosk Pill)
+            </option>
+            <option value="never">Never Show</option>
+          </select>
+
+          <label class="form-label" for="vm-x11-keyboard-toolbar-select">
+            X11 Special-Key Toolbar
+          </label>
+          <select
+            class="form-select"
+            data-setting="vm-x11-keyboard-toolbar-select"
+            id="vm-x11-keyboard-toolbar-select"
+          >
+            <option value="">Site Default (Auto)</option>
+            <option value="auto">Auto (Show with keyboard)</option>
+            <option value="always">Always Show</option>
+            <option value="never">Never Show</option>
+          </select>
+
+          <div class="form-helper">
+            Overrides site or kiosk <code>webvm.display.keyboard</code>
+            defaults for this browser and persists across reloads. Toggle the
+            floating X11 keyboard immediately without restarting the VM.
+          </div>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="save-vm-x11-keyboard"
+            type="button"
+          >
+            💾 Save X11 Keyboard
+          </button>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="toggle-vm-x11-keyboard"
+            type="button"
+          >
+            ⌨️ Toggle X11 Keyboard
+          </button>
+        </div>
       </div>
 
       <div data-engine-group="v86">

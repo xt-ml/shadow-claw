@@ -55,6 +55,28 @@ import {
   normalizeX11Transport,
   type X11Transport,
 } from "./x11-guest-helper.js";
+import {
+  DEFAULT_EXT2_MAX_STAGE_FILE_BYTES,
+  DEFAULT_EXT2_STAGE_DIR,
+  guestPathToFileUri,
+  normalizeStagingDir,
+  resolveUniqueStagedName,
+  sanitizeStagedFileName,
+  stagingDirToWorkspaceRelDir,
+  uint8ToBase64,
+  validateStagingFiles,
+  type VMStageFileInput,
+  type VMStageFilesOptions,
+  type VMStageFilesResult,
+  type VMStagedFileResult,
+} from "./vm-stage-files.js";
+
+export type {
+  VMStageFileInput,
+  VMStageFilesOptions,
+  VMStageFilesResult,
+  VMStagedFileResult,
+};
 
 export interface V86BootConfig {
   mode: VMBootMode;
@@ -107,6 +129,10 @@ export interface VMInstance {
     context: VMExecuteContext,
     onFlushed: (() => void) | null,
   ) => (() => void) | null;
+  stageFiles?: (
+    files: VMStageFileInput[],
+    options?: VMStageFilesOptions,
+  ) => Promise<VMStagedFileResult[]>;
   setTerminalSuspended?: (suspended: boolean) => void;
   destroy: () => void | Promise<void>;
 }
@@ -1331,6 +1357,133 @@ export async function syncVMWorkspaceFromHost(context: VMExecuteContext) {
 
     await syncHostWorkspaceToVM(instance.getEmulator(), context);
   });
+}
+
+/**
+ * Stage browser-dropped / imported files directly into the running VM guest
+ * (in-memory for Unkernel `workspaceSync: "off"` kiosks, or OPFS + MemoryFs/9p
+ * when workspace persistence is enabled), with an ext2 chunked base64 fallback.
+ */
+export async function stageFilesInVM(
+  files: VMStageFileInput[],
+  options: VMStageFilesOptions = {},
+): Promise<VMStagedFileResult[]> {
+  if (!instance?.isReady()) {
+    throw new Error("WebVM is not ready.");
+  }
+
+  if (instance.stageFiles) {
+    return instance.stageFiles(files, options);
+  }
+
+  if (instance.getMode() === "9p") {
+    validateStagingFiles(files, {
+      maxFileBytes: options.maxFileBytes,
+      maxTotalBytes: options.maxTotalBytes,
+      maxFilesPerDrop: options.maxFilesPerDrop,
+    });
+    const stagingDir = normalizeStagingDir(options.stagingDir);
+    const emulator = instance.getEmulator();
+    const fs9p = emulator?.fs9p;
+    await runInternalVMCommand(
+      emulator,
+      `mkdir -p ${quoteShellPath(stagingDir)}`,
+      20,
+    ).catch(() => {});
+
+    const relDir = stagingDirToWorkspaceRelDir(stagingDir);
+    const persist = Boolean(
+      options.persistToWorkspace &&
+      options.db &&
+      options.groupId &&
+      relDir !== null,
+    );
+    const workspaceDir =
+      persist && options.db && options.groupId
+        ? await getGroupDir(options.db, options.groupId)
+        : null;
+    const digests =
+      workspaceDir && options.groupId
+        ? getOrCreateVMSyncedFileDigests(options.groupId)
+        : null;
+
+    const reserved = new Set<string>();
+    const staged: VMStagedFileResult[] = [];
+    const ts = Date.now();
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i]!;
+      const safeBase = sanitizeStagedFileName(file.name, `drop-${ts}-${i + 1}`);
+      const uniqueName = resolveUniqueStagedName(safeBase, (candidate) => {
+        if (reserved.has(candidate)) {
+          return true;
+        }
+        return vmPathExists(fs9p, `${stagingDir}/${candidate}`);
+      });
+      reserved.add(uniqueName);
+      const guestPath = `${stagingDir}/${uniqueName}`;
+      await emulator.create_file(guestPath, file.bytes);
+
+      if (workspaceDir && digests && relDir !== null && options.groupId) {
+        const relPath = relDir ? `${relDir}/${uniqueName}` : uniqueName;
+        await writeWorkspaceFileBytes(workspaceDir, relPath, file.bytes);
+        digests.set(relPath, fingerprintWorkspaceBytes(file.bytes));
+        protectHostSeededFileFromPrune(options.groupId, relPath);
+      }
+
+      staged.push({
+        originalName: file.name,
+        name: uniqueName,
+        guestPath,
+        uri: guestPathToFileUri(guestPath),
+        bytes: file.bytes.byteLength,
+      });
+    }
+    return staged;
+  }
+
+  const ext2Limit = Math.min(
+    options.maxFileBytes ?? DEFAULT_EXT2_MAX_STAGE_FILE_BYTES,
+    DEFAULT_EXT2_MAX_STAGE_FILE_BYTES,
+  );
+  validateStagingFiles(files, {
+    maxFileBytes: ext2Limit,
+    maxTotalBytes: options.maxTotalBytes,
+    maxFilesPerDrop: options.maxFilesPerDrop,
+  });
+
+  const stagingDir = DEFAULT_EXT2_STAGE_DIR;
+  await instance.execute(
+    `umask 077 && mkdir -p ${quoteShellPath(stagingDir)}`,
+    20,
+  );
+  const reserved = new Set<string>();
+  const staged: VMStagedFileResult[] = [];
+  const ts = Date.now();
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i]!;
+    const safeBase = sanitizeStagedFileName(file.name, `drop-${ts}-${i + 1}`);
+    const uniqueName = resolveUniqueStagedName(safeBase, (candidate) =>
+      reserved.has(candidate),
+    );
+    reserved.add(uniqueName);
+    const guestPath = `${stagingDir}/${uniqueName}`;
+    const b64 = uint8ToBase64(file.bytes);
+    const res = await instance.execute(
+      `printf '%s' ${quoteShellPath(b64)} | base64 -d > ${quoteShellPath(guestPath)}`,
+      60,
+    );
+    if (res.exitCode !== 0) {
+      throw new Error(res.stderr || `Failed to stage file to ${guestPath}`);
+    }
+    staged.push({
+      originalName: file.name,
+      name: uniqueName,
+      guestPath,
+      uri: guestPathToFileUri(guestPath),
+      bytes: file.bytes.byteLength,
+    });
+  }
+  return staged;
 }
 
 /**

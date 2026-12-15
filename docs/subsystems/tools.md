@@ -90,7 +90,7 @@ Saved profiles can specify a `providerId`. When the orchestrator switches to a m
 
 The dedicated **Tool Configuration** view (`<shadow-claw-tools>`, accessible via `/settings/tool-configuration` or `/tools`) provides centralized management for all agent tools and execution settings:
 
-- **Profiles & Toggles**: Select from built-in or custom profiles, or enable/disable individual tools granularly.
+- **Profiles & Toggles**: Select from built-in or custom profiles, or enable/disable individual tools granularly. Tool brief summaries in `<shadow-claw-tools>`, the worker system prompt, and LiteRT-LM prompt formatting are extracted via `extractToolBrief()` (`src/utils/extract-tool-brief.ts`) so parenthesized abbreviations (such as `terminal_send` and `git_config`) do not truncate descriptions.
 - **Internet Access Control**: Controlled in **Settings → Networking → Allow full internet access** (`vm_bash_full_internet_access`), shared across WebVM (Unkernel and v86), `just-bash`, and the `bash` and `javascript` tool sandboxes.
 - **Search Files Tuning**:
   - `search_files_max_file_bytes`: Maximum file size in bytes to search (defaults to 1MB). Larger files are skipped to avoid excessive memory usage.

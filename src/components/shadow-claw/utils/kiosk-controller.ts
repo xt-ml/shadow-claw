@@ -584,6 +584,12 @@ export function setupKioskController(
 
     const x11Host = shadowRoot.querySelector("shadow-claw-x11-window") as {
       setKioskConfig?: (cfg: X11KioskConfig | null) => void;
+      setDragAndDropConfig?: (
+        cfg: NormalizedSiteConfigWebVM["display"]["dragAndDrop"],
+      ) => void;
+      setKeyboardConfig?: (
+        cfg: NormalizedSiteConfigWebVM["display"]["keyboard"],
+      ) => void;
       listWindows?: () => X11WindowSnapshot[];
       focusKioskWindow?: () => void;
     } | null;
@@ -598,6 +604,7 @@ export function setupKioskController(
             (!match || window.title.toLowerCase().includes(match)),
         );
     x11Host?.setKioskConfig?.(buildX11KioskConfig(webvmConfig, true));
+    x11Host?.setDragAndDropConfig?.(webvmConfig.display.dragAndDrop);
     if (hasWindow) {
       readyDismissed = false;
       dismissOverlay();
@@ -696,8 +703,15 @@ export function setupKioskController(
       "shadow-claw-x11-window",
     ) as {
       setKioskConfig?: (cfg: X11KioskConfig | null) => void;
+      setDragAndDropConfig?: (
+        cfg: NormalizedSiteConfigWebVM["display"]["dragAndDrop"],
+      ) => void;
+      setKeyboardConfig?: (
+        cfg: NormalizedSiteConfigWebVM["display"]["keyboard"],
+      ) => void;
     } | null;
     existingX11Host?.setKioskConfig?.(buildX11KioskConfig(webvmConfig, true));
+    existingX11Host?.setDragAndDropConfig?.(webvmConfig.display.dragAndDrop);
   }
 
   orchestrator?.events?.on?.("vm-kiosk-stage", onKioskStage);

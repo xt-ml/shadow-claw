@@ -3,7 +3,18 @@ import type { VMX11ConnectionPayload } from "../../../subsystems/worker/types.js
 import type {
   ShadowClawX11Window,
   X11KioskConfig,
+  X11StageFilesHandler,
 } from "../../shadow-claw-x11-window/shadow-claw-x11-window.js";
+import type {
+  NormalizedWebVMDragAndDrop,
+  NormalizedWebVMKeyboard,
+} from "../../../utils/webvm-config.js";
+
+export interface OrchestratorX11ConnectionOptions {
+  dragAndDropConfig?: NormalizedWebVMDragAndDrop | null;
+  keyboardConfig?: NormalizedWebVMKeyboard | null;
+  stageFilesHandler?: X11StageFilesHandler | null;
+}
 
 export async function handleOrchestratorX11Connection(
   shadowRoot: ShadowRoot | null,
@@ -11,6 +22,7 @@ export async function handleOrchestratorX11Connection(
   loadComponent: (name: string) => Promise<void> = ensureComponentLoaded,
   backdropEnabled?: boolean,
   kioskConfig?: X11KioskConfig | null,
+  options?: OrchestratorX11ConnectionOptions,
 ): Promise<void> {
   const port = payload?.port;
   if (!shadowRoot || !port) {
@@ -42,6 +54,18 @@ export async function handleOrchestratorX11Connection(
 
   if (kioskConfig !== undefined) {
     x11Host.setKioskConfig?.(kioskConfig);
+  }
+
+  if (options?.dragAndDropConfig !== undefined) {
+    x11Host.setDragAndDropConfig?.(options.dragAndDropConfig);
+  }
+
+  if (options?.keyboardConfig !== undefined) {
+    x11Host.setKeyboardConfig?.(options.keyboardConfig);
+  }
+
+  if (options?.stageFilesHandler !== undefined) {
+    x11Host.setStageFilesHandler?.(options.stageFilesHandler);
   }
 
   x11Host.attachConnection?.(port);

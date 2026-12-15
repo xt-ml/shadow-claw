@@ -139,6 +139,7 @@ jest.unstable_mockModule("../core/orchestrator/utils/operations/vm.js", () => ({
   setVMBootHost: jest.fn(),
   setVMBootMode: jest.fn(),
   setVMNetworkRelayURL: jest.fn(),
+  stageFilesToVM: jest.fn(),
   startWebVMKiosk: jest.fn(),
   syncTerminalWorkspace: mockSyncTerminalWorkspace,
 }));

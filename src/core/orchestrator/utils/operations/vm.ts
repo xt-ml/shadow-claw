@@ -21,6 +21,11 @@ import {
 } from "../../../../shell/x11-guest-helper.js";
 import type { ShadowClawDatabase } from "../../../../db/db.js";
 import type { VMBootMode, VMEngine } from "../../../../shell/vm.js";
+import type {
+  VMStageFileInput,
+  VMStagedFileResult,
+} from "../../../../shell/vm-stage-files.js";
+import type { X11KeyboardRuntimeOverrides } from "../../../../utils/webvm-config.js";
 import type { OrchestratorState } from "../../orchestrator-state.js";
 
 type SetConfigFn = (
@@ -364,6 +369,78 @@ export async function setVMX11Backdrop(
   state.events?.emit?.("vm-x11-backdrop-change", { enabled: normalized });
 }
 
+function normalizeKeyboardOverrideChoice<T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+): string {
+  return typeof value === "string" &&
+    (allowed as readonly string[]).includes(value)
+    ? value
+    : "";
+}
+
+export async function setVMX11KeyboardConfig(
+  state: Pick<OrchestratorState, "events">,
+  db: ShadowClawDatabase,
+  overrides: X11KeyboardRuntimeOverrides,
+  _setConfig: SetConfigFn = _defaultSetConfig,
+): Promise<X11KeyboardRuntimeOverrides> {
+  const normalized: X11KeyboardRuntimeOverrides = {
+    virtualKeyboard: normalizeKeyboardOverrideChoice(
+      overrides.virtualKeyboard,
+      ["auto", "system", "builtin", "off"],
+    ),
+    showToggleButton: normalizeKeyboardOverrideChoice(
+      overrides.showToggleButton,
+      ["auto", "always", "never"],
+    ),
+    showToolbar: normalizeKeyboardOverrideChoice(overrides.showToolbar, [
+      "auto",
+      "always",
+      "never",
+    ]),
+    layout: typeof overrides.layout === "string" ? overrides.layout.trim() : "",
+  };
+
+  await _setConfig(
+    db,
+    CONFIG_KEYS.VM_X11_KEYBOARD_MODE,
+    normalized.virtualKeyboard ?? "",
+  );
+  await _setConfig(
+    db,
+    CONFIG_KEYS.VM_X11_KEYBOARD_TOGGLE_BUTTON,
+    normalized.showToggleButton ?? "",
+  );
+  await _setConfig(
+    db,
+    CONFIG_KEYS.VM_X11_KEYBOARD_TOOLBAR,
+    normalized.showToolbar ?? "",
+  );
+  await _setConfig(
+    db,
+    CONFIG_KEYS.VM_X11_KEYBOARD_LAYOUT,
+    normalized.layout ?? "",
+  );
+
+  state.events?.emit?.("vm-x11-keyboard-change", { overrides: normalized });
+  return normalized;
+}
+
+export function toggleVMX11Keyboard(state: Pick<OrchestratorState, "events">): {
+  handled: boolean;
+  open: boolean;
+} {
+  const result = { handled: false, open: false };
+  state.events?.emit?.("vm-x11-keyboard-toggle", {
+    onResult: (open: boolean) => {
+      result.handled = true;
+      result.open = Boolean(open);
+    },
+  });
+  return result;
+}
+
 export async function setVMSoundEnabled(
   state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
   db: ShadowClawDatabase,
@@ -488,5 +565,118 @@ export function respondX11Request(
       typeof error === "string" && error.length > 0
         ? { id, error }
         : { id, result },
+  });
+}
+
+const DEFAULT_STAGE_FILES_TIMEOUT_MS = 60_000;
+let stageFilesSeq = 0;
+
+export async function stageFilesToVM(
+  state: Pick<
+    OrchestratorState,
+    "agentWorker" | "ensureWorkerReady" | "events"
+  >,
+  options: {
+    files: VMStageFileInput[];
+    groupId?: string;
+    stagingDir?: string;
+    persistToWorkspace?: boolean;
+    maxFileBytes?: number;
+    maxTotalBytes?: number;
+    maxFilesPerDrop?: number;
+    timeoutMs?: number;
+  },
+): Promise<VMStagedFileResult[]> {
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+  if (!state.agentWorker) {
+    throw new Error("VM worker is not available.");
+  }
+
+  const requestId = `stage-${Date.now()}-${++stageFilesSeq}`;
+  const timeoutMs =
+    typeof options.timeoutMs === "number" && options.timeoutMs > 0
+      ? options.timeoutMs
+      : DEFAULT_STAGE_FILES_TIMEOUT_MS;
+
+  const transferables: ArrayBuffer[] = [];
+  const wireFiles = options.files.map((file) => {
+    const view = file.bytes;
+    const isExactBuffer =
+      view.byteOffset === 0 && view.byteLength === view.buffer.byteLength;
+    const copy = isExactBuffer
+      ? (view.buffer as ArrayBuffer).slice(0)
+      : view.slice().buffer;
+    transferables.push(copy);
+    return {
+      name: file.name,
+      buffer: copy,
+      ...(file.mimeType ? { mimeType: file.mimeType } : {}),
+    };
+  });
+
+  return new Promise<VMStagedFileResult[]>((resolve, reject) => {
+    let settled = false;
+    const onResult = (payload: any) => {
+      if (settled || !payload || payload.requestId !== requestId) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      state.events?.off?.("vm-stage-files-result", onResult);
+      if (payload.ok) {
+        resolve(Array.isArray(payload.staged) ? payload.staged : []);
+      } else {
+        reject(new Error(payload.error || "Failed to stage files into VM."));
+      }
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      state.events?.off?.("vm-stage-files-result", onResult);
+      reject(
+        new Error(`Timed out staging files into VM after ${timeoutMs}ms.`),
+      );
+    }, timeoutMs);
+
+    state.events?.on?.("vm-stage-files-result", onResult);
+
+    try {
+      state.agentWorker!.postMessage(
+        {
+          type: "vm-stage-files",
+          payload: {
+            requestId,
+            ...(options.groupId ? { groupId: options.groupId } : {}),
+            ...(options.stagingDir ? { stagingDir: options.stagingDir } : {}),
+            ...(typeof options.persistToWorkspace === "boolean"
+              ? { persistToWorkspace: options.persistToWorkspace }
+              : {}),
+            ...(typeof options.maxFileBytes === "number"
+              ? { maxFileBytes: options.maxFileBytes }
+              : {}),
+            ...(typeof options.maxTotalBytes === "number"
+              ? { maxTotalBytes: options.maxTotalBytes }
+              : {}),
+            ...(typeof options.maxFilesPerDrop === "number"
+              ? { maxFilesPerDrop: options.maxFilesPerDrop }
+              : {}),
+            files: wireFiles,
+          },
+        },
+        transferables,
+      );
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        state.events?.off?.("vm-stage-files-result", onResult);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
   });
 }

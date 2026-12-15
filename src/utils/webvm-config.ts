@@ -12,7 +12,118 @@ export type WebVMKioskChrome = "window" | "frameless";
 export type WebVMKioskTitlebarMode = "visible" | "hidden" | "auto-hide";
 export type WebVMKioskTitlebarRevealMode = "edge" | "click";
 export type WebVMKioskTitlebarButton =
-  "audio" | "minimize" | "maximize" | "fullscreen" | "close" | "exit";
+  | "audio"
+  | "minimize"
+  | "maximize"
+  | "fullscreen"
+  | "close"
+  | "exit"
+  | "keyboard"
+  | "import";
+
+export type WebVMDragAndDropMode = "xdnd" | "stage-only" | "off";
+export type WebVMControlVisibilityMode = "auto" | "always" | "never";
+export type WebVMVirtualKeyboardMode = "auto" | "system" | "builtin" | "off";
+
+export interface SiteConfigWebVMDragAndDrop {
+  enabled?: boolean;
+  mode?: WebVMDragAndDropMode;
+  stagingDir?: string;
+  persistToWorkspace?: "auto" | boolean;
+  maxFileBytes?: number;
+  maxTotalBytes?: number;
+  maxFilesPerDrop?: number;
+  allowTextDrop?: boolean;
+  showImportButton?: WebVMControlVisibilityMode;
+}
+
+export interface NormalizedWebVMDragAndDrop {
+  enabled: boolean;
+  mode: WebVMDragAndDropMode;
+  stagingDir: string;
+  persistToWorkspace: boolean;
+  maxFileBytes: number;
+  maxTotalBytes: number;
+  maxFilesPerDrop: number;
+  allowTextDrop: boolean;
+  showImportButton: WebVMControlVisibilityMode;
+}
+
+export interface SiteConfigWebVMKeyboard {
+  virtualKeyboard?: WebVMVirtualKeyboardMode;
+  showToolbar?: WebVMControlVisibilityMode;
+  showToggleButton?: WebVMControlVisibilityMode;
+  unicodeKeymap?: boolean;
+  captureShortcuts?: boolean;
+  layout?: string;
+}
+
+export interface NormalizedWebVMKeyboard {
+  virtualKeyboard: WebVMVirtualKeyboardMode;
+  showToolbar: WebVMControlVisibilityMode;
+  showToggleButton: WebVMControlVisibilityMode;
+  unicodeKeymap: boolean;
+  captureShortcuts: boolean;
+  layout: string;
+}
+
+export interface X11KeyboardRuntimeOverrides {
+  virtualKeyboard?: string | null;
+  showToolbar?: string | null;
+  showToggleButton?: string | null;
+  layout?: string | null;
+}
+
+function parseControlVisibilityOverride(
+  value: unknown,
+): WebVMControlVisibilityMode | undefined {
+  return value === "auto" || value === "always" || value === "never"
+    ? value
+    : undefined;
+}
+
+function parseVirtualKeyboardOverride(
+  value: unknown,
+): WebVMVirtualKeyboardMode | undefined {
+  return value === "auto" ||
+    value === "system" ||
+    value === "builtin" ||
+    value === "off"
+    ? value
+    : undefined;
+}
+
+/**
+ * Merges persisted runtime X11 keyboard overrides (from ShadowClaw Settings)
+ * on top of the active site's normalized `webvm.display.keyboard` config.
+ * Empty/unset overrides inherit the site/default configuration.
+ */
+export function resolveEffectiveX11KeyboardConfig(
+  siteConfig?: Partial<NormalizedWebVMKeyboard> | null,
+  overrides?: X11KeyboardRuntimeOverrides | null,
+): NormalizedWebVMKeyboard {
+  const base = normalizeDisplayKeyboard(siteConfig ?? undefined);
+  if (!overrides) {
+    return base;
+  }
+  const vk = parseVirtualKeyboardOverride(overrides.virtualKeyboard);
+  const showToolbar = parseControlVisibilityOverride(overrides.showToolbar);
+  const showToggleButton = parseControlVisibilityOverride(
+    overrides.showToggleButton,
+  );
+  const layout =
+    typeof overrides.layout === "string" && overrides.layout.trim().length > 0
+      ? overrides.layout.trim()
+      : undefined;
+
+  return {
+    ...base,
+    ...(vk !== undefined ? { virtualKeyboard: vk } : {}),
+    ...(showToolbar !== undefined ? { showToolbar } : {}),
+    ...(showToggleButton !== undefined ? { showToggleButton } : {}),
+    ...(layout !== undefined ? { layout } : {}),
+  };
+}
 
 export interface WebVMKioskTitlebarButtonsConfig {
   audio?: boolean;
@@ -21,6 +132,8 @@ export interface WebVMKioskTitlebarButtonsConfig {
   fullscreen?: boolean;
   close?: boolean;
   exit?: boolean;
+  keyboard?: boolean;
+  import?: boolean;
 }
 
 export interface SiteConfigWebVMKioskTitlebar {
@@ -40,6 +153,8 @@ export interface NormalizedWebVMKioskTitlebarButtons {
   fullscreen: boolean;
   close: boolean;
   exit: boolean;
+  keyboard?: boolean;
+  import?: boolean;
 }
 
 export interface NormalizedWebVMKioskTitlebar {
@@ -194,6 +309,8 @@ export interface SiteConfigWebVM {
     x11?: boolean;
     x11Transport?: "tcp" | "unix";
     x11Backdrop?: boolean;
+    dragAndDrop?: SiteConfigWebVMDragAndDrop;
+    keyboard?: SiteConfigWebVMKeyboard;
   };
   audio?: {
     enabled?: boolean;
@@ -254,6 +371,8 @@ export interface NormalizedSiteConfigWebVM {
     x11: boolean;
     x11Transport: "tcp" | "unix";
     x11Backdrop: boolean;
+    dragAndDrop: NormalizedWebVMDragAndDrop;
+    keyboard: NormalizedWebVMKeyboard;
   };
   audio: {
     enabled: boolean;
@@ -808,6 +927,108 @@ export async function computeWebVMRecipeHash(
 }
 
 const DEFAULT_TITLEBAR_AUTO_HIDE_DELAY_MS = 3000;
+const DEFAULT_DND_STAGING_DIR = "/home/user/drops";
+const DEFAULT_DND_MAX_FILE_BYTES = 100 * 1024 * 1024;
+const MIN_DND_MAX_FILE_BYTES = 1024;
+const MAX_DND_MAX_FILE_BYTES = 512 * 1024 * 1024;
+const DEFAULT_DND_MAX_TOTAL_BYTES = 256 * 1024 * 1024;
+const MAX_DND_MAX_TOTAL_BYTES = 1024 * 1024 * 1024;
+const DEFAULT_DND_MAX_FILES = 50;
+
+function sanitizeDragAndDropStagingDir(rawDir: unknown): string {
+  if (typeof rawDir !== "string") {
+    return DEFAULT_DND_STAGING_DIR;
+  }
+  const trimmed = rawDir.trim().replace(/\0/g, "").replace(/\\/g, "/");
+  if (!trimmed.startsWith("/") || hasPathTraversal(trimmed)) {
+    return DEFAULT_DND_STAGING_DIR;
+  }
+  const normalized = trimmed.replace(/\/+/g, "/").replace(/\/+$/, "") || "/";
+  return normalized === "/" ? DEFAULT_DND_STAGING_DIR : normalized;
+}
+
+function normalizeControlVisibilityMode(
+  raw: unknown,
+  fallback: WebVMControlVisibilityMode = "auto",
+): WebVMControlVisibilityMode {
+  return raw === "auto" || raw === "always" || raw === "never" ? raw : fallback;
+}
+
+function normalizeDisplayDragAndDrop(
+  raw: SiteConfigWebVMDragAndDrop | undefined,
+  workspaceSync: WebVMWorkspaceSyncMode,
+): NormalizedWebVMDragAndDrop {
+  const rawMode = raw?.mode;
+  const parsedMode: WebVMDragAndDropMode =
+    rawMode === "xdnd" || rawMode === "stage-only" || rawMode === "off"
+      ? rawMode
+      : "xdnd";
+  const enabled =
+    typeof raw?.enabled === "boolean" ? raw.enabled : parsedMode !== "off";
+  const mode: WebVMDragAndDropMode = !enabled ? "off" : parsedMode;
+
+  const maxFileBytes =
+    typeof raw?.maxFileBytes === "number" && Number.isFinite(raw.maxFileBytes)
+      ? Math.max(
+          MIN_DND_MAX_FILE_BYTES,
+          Math.min(MAX_DND_MAX_FILE_BYTES, Math.round(raw.maxFileBytes)),
+        )
+      : DEFAULT_DND_MAX_FILE_BYTES;
+
+  const rawMaxTotal =
+    typeof raw?.maxTotalBytes === "number" && Number.isFinite(raw.maxTotalBytes)
+      ? Math.round(raw.maxTotalBytes)
+      : Math.max(DEFAULT_DND_MAX_TOTAL_BYTES, maxFileBytes);
+  const maxTotalBytes = Math.max(
+    maxFileBytes,
+    Math.min(MAX_DND_MAX_TOTAL_BYTES, rawMaxTotal),
+  );
+
+  const maxFilesPerDrop =
+    typeof raw?.maxFilesPerDrop === "number" &&
+    Number.isFinite(raw.maxFilesPerDrop)
+      ? Math.max(1, Math.min(200, Math.round(raw.maxFilesPerDrop)))
+      : DEFAULT_DND_MAX_FILES;
+
+  const persistToWorkspace =
+    typeof raw?.persistToWorkspace === "boolean"
+      ? raw.persistToWorkspace
+      : workspaceSync !== "off";
+
+  return {
+    enabled,
+    mode,
+    stagingDir: sanitizeDragAndDropStagingDir(raw?.stagingDir),
+    persistToWorkspace,
+    maxFileBytes,
+    maxTotalBytes,
+    maxFilesPerDrop,
+    allowTextDrop: raw?.allowTextDrop !== false,
+    showImportButton: normalizeControlVisibilityMode(raw?.showImportButton),
+  };
+}
+
+function normalizeDisplayKeyboard(
+  raw: SiteConfigWebVMKeyboard | undefined,
+): NormalizedWebVMKeyboard {
+  const vk = raw?.virtualKeyboard;
+  const virtualKeyboard: WebVMVirtualKeyboardMode =
+    vk === "auto" || vk === "system" || vk === "builtin" || vk === "off"
+      ? vk
+      : "auto";
+  const rawLayout =
+    typeof raw?.layout === "string" && raw.layout.trim().length > 0
+      ? raw.layout.trim()
+      : "en";
+  return {
+    virtualKeyboard,
+    showToolbar: normalizeControlVisibilityMode(raw?.showToolbar),
+    showToggleButton: normalizeControlVisibilityMode(raw?.showToggleButton),
+    unicodeKeymap: raw?.unicodeKeymap !== false,
+    captureShortcuts: raw?.captureShortcuts !== false,
+    layout: rawLayout,
+  };
+}
 
 function normalizeKioskTitlebar(options: {
   rawTitlebar:
@@ -888,6 +1109,8 @@ function normalizeKioskTitlebar(options: {
       fullscreen: selected.has("fullscreen"),
       close: selected.has("close"),
       exit: selected.has("exit"),
+      ...(selected.has("keyboard") ? { keyboard: true } : {}),
+      ...(selected.has("import") ? { import: true } : {}),
     };
   } else if (rawButtons && typeof rawButtons === "object") {
     explicitFullscreenTrue = rawButtons.fullscreen === true;
@@ -911,6 +1134,12 @@ function normalizeKioskTitlebar(options: {
           : mode === "hidden"
             ? allowExit
             : false,
+      ...(typeof rawButtons.keyboard === "boolean"
+        ? { keyboard: rawButtons.keyboard }
+        : {}),
+      ...(typeof rawButtons.import === "boolean"
+        ? { import: rawButtons.import }
+        : {}),
     };
   } else {
     buttons = {
@@ -988,6 +1217,8 @@ export function normalizeSiteConfigWebVM(
           x11: true,
           x11Transport: "tcp",
           x11Backdrop: false,
+          dragAndDrop: normalizeDisplayDragAndDrop(undefined, "bidirectional"),
+          keyboard: normalizeDisplayKeyboard(undefined),
         },
         audio: { enabled: true },
         kiosk: {
@@ -1255,6 +1486,11 @@ export function normalizeSiteConfigWebVM(
       x11: x11Enabled,
       x11Transport: rawWebVM.display?.x11Transport === "unix" ? "unix" : "tcp",
       x11Backdrop: Boolean(rawWebVM.display?.x11Backdrop),
+      dragAndDrop: normalizeDisplayDragAndDrop(
+        rawWebVM.display?.dragAndDrop,
+        workspaceSync,
+      ),
+      keyboard: normalizeDisplayKeyboard(rawWebVM.display?.keyboard),
     },
     audio: {
       enabled: audioEnabled,

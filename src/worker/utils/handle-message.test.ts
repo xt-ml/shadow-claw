@@ -145,6 +145,7 @@ describe("handleMessage.js", () => {
       setVMX11EnabledPreference: mockSetVMX11EnabledPreference,
       setVMX11TransportPreference: mockSetVMX11TransportPreference,
       resetUnkernelVMDataDisk: mockResetUnkernelVMDataDisk,
+      stageFilesInVM: jest.fn(),
       subscribeVMBootOutput: mockSubscribeVMBootOutput,
       syncVMWorkspaceFromHost: mockSyncVMWorkspaceFromHost,
       shutdownVM: mockShutdownVM,

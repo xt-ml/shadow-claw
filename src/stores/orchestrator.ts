@@ -7,9 +7,14 @@ import { CONFIG_KEYS, DEFAULT_GROUP_ID } from "../config/config.js";
 import {
   flushTerminalWorkspace,
   relaunchWebVMKiosk,
+  stageFilesToVM,
   startWebVMKiosk,
   syncTerminalWorkspace,
 } from "../core/orchestrator/utils/operations/vm.js";
+import type {
+  VMStageFileInput,
+  VMStagedFileResult,
+} from "../shell/vm-stage-files.js";
 import { applyWebVMSiteConfig } from "./utils/apply-webvm-site-config.js";
 import {
   isKioskModeBypassedByUrl,
@@ -922,6 +927,27 @@ export class OrchestratorStore {
    */
   syncVMWorkspaceToHost() {
     flushTerminalWorkspace(this.orchestrator!, this._activeGroupId.get());
+  }
+
+  /**
+   * Stage browser-dropped or imported files into the running VM guest.
+   */
+  async stageFilesToVM(options: {
+    files: VMStageFileInput[];
+    groupId?: string;
+    stagingDir?: string;
+    persistToWorkspace?: boolean;
+    maxFileBytes?: number;
+    maxTotalBytes?: number;
+    maxFilesPerDrop?: number;
+  }): Promise<VMStagedFileResult[]> {
+    if (!this.orchestrator) {
+      throw new Error("Orchestrator is not initialized.");
+    }
+    return stageFilesToVM(this.orchestrator, {
+      ...options,
+      groupId: options.groupId || this._activeGroupId.get(),
+    });
   }
 
   get tasks() {

@@ -982,6 +982,15 @@ describe("handleWorkerMessage", () => {
       groupId: "g1",
     });
 
+    await send({
+      type: "vm-stage-files-result",
+      payload: { requestId: "req-1", ok: true, staged: [] },
+    });
+    expect(mockOrchestrator.events.emit).toHaveBeenCalledWith(
+      "vm-stage-files-result",
+      { requestId: "req-1", ok: true, staged: [] },
+    );
+
     await send({ type: "vm-terminal-error", payload: { error: "err" } });
     expect(mockOrchestrator.events.emit).toHaveBeenCalledWith(
       "vm-terminal-error",

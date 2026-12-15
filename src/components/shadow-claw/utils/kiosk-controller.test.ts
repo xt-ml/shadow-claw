@@ -616,4 +616,40 @@ describe("kiosk-controller", () => {
     });
     expect(buildX11KioskConfig(webvmConfig, false)).toBeNull();
   });
+
+  it("buildX11KioskConfig preserves explicit keyboard and import titlebar buttons and syncs display configs", () => {
+    const webvmConfig = normalizeSiteConfigWebVM({
+      webvm: {
+        enabled: true,
+        mode: "kiosk",
+        kiosk: {
+          titlebar: {
+            mode: "hidden",
+            buttons: ["maximize", "fullscreen", "keyboard", "import"],
+          },
+        },
+        display: {
+          dragAndDrop: {
+            stagingDir: "/tmp/drops",
+            persistToWorkspace: false,
+          },
+          keyboard: {
+            showToggleButton: "always",
+          },
+        },
+      },
+    })!;
+
+    const cfg = buildX11KioskConfig(webvmConfig, true);
+    expect(cfg?.titlebar?.buttons).toEqual({
+      audio: false,
+      minimize: false,
+      maximize: true,
+      fullscreen: true,
+      close: false,
+      exit: false,
+      keyboard: true,
+      import: true,
+    });
+  });
 });

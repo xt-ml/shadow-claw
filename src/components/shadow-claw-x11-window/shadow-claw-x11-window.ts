@@ -30,11 +30,84 @@ import type {
   X11WindowScreenshotData,
   X11WindowSnapshot,
 } from "../../subsystems/worker/types.js";
-import type { NormalizedWebVMKioskTitlebar } from "../../utils/webvm-config.js";
+import type {
+  NormalizedWebVMDragAndDrop,
+  NormalizedWebVMKeyboard,
+  NormalizedWebVMKioskTitlebar,
+} from "../../utils/webvm-config.js";
+import type {
+  VMStageFileInput,
+  VMStagedFileResult,
+} from "../../shell/vm-stage-files.js";
+import { X11XdndBridge } from "./utils/x11-xdnd-bridge.js";
+import {
+  X11InputProxy,
+  shouldPreventX11BrowserShortcut,
+} from "./utils/x11-input-proxy.js";
+import { X11OnScreenKeyboard } from "./utils/x11-osk.js";
 import { getSharedAudioHost } from "../../utils/audio.js";
 import { effect } from "../../utils/signals.js";
 import shadowClawX11WindowStyles from "./shadow-claw-x11-window.css" with { type: "css" };
 import shadowClawX11WindowTemplate from "./shadow-claw-x11-window.html" with { type: "html" };
+
+export type X11StageFilesHandler = (options: {
+  files: VMStageFileInput[];
+  stagingDir?: string;
+  persistToWorkspace?: boolean;
+  maxFileBytes?: number;
+  maxTotalBytes?: number;
+  maxFilesPerDrop?: number;
+}) => Promise<VMStagedFileResult[]>;
+
+const DEFAULT_DRAG_AND_DROP_CONFIG: NormalizedWebVMDragAndDrop = {
+  enabled: true,
+  mode: "xdnd",
+  stagingDir: "/home/user/drops",
+  persistToWorkspace: false,
+  maxFileBytes: 100 * 1024 * 1024,
+  maxTotalBytes: 256 * 1024 * 1024,
+  maxFilesPerDrop: 50,
+  allowTextDrop: true,
+  showImportButton: "auto",
+};
+
+const DEFAULT_KEYBOARD_CONFIG: NormalizedWebVMKeyboard = {
+  virtualKeyboard: "auto",
+  showToolbar: "auto",
+  showToggleButton: "auto",
+  unicodeKeymap: true,
+  captureShortcuts: true,
+  layout: "en",
+};
+
+async function readFileAsUint8Array(file: File): Promise<Uint8Array> {
+  if (typeof file.arrayBuffer === "function") {
+    return new Uint8Array(await file.arrayBuffer());
+  }
+  if (typeof Response === "function") {
+    try {
+      return new Uint8Array(await new Response(file).arrayBuffer());
+    } catch {
+      /* fallback to FileReader */
+    }
+  }
+  if (typeof FileReader === "function") {
+    return await new Promise<Uint8Array>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        resolve(
+          reader.result instanceof ArrayBuffer
+            ? new Uint8Array(reader.result)
+            : new Uint8Array(0),
+        );
+      };
+      reader.onerror = () =>
+        reject(reader.error ?? new Error("Failed reading file"));
+      reader.readAsArrayBuffer(file);
+    });
+  }
+  return new Uint8Array(0);
+}
 
 const { XServer } = xserverPkg;
 const { MessagePortStream } = messagePortPkg;
@@ -91,6 +164,8 @@ interface DialogEntry {
   titleEl?: HTMLHeadingElement;
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D | null;
+  importBtn?: HTMLButtonElement;
+  keyboardBtn?: HTMLButtonElement;
   audioBtn?: HTMLButtonElement;
   minBtn?: HTMLButtonElement;
   maxBtn?: HTMLButtonElement;
@@ -99,6 +174,8 @@ interface DialogEntry {
   exitBtn?: HTMLButtonElement;
   kioskPill?: HTMLDivElement;
   pillReveal?: HTMLButtonElement;
+  pillImportBtn?: HTMLButtonElement;
+  pillKeyboardBtn?: HTMLButtonElement;
   pillAudioBtn?: HTMLButtonElement;
   pillMinBtn?: HTMLButtonElement;
   pillMaxBtn?: HTMLButtonElement;
@@ -106,6 +183,16 @@ interface DialogEntry {
   pillCloseBtn?: HTMLButtonElement;
   pillExitBtn?: HTMLButtonElement;
   revealZone?: HTMLDivElement;
+  inputProxy?: X11InputProxy;
+  osk?: X11OnScreenKeyboard;
+  oskArmed?: boolean;
+  oskActivitySinceArm?: boolean;
+  oskFallbackTimer?: ReturnType<typeof setTimeout> | null;
+  dropOverlay?: HTMLDivElement;
+  dropOverlayText?: HTMLSpanElement;
+  dropNotice?: HTMLDivElement;
+  dropNoticeTimer?: ReturnType<typeof setTimeout> | null;
+  fileInput?: HTMLInputElement;
   autoHideTimer?: ReturnType<typeof setTimeout> | null;
   autoHideCleanup?: (() => void) | null;
   pillAutoHideTimer?: ReturnType<typeof setTimeout> | null;
@@ -130,11 +217,22 @@ export class ShadowClawX11Window extends ShadowClawElement {
   private server:
     (XServerLike & { addClientStream?: (s: unknown) => unknown }) | null = null;
   private presenter: RootlessX11Presenter | null = null;
+  private xdndBridge: X11XdndBridge | null = null;
   private readonly dialogs = new Map<number, DialogEntry>();
   private cascadeIndex = 0;
   private activeWindowId: number | null = null;
   private documentPointerCleanup: (() => void) | null = null;
+  private windowBlurCleanup: (() => void) | null = null;
+  private viewportInsetCleanup: (() => void) | null = null;
+  private nativeKeyboardOpen = false;
   private kioskConfig: X11KioskConfig | null = null;
+  private dragAndDropConfig: NormalizedWebVMDragAndDrop = {
+    ...DEFAULT_DRAG_AND_DROP_CONFIG,
+  };
+  private keyboardConfig: NormalizedWebVMKeyboard = {
+    ...DEFAULT_KEYBOARD_CONFIG,
+  };
+  private stageFilesHandler: X11StageFilesHandler | null = null;
 
   constructor() {
     super();
@@ -161,6 +259,70 @@ export class ShadowClawX11Window extends ShadowClawElement {
     this.kioskConfig = config && config.enabled ? { ...config } : null;
     this.toggleAttribute("data-kiosk", Boolean(this.kioskConfig));
     this.syncKioskWindows();
+  }
+
+  setDragAndDropConfig(
+    config: Partial<NormalizedWebVMDragAndDrop> | null,
+  ): void {
+    this.dragAndDropConfig = {
+      ...DEFAULT_DRAG_AND_DROP_CONFIG,
+      ...(config ?? {}),
+    };
+    this.syncEntryFeatureControls();
+  }
+
+  setKeyboardConfig(config: Partial<NormalizedWebVMKeyboard> | null): void {
+    this.keyboardConfig = {
+      ...DEFAULT_KEYBOARD_CONFIG,
+      ...(config ?? {}),
+    };
+    this.presenter?.setUnicodeKeymapEnabled(this.keyboardConfig.unicodeKeymap);
+    for (const entry of this.dialogs.values()) {
+      entry.inputProxy?.setCaptureShortcuts(
+        this.keyboardConfig.captureShortcuts,
+      );
+      entry.osk?.setLayout(this.keyboardConfig.layout);
+    }
+    this.syncEntryFeatureControls();
+  }
+
+  setStageFilesHandler(handler: X11StageFilesHandler | null): void {
+    this.stageFilesHandler = handler;
+  }
+
+  hasOpenNormalWindow(): boolean {
+    return Array.from(this.dialogs.values()).some((e) => !e.isPopup);
+  }
+
+  toggleVirtualKeyboard(windowId?: number): boolean {
+    const entry =
+      (windowId !== undefined ? this.dialogs.get(windowId) : undefined) ??
+      (this.activeWindowId !== null
+        ? this.dialogs.get(this.activeWindowId)
+        : undefined) ??
+      Array.from(this.dialogs.values()).find((e) => !e.isPopup);
+    if (!entry || entry.isPopup) {
+      return false;
+    }
+    if (entry.mode === "minimized") {
+      this.setWindowMode(entry, entry.restoreModeAfterMinimize);
+    }
+    this.bringToFront(entry.dialog, entry.windowId);
+    return this.toggleEntryKeyboard(entry);
+  }
+
+  openImportPicker(windowId?: number): boolean {
+    const entry =
+      (windowId !== undefined ? this.dialogs.get(windowId) : undefined) ??
+      (this.activeWindowId !== null
+        ? this.dialogs.get(this.activeWindowId)
+        : undefined) ??
+      Array.from(this.dialogs.values()).find((e) => !e.isPopup);
+    if (!entry || entry.isPopup || !this.dragAndDropConfig.enabled) {
+      return false;
+    }
+    entry.fileInput?.click();
+    return true;
   }
 
   focusKioskWindow(): void {
@@ -507,11 +669,393 @@ export class ShadowClawX11Window extends ShadowClawElement {
     }
   }
 
+  private isTouchOrNarrowViewport(): boolean {
+    if (typeof window === "undefined") {
+      return false;
+    }
+    const coarse =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(pointer: coarse)").matches;
+    const touchPoints =
+      typeof navigator !== "undefined" && (navigator.maxTouchPoints ?? 0) > 0;
+    const narrow =
+      typeof window.innerWidth === "number" &&
+      window.innerWidth > 0 &&
+      window.innerWidth <= 900;
+    return coarse || touchPoints || narrow;
+  }
+
+  private computeEntryFeatureButtons(entry: DialogEntry): {
+    showImport: boolean;
+    showKeyboard: boolean;
+  } {
+    const touchOrNarrow = this.isTouchOrNarrowViewport();
+    if (entry.isKioskPrimary && this.kioskConfig?.enabled) {
+      const tb = this.resolveEntryTitlebar();
+      const showImport = Boolean(
+        this.dragAndDropConfig.enabled &&
+        this.dragAndDropConfig.showImportButton !== "never" &&
+        (tb.buttons.import === true ||
+          (tb.buttons.import === undefined &&
+            this.dragAndDropConfig.showImportButton === "always")),
+      );
+      const showKeyboard = Boolean(
+        this.keyboardConfig.virtualKeyboard !== "off" &&
+        this.keyboardConfig.showToggleButton !== "never" &&
+        (this.keyboardConfig.showToggleButton === "always" ||
+          (tb.buttons.keyboard !== false &&
+            (tb.buttons.keyboard === true ||
+              (this.keyboardConfig.showToggleButton === "auto" &&
+                touchOrNarrow)))),
+      );
+      return { showImport, showKeyboard };
+    }
+
+    const showImport = Boolean(
+      this.dragAndDropConfig.enabled &&
+      this.dragAndDropConfig.showImportButton !== "never",
+    );
+    const showKeyboard = Boolean(
+      this.keyboardConfig.virtualKeyboard !== "off" &&
+      this.keyboardConfig.showToggleButton !== "never",
+    );
+    return { showImport, showKeyboard };
+  }
+
+  private syncEntryFeatureControls(): void {
+    for (const entry of this.dialogs.values()) {
+      if (entry.isPopup) continue;
+      if (entry.isKioskPrimary && this.kioskConfig?.enabled) {
+        this.applyKioskStateToEntry(entry, true);
+        continue;
+      }
+      const { showImport, showKeyboard } =
+        this.computeEntryFeatureButtons(entry);
+      if (entry.importBtn) entry.importBtn.hidden = !showImport;
+      if (entry.keyboardBtn) entry.keyboardBtn.hidden = !showKeyboard;
+    }
+  }
+
+  private armEntryKeyboard(entry: DialogEntry): void {
+    if (this.keyboardConfig.virtualKeyboard === "off") {
+      return;
+    }
+    entry.oskArmed = true;
+    entry.oskActivitySinceArm = false;
+    if (entry.oskFallbackTimer) {
+      clearTimeout(entry.oskFallbackTimer);
+      entry.oskFallbackTimer = null;
+    }
+    entry.dialog.classList.add("x11-dialog--osk-open");
+    entry.keyboardBtn?.setAttribute("aria-pressed", "true");
+    entry.pillKeyboardBtn?.setAttribute("aria-pressed", "true");
+    entry.osk?.setToolbarVisible(this.keyboardConfig.showToolbar !== "never");
+
+    if (this.keyboardConfig.virtualKeyboard === "builtin") {
+      entry.osk?.setBuiltInKeyboardVisible(true);
+      this.announceStatus("Built-in X11 keyboard shown");
+      return;
+    }
+
+    entry.inputProxy?.focus();
+    if (this.keyboardConfig.virtualKeyboard === "auto") {
+      entry.oskFallbackTimer = setTimeout(() => {
+        entry.oskFallbackTimer = null;
+        if (!entry.oskArmed) {
+          return;
+        }
+        if (!this.nativeKeyboardOpen && !entry.oskActivitySinceArm) {
+          entry.osk?.setBuiltInKeyboardVisible(true);
+          this.announceStatus("Built-in X11 keyboard shown");
+        }
+      }, 400);
+    }
+    this.announceStatus("X11 keyboard active");
+  }
+
+  private dismissEntryKeyboard(entry: DialogEntry): void {
+    if (entry.oskFallbackTimer) {
+      clearTimeout(entry.oskFallbackTimer);
+      entry.oskFallbackTimer = null;
+    }
+    entry.oskArmed = false;
+    entry.oskActivitySinceArm = false;
+    entry.osk?.clearAllModifiers();
+    entry.osk?.setBuiltInKeyboardVisible(false);
+    entry.osk?.setToolbarVisible(false);
+    entry.inputProxy?.blur();
+    entry.dialog.classList.remove("x11-dialog--osk-open");
+    entry.keyboardBtn?.setAttribute("aria-pressed", "false");
+    entry.pillKeyboardBtn?.setAttribute("aria-pressed", "false");
+    this.announceStatus("X11 keyboard hidden");
+  }
+
+  private toggleEntryKeyboard(entry: DialogEntry): boolean {
+    if (entry.oskArmed) {
+      this.dismissEntryKeyboard(entry);
+      return false;
+    }
+    this.armEntryKeyboard(entry);
+    return true;
+  }
+
+  private hideDropNotice(entry: DialogEntry): void {
+    if (entry.dropNoticeTimer) {
+      clearTimeout(entry.dropNoticeTimer);
+      entry.dropNoticeTimer = null;
+    }
+    if (entry.dropNotice) {
+      entry.dropNotice.hidden = true;
+      entry.dropNotice.innerHTML = "";
+    }
+  }
+
+  private showDropNotice(
+    entry: DialogEntry,
+    staged: Array<{ originalName: string; guestPath: string }>,
+    titleText?: string,
+  ): void {
+    if (!entry.dropNotice) {
+      return;
+    }
+    this.hideDropNotice(entry);
+    const paths = staged.map((s) => s.guestPath);
+    const primaryPath = paths[0] ?? this.dragAndDropConfig.stagingDir;
+    const summaryText =
+      titleText ??
+      (paths.length === 1
+        ? `Saved inside guest at `
+        : `Saved ${paths.length} files inside guest (${this.dragAndDropConfig.stagingDir}): `);
+
+    const msgSpan = document.createElement("span");
+    msgSpan.className = "x11-dialog__drop-notice-msg";
+    msgSpan.textContent = summaryText;
+
+    const codeEl = document.createElement("code");
+    codeEl.className = "x11-dialog__drop-notice-path";
+    codeEl.textContent = paths.length === 1 ? primaryPath : paths.join(", ");
+    msgSpan.appendChild(codeEl);
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "x11-dialog__drop-notice-btn";
+    copyBtn.dataset.action = "copy-drop-path";
+    copyBtn.textContent = "Copy path";
+    copyBtn.addEventListener("click", () => {
+      const value = paths.join("\n");
+      void navigator?.clipboard?.writeText?.(value).catch(() => {});
+      copyBtn.textContent = "Copied";
+      this.announceStatus(`Copied ${primaryPath}`);
+    });
+
+    const dismissBtn = document.createElement("button");
+    dismissBtn.type = "button";
+    dismissBtn.className = "x11-dialog__drop-notice-btn";
+    dismissBtn.dataset.action = "dismiss-drop-notice";
+    dismissBtn.textContent = "Dismiss";
+    dismissBtn.addEventListener("click", () => this.hideDropNotice(entry));
+
+    entry.dropNotice.append(msgSpan, copyBtn, dismissBtn);
+    entry.dropNotice.hidden = false;
+
+    entry.dropNoticeTimer = setTimeout(() => {
+      this.hideDropNotice(entry);
+    }, 10_000);
+  }
+
+  private canvasClientCoords(
+    entry: DialogEntry,
+    clientX: number,
+    clientY: number,
+  ): { localX: number; localY: number; rootX: number; rootY: number } {
+    const rect = entry.canvas.getBoundingClientRect();
+    const sx = rect.width > 0 ? entry.canvas.width / rect.width : 1;
+    const sy = rect.height > 0 ? entry.canvas.height / rect.height : 1;
+    const localX = Math.max(0, Math.round((clientX - rect.left) * sx));
+    const localY = Math.max(0, Math.round((clientY - rect.top) * sy));
+    const winInfo = this.presenter?.getWindowInfo(entry.windowId);
+    const rootX = (winInfo?.x ?? 0) + localX;
+    const rootY = (winInfo?.y ?? 0) + localY;
+    return { localX, localY, rootX, rootY };
+  }
+
+  private async handleDropOrImportFiles(
+    entry: DialogEntry,
+    files: File[],
+    localX: number,
+    localY: number,
+    rootX: number,
+    rootY: number,
+  ): Promise<void> {
+    if (files.length === 0 || !this.dragAndDropConfig.enabled) {
+      return;
+    }
+    if (!this.stageFilesHandler) {
+      this.showDropNotice(
+        entry,
+        files.map((f) => ({
+          originalName: f.name,
+          guestPath: `${this.dragAndDropConfig.stagingDir.replace(/\/+$/, "")}/${f.name}`,
+        })),
+        "Drop staging requires an active VM session. Target path: ",
+      );
+      this.announceStatus("Drop staging unavailable without an active VM.");
+      return;
+    }
+
+    try {
+      const prepared = await Promise.all(
+        files.map(async (f) => ({
+          name: f.name,
+          bytes: await readFileAsUint8Array(f),
+          ...(f.type ? { mimeType: f.type } : {}),
+        })),
+      );
+      const staged = await this.stageFilesHandler({
+        files: prepared,
+        stagingDir: this.dragAndDropConfig.stagingDir,
+        persistToWorkspace: this.dragAndDropConfig.persistToWorkspace,
+        maxFileBytes: this.dragAndDropConfig.maxFileBytes,
+        maxTotalBytes: this.dragAndDropConfig.maxTotalBytes,
+        maxFilesPerDrop: this.dragAndDropConfig.maxFilesPerDrop,
+      });
+
+      const tryXdnd =
+        this.dragAndDropConfig.mode === "xdnd" &&
+        this.xdndBridge?.isWindowXdndAware(entry.windowId);
+
+      if (tryXdnd && this.xdndBridge) {
+        const res = await this.xdndBridge.drop(
+          entry.windowId,
+          rootX,
+          rootY,
+          { uris: staged.map((s) => s.uri) },
+          localX,
+          localY,
+        );
+        if (res.accepted || res.finished) {
+          this.announceStatus(
+            `Dropped ${staged.length} file${staged.length === 1 ? "" : "s"} into ${entry.title || "X11 app"}`,
+          );
+          return;
+        }
+      }
+
+      if (this.dragAndDropConfig.mode !== "off") {
+        this.showDropNotice(entry, staged);
+        this.announceStatus(
+          `Saved ${staged.length} file${staged.length === 1 ? "" : "s"} to ${staged[0]?.guestPath ?? this.dragAndDropConfig.stagingDir}`,
+        );
+      } else {
+        this.announceStatus("Target X11 window does not accept file drops.");
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Failed to stage dropped files";
+      this.showDropNotice(
+        entry,
+        [{ originalName: "", guestPath: msg }],
+        "Drop failed: ",
+      );
+      this.announceStatus(msg);
+    }
+  }
+
+  private installGlobalKeyboardAndViewportListeners(): void {
+    this.windowBlurCleanup?.();
+    this.viewportInsetCleanup?.();
+
+    const onWindowBlur = () => {
+      this.presenter?.releaseAllPressedKeys();
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        this.presenter?.releaseAllPressedKeys();
+      }
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("blur", onWindowBlur);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    this.windowBlurCleanup = () => {
+      if (typeof window !== "undefined") {
+        window.removeEventListener("blur", onWindowBlur);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
+
+    const updateKeyboardInset = () => {
+      let inset = 0;
+      const vk =
+        typeof navigator !== "undefined"
+          ? (
+              navigator as Navigator & {
+                virtualKeyboard?: {
+                  overlaysContent?: boolean;
+                  boundingRect?: DOMRectReadOnly;
+                  addEventListener?: (t: string, cb: () => void) => void;
+                  removeEventListener?: (t: string, cb: () => void) => void;
+                };
+              }
+            ).virtualKeyboard
+          : undefined;
+      if (
+        vk?.overlaysContent &&
+        vk.boundingRect &&
+        vk.boundingRect.height > 0
+      ) {
+        inset = Math.round(vk.boundingRect.height);
+      } else if (typeof window !== "undefined" && window.visualViewport) {
+        const vv = window.visualViewport;
+        inset = Math.max(
+          0,
+          Math.round(window.innerHeight - vv.height - (vv.offsetTop ?? 0)),
+        );
+      }
+      this.nativeKeyboardOpen = inset > 80;
+      if (inset > 0) {
+        this.style.setProperty("--x11-keyboard-inset", `${inset}px`);
+      } else {
+        this.style.removeProperty("--x11-keyboard-inset");
+      }
+    };
+
+    const vv =
+      typeof window !== "undefined" ? window.visualViewport : undefined;
+    const vk =
+      typeof navigator !== "undefined"
+        ? (
+            navigator as Navigator & {
+              virtualKeyboard?: {
+                addEventListener?: (t: string, cb: () => void) => void;
+                removeEventListener?: (t: string, cb: () => void) => void;
+              };
+            }
+          ).virtualKeyboard
+        : undefined;
+
+    vv?.addEventListener("resize", updateKeyboardInset);
+    vv?.addEventListener("scroll", updateKeyboardInset);
+    vk?.addEventListener?.("geometrychange", updateKeyboardInset);
+    this.viewportInsetCleanup = () => {
+      vv?.removeEventListener("resize", updateKeyboardInset);
+      vv?.removeEventListener("scroll", updateKeyboardInset);
+      vk?.removeEventListener?.("geometrychange", updateKeyboardInset);
+      this.nativeKeyboardOpen = false;
+      this.style.removeProperty("--x11-keyboard-inset");
+    };
+  }
+
   private applyKioskStateToEntry(entry: DialogEntry, isPrimary: boolean): void {
     if (entry.isPopup) {
       return;
     }
     entry.isKioskPrimary = isPrimary;
+    const { showImport, showKeyboard } = this.computeEntryFeatureButtons(entry);
     if (isPrimary) {
       entry.dialog.dataset.kioskPrimary = "true";
       const tb = this.resolveEntryTitlebar();
@@ -519,6 +1063,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
       const autoHideBar = tb.mode === "auto-hide";
       const revealOnEdge = tb.revealOn !== "click" && tb.revealOnEdge !== false;
       const anyButtonEnabled =
+        showImport ||
+        showKeyboard ||
         tb.buttons.audio ||
         tb.buttons.minimize ||
         tb.buttons.maximize ||
@@ -534,6 +1080,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
       if (entry.titleEl) {
         entry.titleEl.textContent = tb.title || entry.title;
       }
+      if (entry.importBtn) entry.importBtn.hidden = !showImport;
+      if (entry.keyboardBtn) entry.keyboardBtn.hidden = !showKeyboard;
       if (entry.audioBtn) entry.audioBtn.hidden = !tb.buttons.audio;
       if (entry.minBtn) entry.minBtn.hidden = !tb.buttons.minimize;
       if (entry.maxBtn) entry.maxBtn.hidden = !tb.buttons.maximize;
@@ -545,6 +1093,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
       }
       if (entry.kioskPill) {
         entry.kioskPill.hidden = !frameless || !anyButtonEnabled;
+        if (entry.pillImportBtn) entry.pillImportBtn.hidden = !showImport;
+        if (entry.pillKeyboardBtn) entry.pillKeyboardBtn.hidden = !showKeyboard;
         if (entry.pillAudioBtn) entry.pillAudioBtn.hidden = !tb.buttons.audio;
         if (entry.pillMinBtn) entry.pillMinBtn.hidden = !tb.buttons.minimize;
         if (entry.pillMaxBtn) entry.pillMaxBtn.hidden = !tb.buttons.maximize;
@@ -571,6 +1121,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
       entry.dialog.classList.remove("x11-dialog--kiosk-frameless");
       entry.dialog.classList.remove("x11-dialog--kiosk-titlebar-autohide");
       if (entry.titleEl) entry.titleEl.textContent = entry.title;
+      if (entry.importBtn) entry.importBtn.hidden = !showImport;
+      if (entry.keyboardBtn) entry.keyboardBtn.hidden = !showKeyboard;
       if (entry.audioBtn) entry.audioBtn.hidden = true;
       if (entry.minBtn) entry.minBtn.hidden = false;
       if (entry.maxBtn) entry.maxBtn.hidden = false;
@@ -645,6 +1197,9 @@ export class ShadowClawX11Window extends ShadowClawElement {
       onWindowClose: (windowId) => this.handleWindowClose(windowId),
       getCanvasContext: (windowId) => this.dialogs.get(windowId)?.ctx ?? null,
     });
+    this.presenter.setUnicodeKeymapEnabled(this.keyboardConfig.unicodeKeymap);
+    this.xdndBridge = new X11XdndBridge(server);
+    this.installGlobalKeyboardAndViewportListeners();
   }
 
   listWindows(): X11WindowSnapshot[] {
@@ -1550,8 +2105,15 @@ export class ShadowClawX11Window extends ShadowClawElement {
     canvas: HTMLCanvasElement;
     onFocusRaise: () => void;
     onEscapeFullscreen?: () => boolean;
+    shouldFocusCanvas?: () => boolean;
   }): () => void {
-    const { windowId, canvas, onFocusRaise, onEscapeFullscreen } = options;
+    const {
+      windowId,
+      canvas,
+      onFocusRaise,
+      onEscapeFullscreen,
+      shouldFocusCanvas,
+    } = options;
     let activeCanvasPointer: { pointerId: number; button: number } | null =
       null;
 
@@ -1588,7 +2150,9 @@ export class ShadowClawX11Window extends ShadowClawElement {
       }
       ev.preventDefault();
       canvas.classList.add("x11-dialog__canvas--pointer-focused");
-      canvas.focus?.({ preventScroll: true });
+      if (!shouldFocusCanvas || shouldFocusCanvas()) {
+        canvas.focus?.({ preventScroll: true });
+      }
       onFocusRaise();
       const button =
         typeof ev.button === "number" && ev.button >= 0 ? ev.button : 0;
@@ -1642,6 +2206,12 @@ export class ShadowClawX11Window extends ShadowClawElement {
         ev.preventDefault();
         ev.stopPropagation();
         return;
+      }
+      if (
+        this.keyboardConfig.captureShortcuts &&
+        shouldPreventX11BrowserShortcut(ev)
+      ) {
+        ev.preventDefault();
       }
       if (this.presenter?.handleKey(ev, true)) {
         ev.preventDefault();
@@ -1832,6 +2402,24 @@ export class ShadowClawX11Window extends ShadowClawElement {
     const controls = document.createElement("div");
     controls.className = "x11-dialog__controls";
 
+    const importBtn = document.createElement("button");
+    importBtn.type = "button";
+    importBtn.className = "x11-dialog__btn";
+    importBtn.dataset.action = "import-file";
+    importBtn.setAttribute("aria-label", "Import file into X11 window");
+    importBtn.title = "Import file";
+    setFloatingWindowControlIcon(importBtn, "import");
+
+    const keyboardBtn = document.createElement("button");
+    keyboardBtn.type = "button";
+    keyboardBtn.className = "x11-dialog__btn";
+    keyboardBtn.dataset.action = "toggle-keyboard";
+    keyboardBtn.setAttribute("aria-label", "Toggle virtual keyboard");
+    keyboardBtn.setAttribute("aria-pressed", "false");
+    keyboardBtn.title = "Virtual keyboard";
+    setFloatingWindowControlIcon(keyboardBtn, "keyboard");
+    keyboardBtn.hidden = true;
+
     const audioBtn = document.createElement("button");
     audioBtn.type = "button";
     audioBtn.className = "x11-dialog__btn";
@@ -1882,7 +2470,16 @@ export class ShadowClawX11Window extends ShadowClawElement {
     setFloatingWindowControlIcon(exitBtn, "restore");
     exitBtn.hidden = true;
 
-    controls.append(audioBtn, minBtn, maxBtn, fsBtn, closeBtn, exitBtn);
+    controls.append(
+      importBtn,
+      keyboardBtn,
+      audioBtn,
+      minBtn,
+      maxBtn,
+      fsBtn,
+      closeBtn,
+      exitBtn,
+    );
     header.append(titleEl, controls);
 
     const revealZone = document.createElement("div");
@@ -1895,6 +2492,25 @@ export class ShadowClawX11Window extends ShadowClawElement {
     const kioskPill = document.createElement("div");
     kioskPill.className = "x11-kiosk-pill";
     kioskPill.hidden = true;
+
+    const pillImportBtn = document.createElement("button");
+    pillImportBtn.type = "button";
+    pillImportBtn.className = "x11-kiosk-pill__btn";
+    pillImportBtn.dataset.action = "kiosk-import";
+    pillImportBtn.setAttribute("aria-label", "Import file into X11 window");
+    pillImportBtn.title = "Import file";
+    setFloatingWindowControlIcon(pillImportBtn, "import");
+    pillImportBtn.hidden = true;
+
+    const pillKeyboardBtn = document.createElement("button");
+    pillKeyboardBtn.type = "button";
+    pillKeyboardBtn.className = "x11-kiosk-pill__btn";
+    pillKeyboardBtn.dataset.action = "kiosk-keyboard";
+    pillKeyboardBtn.setAttribute("aria-label", "Toggle virtual keyboard");
+    pillKeyboardBtn.setAttribute("aria-pressed", "false");
+    pillKeyboardBtn.title = "Virtual keyboard";
+    setFloatingWindowControlIcon(pillKeyboardBtn, "keyboard");
+    pillKeyboardBtn.hidden = true;
 
     const pillAudioBtn = document.createElement("button");
     pillAudioBtn.type = "button";
@@ -1956,6 +2572,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
     pillReveal.hidden = true;
 
     kioskPill.append(
+      pillImportBtn,
+      pillKeyboardBtn,
       pillAudioBtn,
       pillMinBtn,
       pillMaxBtn,
@@ -1964,6 +2582,29 @@ export class ShadowClawX11Window extends ShadowClawElement {
       kioskExitBtn,
     );
     body.append(pillReveal, kioskPill);
+
+    const dropOverlay = document.createElement("div");
+    dropOverlay.className = "x11-dialog__drop-overlay";
+    dropOverlay.setAttribute("role", "status");
+    dropOverlay.setAttribute("aria-live", "polite");
+    dropOverlay.hidden = true;
+    const dropOverlayText = document.createElement("span");
+    dropOverlayText.className = "x11-dialog__drop-overlay-text";
+    dropOverlayText.textContent = "Drop files";
+    dropOverlay.appendChild(dropOverlayText);
+
+    const dropNotice = document.createElement("div");
+    dropNotice.className = "x11-dialog__drop-notice";
+    dropNotice.setAttribute("role", "status");
+    dropNotice.setAttribute("aria-live", "polite");
+    dropNotice.hidden = true;
+
+    const fileInput = document.createElement("input");
+    fileInput.type = "file";
+    fileInput.multiple = true;
+    fileInput.className = "x11-dialog__file-input";
+    fileInput.tabIndex = -1;
+    fileInput.setAttribute("aria-hidden", "true");
 
     const canvas = document.createElement("canvas");
     canvas.className = "x11-dialog__canvas";
@@ -1979,7 +2620,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     const surface = document.createElement("div");
     surface.className = "x11-dialog__surface";
 
-    body.appendChild(canvas);
+    body.append(canvas, dropOverlay, dropNotice, fileInput);
     surface.append(revealZone, header, body);
     dialog.appendChild(surface);
 
@@ -2011,6 +2652,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
       titleEl,
       canvas,
       ctx,
+      importBtn,
+      keyboardBtn,
       audioBtn,
       minBtn,
       maxBtn,
@@ -2019,6 +2662,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
       exitBtn,
       kioskPill,
       pillReveal,
+      pillImportBtn,
+      pillKeyboardBtn,
       pillAudioBtn,
       pillMinBtn,
       pillMaxBtn,
@@ -2026,6 +2671,10 @@ export class ShadowClawX11Window extends ShadowClawElement {
       pillCloseBtn,
       pillExitBtn: kioskExitBtn,
       revealZone,
+      dropOverlay,
+      dropOverlayText,
+      dropNotice,
+      fileInput,
       mode: "normal",
       restoreModeAfterMinimize: "normal",
       restoreModeAfterFullscreen: "normal",
@@ -2038,6 +2687,33 @@ export class ShadowClawX11Window extends ShadowClawElement {
       nativeFullscreenActive: false,
       cleanup: () => {},
     };
+
+    if (this.presenter) {
+      const osk = new X11OnScreenKeyboard({
+        presenter: this.presenter,
+        layout: this.keyboardConfig.layout,
+        onFocusProxy: () => entry.inputProxy?.focus(),
+        onDone: () => this.dismissEntryKeyboard(entry),
+        onAnnounce: (msg) => this.announceStatus(msg),
+      });
+      const inputProxy = new X11InputProxy({
+        presenter: this.presenter,
+        captureShortcuts: this.keyboardConfig.captureShortcuts,
+        getStickyModifierKeysyms: () => osk.getActiveModifierKeysyms(),
+        consumeOneShotModifiers: () => osk.consumeOneShotModifiers(),
+        onInputActivity: () => {
+          entry.oskActivitySinceArm = true;
+        },
+      });
+      entry.osk = osk;
+      entry.inputProxy = inputProxy;
+      body.appendChild(inputProxy.element);
+      surface.append(osk.toolbarEl, osk.oskEl);
+    }
+
+    const { showImport, showKeyboard } = this.computeEntryFeatureButtons(entry);
+    importBtn.hidden = !showImport;
+    keyboardBtn.hidden = !showKeyboard;
 
     const onDialogPointerDown = () => {
       this.bringToFront(dialog, info.id);
@@ -2447,6 +3123,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       windowId: info.id,
       canvas,
       onFocusRaise: () => this.bringToFront(dialog, info.id),
+      shouldFocusCanvas: () => !entry.oskArmed,
       onEscapeFullscreen: () => {
         if (entry.mode === "fullscreen" && !entry.nativeFullscreenActive) {
           this.setWindowMode(entry, entry.restoreModeAfterFullscreen);
@@ -2487,7 +3164,194 @@ export class ShadowClawX11Window extends ShadowClawElement {
     };
     this.updateEntryAudioButton(entry);
 
+    const onImportClick = () => {
+      if (this.dragAndDropConfig.enabled) {
+        fileInput.click();
+      }
+    };
+
+    const onKeyboardClick = () => {
+      this.toggleEntryKeyboard(entry);
+    };
+
+    const onFileInputChange = () => {
+      const files = fileInput.files ? Array.from(fileInput.files) : [];
+      fileInput.value = "";
+      if (files.length === 0) {
+        return;
+      }
+      const winInfo = this.presenter?.getWindowInfo(entry.windowId);
+      const localX = Math.round((canvas.width || 100) / 2);
+      const localY = Math.round((canvas.height || 100) / 2);
+      const rootX = (winInfo?.x ?? 0) + localX;
+      const rootY = (winInfo?.y ?? 0) + localY;
+      void this.handleDropOrImportFiles(
+        entry,
+        files,
+        localX,
+        localY,
+        rootX,
+        rootY,
+      );
+    };
+
+    let dragDepth = 0;
+    const isDragPayloadAcceptable = (dt: DataTransfer | null | undefined) => {
+      if (!dt) return true;
+      const types = dt.types ? Array.from(dt.types) : [];
+      if (dt.files && dt.files.length > 0) return true;
+      if (types.includes("Files") || types.includes("application/x-moz-file")) {
+        return true;
+      }
+      if (
+        this.dragAndDropConfig.allowTextDrop &&
+        (types.includes("text/plain") || types.includes("text/uri-list"))
+      ) {
+        return true;
+      }
+      return types.length === 0;
+    };
+
+    const onDragEnter = (ev: DragEvent) => {
+      if (!this.dragAndDropConfig.enabled) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      dragDepth += 1;
+      if (!isDragPayloadAcceptable(ev.dataTransfer)) {
+        return;
+      }
+      const { localX, localY, rootX, rootY } = this.canvasClientCoords(
+        entry,
+        ev.clientX ?? 0,
+        ev.clientY ?? 0,
+      );
+      const xdndAware =
+        this.dragAndDropConfig.mode !== "stage-only" &&
+        Boolean(this.xdndBridge?.isWindowXdndAware(entry.windowId));
+      dropOverlayText.textContent = xdndAware
+        ? `Drop to open in ${entry.title || "X11 app"}`
+        : `Drop to copy to ${this.dragAndDropConfig.stagingDir}`;
+      dropOverlay.hidden = false;
+      if (xdndAware && this.xdndBridge) {
+        this.xdndBridge.position(
+          entry.windowId,
+          rootX,
+          rootY,
+          ["text/uri-list"],
+          localX,
+          localY,
+        );
+      }
+    };
+
+    const onDragOver = (ev: DragEvent) => {
+      if (!this.dragAndDropConfig.enabled) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (ev.dataTransfer) {
+        ev.dataTransfer.dropEffect = "copy";
+      }
+      if (!isDragPayloadAcceptable(ev.dataTransfer)) {
+        return;
+      }
+      dropOverlay.hidden = false;
+      if (
+        this.dragAndDropConfig.mode !== "stage-only" &&
+        this.xdndBridge?.isWindowXdndAware(entry.windowId)
+      ) {
+        const { localX, localY, rootX, rootY } = this.canvasClientCoords(
+          entry,
+          ev.clientX ?? 0,
+          ev.clientY ?? 0,
+        );
+        this.xdndBridge.position(
+          entry.windowId,
+          rootX,
+          rootY,
+          ["text/uri-list"],
+          localX,
+          localY,
+        );
+      }
+    };
+
+    const onDragLeave = (ev: DragEvent) => {
+      if (!this.dragAndDropConfig.enabled) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) {
+        dropOverlay.hidden = true;
+        this.xdndBridge?.leave();
+      }
+    };
+
+    const onDrop = (ev: DragEvent) => {
+      if (!this.dragAndDropConfig.enabled) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      dragDepth = 0;
+      dropOverlay.hidden = true;
+      const { localX, localY, rootX, rootY } = this.canvasClientCoords(
+        entry,
+        ev.clientX ?? 0,
+        ev.clientY ?? 0,
+      );
+      const dt = ev.dataTransfer;
+      const files = dt?.files ? Array.from(dt.files) : [];
+      if (files.length > 0) {
+        void this.handleDropOrImportFiles(
+          entry,
+          files,
+          localX,
+          localY,
+          rootX,
+          rootY,
+        );
+        return;
+      }
+      this.xdndBridge?.leave();
+      if (this.dragAndDropConfig.allowTextDrop && dt) {
+        const text =
+          dt.getData?.("text/plain") || dt.getData?.("text/uri-list") || "";
+        if (text.length > 0) {
+          void (async () => {
+            if (
+              this.dragAndDropConfig.mode !== "stage-only" &&
+              this.xdndBridge?.isWindowXdndAware(entry.windowId)
+            ) {
+              const res = await this.xdndBridge.drop(
+                entry.windowId,
+                rootX,
+                rootY,
+                { text },
+                localX,
+                localY,
+              );
+              if (res.accepted || res.finished) {
+                this.announceStatus(
+                  `Dropped text into ${entry.title || "X11 app"}`,
+                );
+                return;
+              }
+            }
+            this.presenter?.injectText(text);
+            this.announceStatus("Inserted dropped text into X11 window");
+          })();
+        }
+      }
+    };
+
     dialog.addEventListener("pointerdown", onDialogPointerDown);
+    dialog.addEventListener("dragenter", onDragEnter as EventListener);
+    dialog.addEventListener("dragover", onDragOver as EventListener);
+    dialog.addEventListener("dragleave", onDragLeave as EventListener);
+    dialog.addEventListener("drop", onDrop as EventListener);
+    importBtn.addEventListener("click", onImportClick);
+    pillImportBtn.addEventListener("click", onImportClick);
+    keyboardBtn.addEventListener("click", onKeyboardClick);
+    pillKeyboardBtn.addEventListener("click", onKeyboardClick);
+    fileInput.addEventListener("change", onFileInputChange);
     audioBtn.addEventListener("click", onAudioClick);
     pillAudioBtn.addEventListener("click", onAudioClick);
     minBtn.addEventListener("click", onMinClick);
@@ -2522,6 +3386,16 @@ export class ShadowClawX11Window extends ShadowClawElement {
 
     entry.cleanup = () => {
       this.teardownAutoHide(entry);
+      if (entry.oskFallbackTimer) {
+        clearTimeout(entry.oskFallbackTimer);
+        entry.oskFallbackTimer = null;
+      }
+      if (entry.dropNoticeTimer) {
+        clearTimeout(entry.dropNoticeTimer);
+        entry.dropNoticeTimer = null;
+      }
+      entry.inputProxy?.dispose();
+      entry.osk?.dispose();
       entry.audioEffectCleanup?.();
       entry.audioEffectCleanup = null;
       if (initialSyncRaf && typeof cancelAnimationFrame === "function") {
@@ -2545,6 +3419,15 @@ export class ShadowClawX11Window extends ShadowClawElement {
         this.exitNativeFullscreen();
       }
       dialog.removeEventListener("pointerdown", onDialogPointerDown);
+      dialog.removeEventListener("dragenter", onDragEnter as EventListener);
+      dialog.removeEventListener("dragover", onDragOver as EventListener);
+      dialog.removeEventListener("dragleave", onDragLeave as EventListener);
+      dialog.removeEventListener("drop", onDrop as EventListener);
+      importBtn.removeEventListener("click", onImportClick);
+      pillImportBtn.removeEventListener("click", onImportClick);
+      keyboardBtn.removeEventListener("click", onKeyboardClick);
+      pillKeyboardBtn.removeEventListener("click", onKeyboardClick);
+      fileInput.removeEventListener("change", onFileInputChange);
       audioBtn.removeEventListener("click", onAudioClick);
       pillAudioBtn.removeEventListener("click", onAudioClick);
       minBtn.removeEventListener("click", onMinClick);
@@ -2717,6 +3600,12 @@ export class ShadowClawX11Window extends ShadowClawElement {
 
   private teardownPresenter(): void {
     this.teardownDocumentPointerTracking();
+    this.windowBlurCleanup?.();
+    this.windowBlurCleanup = null;
+    this.viewportInsetCleanup?.();
+    this.viewportInsetCleanup = null;
+    this.xdndBridge?.dispose();
+    this.xdndBridge = null;
     this.presenter?.dispose();
     this.presenter = null;
     for (const entry of this.dialogs.values()) {

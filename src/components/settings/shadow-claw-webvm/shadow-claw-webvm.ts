@@ -25,7 +25,9 @@ import {
   setVMSoundEnabled,
   setVMX11Backdrop,
   setVMX11Enabled,
+  setVMX11KeyboardConfig,
   setVMX11Transport,
+  toggleVMX11Keyboard,
 } from "../../../core/orchestrator/utils/operations/vm.js";
 
 import { setVMBashTimeout } from "../../../core/orchestrator/utils/settings.js";
@@ -242,6 +244,16 @@ export class ShadowClawWebvm extends ShadowClawElement {
     root
       .querySelector('[data-action="save-vm-x11-transport"]')
       ?.addEventListener("click", () => this.saveVMX11Transport(), { signal });
+
+    root
+      .querySelector('[data-action="save-vm-x11-keyboard"]')
+      ?.addEventListener("click", () => this.saveVMX11Keyboard(), { signal });
+
+    root
+      .querySelector('[data-action="toggle-vm-x11-keyboard"]')
+      ?.addEventListener("click", () => this.handleToggleVMX11Keyboard(), {
+        signal,
+      });
 
     root
       .querySelector('[data-action="save-vm-boot-host"]')
@@ -604,6 +616,62 @@ export class ShadowClawWebvm extends ShadowClawElement {
       );
       if (vmX11TransportSelect) {
         vmX11TransportSelect.value = normalizeX11Transport(vmX11TransportRaw);
+      }
+
+      // X11 Virtual Keyboard runtime overrides
+      const siteKbd = orchestratorStore.webvmConfig?.display.keyboard;
+      const updateDefaultOpt = (
+        selectEl: HTMLSelectElement | null,
+        siteVal: string | undefined,
+      ) => {
+        const defaultOpt = selectEl?.querySelector(
+          'option[value=""]',
+        ) as HTMLOptionElement | null;
+        if (defaultOpt) {
+          defaultOpt.textContent = siteVal
+            ? `Site Default (${siteVal})`
+            : "Site Default";
+        }
+      };
+      const readStoredChoice = async (
+        key: string,
+        allowed: readonly string[],
+      ) => {
+        const raw = await getConfig(this.db!, key);
+        return typeof raw === "string" && allowed.includes(raw) ? raw : "";
+      };
+
+      const kbdModeSelect = root.querySelector(
+        '[data-setting="vm-x11-keyboard-mode-select"]',
+      ) as HTMLSelectElement | null;
+      if (kbdModeSelect) {
+        updateDefaultOpt(kbdModeSelect, siteKbd?.virtualKeyboard ?? "auto");
+        kbdModeSelect.value = await readStoredChoice(
+          CONFIG_KEYS.VM_X11_KEYBOARD_MODE,
+          ["auto", "system", "builtin", "off"],
+        );
+      }
+
+      const kbdToggleSelect = root.querySelector(
+        '[data-setting="vm-x11-keyboard-toggle-select"]',
+      ) as HTMLSelectElement | null;
+      if (kbdToggleSelect) {
+        updateDefaultOpt(kbdToggleSelect, siteKbd?.showToggleButton ?? "auto");
+        kbdToggleSelect.value = await readStoredChoice(
+          CONFIG_KEYS.VM_X11_KEYBOARD_TOGGLE_BUTTON,
+          ["auto", "always", "never"],
+        );
+      }
+
+      const kbdToolbarSelect = root.querySelector(
+        '[data-setting="vm-x11-keyboard-toolbar-select"]',
+      ) as HTMLSelectElement | null;
+      if (kbdToolbarSelect) {
+        updateDefaultOpt(kbdToolbarSelect, siteKbd?.showToolbar ?? "auto");
+        kbdToolbarSelect.value = await readStoredChoice(
+          CONFIG_KEYS.VM_X11_KEYBOARD_TOOLBAR,
+          ["auto", "always", "never"],
+        );
       }
 
       // Boot host (v86)
@@ -1095,6 +1163,66 @@ export class ShadowClawWebvm extends ShadowClawElement {
       const errorMsg = err instanceof Error ? err.message : String(err);
       showError("Error saving X11 desktop backdrop: " + errorMsg, 6000);
     }
+  }
+
+  /**
+   * Persist runtime overrides for X11 virtual keyboard settings.
+   */
+  async saveVMX11Keyboard() {
+    if (!this.orchestrator || !this.db) {
+      return;
+    }
+
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+
+    const modeSelect = root.querySelector(
+      '[data-setting="vm-x11-keyboard-mode-select"]',
+    ) as HTMLSelectElement | null;
+    const toggleSelect = root.querySelector(
+      '[data-setting="vm-x11-keyboard-toggle-select"]',
+    ) as HTMLSelectElement | null;
+    const toolbarSelect = root.querySelector(
+      '[data-setting="vm-x11-keyboard-toolbar-select"]',
+    ) as HTMLSelectElement | null;
+
+    try {
+      const storedLayout = await getConfig(
+        this.db,
+        CONFIG_KEYS.VM_X11_KEYBOARD_LAYOUT,
+      );
+      await setVMX11KeyboardConfig(this.orchestrator, this.db, {
+        virtualKeyboard: modeSelect?.value ?? "",
+        showToggleButton: toggleSelect?.value ?? "",
+        showToolbar: toolbarSelect?.value ?? "",
+        layout: typeof storedLayout === "string" ? storedLayout : "",
+      });
+      showSuccess("X11 virtual keyboard settings saved", 3000);
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error saving X11 keyboard settings: " + errorMsg, 6000);
+    }
+  }
+
+  /**
+   * Directly toggle the X11 on-screen keyboard on the active X11 window.
+   */
+  handleToggleVMX11Keyboard() {
+    if (!this.orchestrator) {
+      return;
+    }
+
+    const res = toggleVMX11Keyboard(this.orchestrator);
+    if (!res.handled) {
+      showWarning(
+        "No X11 window is currently open. Launch an X11 app to toggle its keyboard.",
+        4000,
+      );
+      return;
+    }
+    showSuccess(res.open ? "X11 keyboard shown" : "X11 keyboard hidden", 2500);
   }
 
   /**

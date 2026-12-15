@@ -21,6 +21,7 @@ import { createToolActivityMessage } from "../../worker/utils/create-tool-activi
 import { executeTool } from "../../worker/utils/execute-tool.js";
 import { setPostHandler } from "../../worker/utils/post.js";
 import { ToolDefinition } from "../tools/tools.js";
+import { extractToolBrief } from "../../utils/extract-tool-brief.js";
 
 import type { SubagentInvokeContext } from "../../worker/tools/spawn-subagent/spawn-subagent.js";
 
@@ -391,7 +392,7 @@ function buildLiteRtMessages(
     const toolHints = tools
       .map((t) => {
         const params = Object.keys(t.input_schema.properties || {}).join(", ");
-        const brief = t.description.split(". ")[0];
+        const brief = extractToolBrief(t.description);
 
         return `${t.name}(${params}): ${brief}`;
       })

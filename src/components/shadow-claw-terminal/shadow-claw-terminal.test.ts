@@ -42,6 +42,7 @@ jest.unstable_mockModule(
     setVMBootMode: jest.fn(),
     setVMBootHost: jest.fn(),
     setVMNetworkRelayURL: jest.fn(),
+    stageFilesToVM: jest.fn(),
     startWebVMKiosk: jest.fn(),
   }),
 );

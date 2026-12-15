@@ -30,7 +30,10 @@ const {
   setVMSoundEnabled,
   setVMX11Backdrop,
   setVMX11Enabled,
+  setVMX11KeyboardConfig,
   setVMX11Transport,
+  stageFilesToVM,
+  toggleVMX11Keyboard,
   resetVMUnkernelDataDisk,
 } = await import("./vm.js");
 
@@ -473,6 +476,78 @@ describe("vm operations", () => {
     });
   });
 
+  it("setVMX11KeyboardConfig persists runtime overrides and emits vm-x11-keyboard-change without rebooting", async () => {
+    const mockSetConfig = jest.fn(async () => {});
+    const emit = jest.fn();
+    const state = {
+      agentWorker: { postMessage: jest.fn() },
+      events: { emit },
+    } as any;
+
+    const normalized = await setVMX11KeyboardConfig(
+      state,
+      {} as any,
+      {
+        virtualKeyboard: "builtin",
+        showToggleButton: "always",
+        showToolbar: "never",
+        layout: " en-GB ",
+      },
+      mockSetConfig as any,
+    );
+
+    expect(normalized).toEqual({
+      virtualKeyboard: "builtin",
+      showToggleButton: "always",
+      showToolbar: "never",
+      layout: "en-GB",
+    });
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      {},
+      "vm_x11_keyboard_mode",
+      "builtin",
+    );
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      {},
+      "vm_x11_keyboard_toggle_button",
+      "always",
+    );
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      {},
+      "vm_x11_keyboard_toolbar",
+      "never",
+    );
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      {},
+      "vm_x11_keyboard_layout",
+      "en-GB",
+    );
+    expect(emit).toHaveBeenCalledWith("vm-x11-keyboard-change", {
+      overrides: normalized,
+    });
+    expect(state.agentWorker.postMessage).not.toHaveBeenCalled();
+  });
+
+  it("toggleVMX11Keyboard reports whether an X11 window handled the toggle", () => {
+    const unhandledState = {
+      events: { emit: jest.fn() },
+    } as any;
+    expect(toggleVMX11Keyboard(unhandledState)).toEqual({
+      handled: false,
+      open: false,
+    });
+
+    const handledState = {
+      events: {
+        emit: jest.fn((_ev: string, payload: any) => payload.onResult(true)),
+      },
+    } as any;
+    expect(toggleVMX11Keyboard(handledState)).toEqual({
+      handled: true,
+      open: true,
+    });
+  });
+
   it("respondX11Request posts vm-x11-response with result or error", () => {
     const postMessage = jest.fn();
     const state = { agentWorker: { postMessage } } as any;
@@ -488,5 +563,60 @@ describe("vm operations", () => {
       type: "vm-x11-response",
       payload: { id: "req-2", error: "Window missing" },
     });
+  });
+
+  it("stageFilesToVM transfers ArrayBuffers to worker and resolves staged results", async () => {
+    const listeners = new Map<string, Set<(payload: any) => void>>();
+    const postMessage = jest.fn((msg: any, _transfer?: any) => {
+      queueMicrotask(() => {
+        for (const cb of listeners.get("vm-stage-files-result") ?? []) {
+          cb({
+            requestId: msg.payload.requestId,
+            ok: true,
+            staged: [
+              {
+                originalName: "sample.png",
+                name: "sample.png",
+                guestPath: "/home/user/drops/sample.png",
+                uri: "file:///home/user/drops/sample.png",
+                bytes: 3,
+              },
+            ],
+          });
+        }
+      });
+    });
+    const state = {
+      agentWorker: { postMessage },
+      events: {
+        on: (ev: string, cb: (p: any) => void) => {
+          if (!listeners.has(ev)) listeners.set(ev, new Set());
+          listeners.get(ev)!.add(cb);
+        },
+        off: (ev: string, cb: (p: any) => void) => {
+          listeners.get(ev)?.delete(cb);
+        },
+      },
+    } as any;
+
+    const bytes = new Uint8Array([1, 2, 3]);
+    const staged = await stageFilesToVM(state, {
+      files: [{ name: "sample.png", bytes }],
+      persistToWorkspace: false,
+      stagingDir: "/home/user/drops",
+    });
+
+    expect(postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "vm-stage-files",
+        payload: expect.objectContaining({
+          persistToWorkspace: false,
+          stagingDir: "/home/user/drops",
+        }),
+      }),
+      expect.arrayContaining([expect.any(ArrayBuffer)]),
+    );
+    expect(staged).toHaveLength(1);
+    expect(staged[0]?.guestPath).toBe("/home/user/drops/sample.png");
   });
 });

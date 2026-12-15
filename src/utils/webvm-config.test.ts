@@ -5,6 +5,7 @@ import {
   isValidApkRepositoryEntry,
   normalizeSiteConfigWebVM,
   normalizeWebVMRecipe,
+  resolveEffectiveX11KeyboardConfig,
   validateWebVMRecipe,
 } from "./webvm-config.js";
 
@@ -392,6 +393,170 @@ describe("webvm-config", () => {
       expect(isKioskModeBypassedByUrl("?kiosk=1", true)).toBe(false);
       expect(isKioskModeBypassedByUrl("?kiosk=0", false)).toBe(false);
       expect(isKioskModeBypassedByUrl("", true)).toBe(false);
+    });
+  });
+
+  describe("display.dragAndDrop and display.keyboard", () => {
+    it("provides backwards-compatible defaults across kiosk, standard, and legacy configs", () => {
+      const kiosk = normalizeSiteConfigWebVM({
+        webvm: { enabled: true, mode: "kiosk" },
+      });
+      expect(kiosk?.display.dragAndDrop).toEqual({
+        enabled: true,
+        mode: "xdnd",
+        stagingDir: "/home/user/drops",
+        persistToWorkspace: false,
+        maxFileBytes: 100 * 1024 * 1024,
+        maxTotalBytes: 256 * 1024 * 1024,
+        maxFilesPerDrop: 50,
+        allowTextDrop: true,
+        showImportButton: "auto",
+      });
+      expect(kiosk?.display.keyboard).toEqual({
+        virtualKeyboard: "auto",
+        showToolbar: "auto",
+        showToggleButton: "auto",
+        unicodeKeymap: true,
+        captureShortcuts: true,
+        layout: "en",
+      });
+
+      const standard = normalizeSiteConfigWebVM({
+        webvm: { enabled: true, mode: "standard" },
+      });
+      expect(standard?.display.dragAndDrop.persistToWorkspace).toBe(true);
+
+      const legacy = normalizeSiteConfigWebVM({
+        settings: { internetAccess: true },
+      });
+      expect(legacy?.display.dragAndDrop.persistToWorkspace).toBe(true);
+      expect(legacy?.display.keyboard.virtualKeyboard).toBe("auto");
+    });
+
+    it("sanitizes stagingDir, clamps bounds, and supports keyboard/import titlebar buttons", () => {
+      const normalized = normalizeSiteConfigWebVM({
+        webvm: {
+          enabled: true,
+          mode: "kiosk",
+          display: {
+            dragAndDrop: {
+              mode: "stage-only",
+              stagingDir: "/home/user/../etc/passwd",
+              persistToWorkspace: true,
+              maxFileBytes: 128,
+              maxTotalBytes: 1024 * 1024 * 1024 * 2,
+              maxFilesPerDrop: 500,
+              allowTextDrop: false,
+              showImportButton: "always",
+            },
+            keyboard: {
+              virtualKeyboard: "builtin",
+              showToolbar: "always",
+              showToggleButton: "never",
+              unicodeKeymap: false,
+              captureShortcuts: false,
+              layout: "en-GB",
+            },
+          },
+          kiosk: {
+            titlebar: {
+              mode: "hidden",
+              buttons: ["maximize", "fullscreen", "keyboard", "import", "exit"],
+            },
+          },
+        },
+      });
+
+      expect(normalized?.display.dragAndDrop).toEqual({
+        enabled: true,
+        mode: "stage-only",
+        stagingDir: "/home/user/drops",
+        persistToWorkspace: true,
+        maxFileBytes: 1024,
+        maxTotalBytes: 1024 * 1024 * 1024,
+        maxFilesPerDrop: 200,
+        allowTextDrop: false,
+        showImportButton: "always",
+      });
+      expect(normalized?.display.keyboard).toEqual({
+        virtualKeyboard: "builtin",
+        showToolbar: "always",
+        showToggleButton: "never",
+        unicodeKeymap: false,
+        captureShortcuts: false,
+        layout: "en-GB",
+      });
+      expect(normalized?.kiosk.titlebar.buttons).toEqual({
+        audio: false,
+        minimize: false,
+        maximize: true,
+        fullscreen: true,
+        close: false,
+        exit: true,
+        keyboard: true,
+        import: true,
+      });
+
+      const disabledDnd = normalizeSiteConfigWebVM({
+        webvm: {
+          enabled: true,
+          display: {
+            dragAndDrop: { enabled: false, stagingDir: "relative/dir" },
+          },
+        },
+      });
+      expect(disabledDnd?.display.dragAndDrop.enabled).toBe(false);
+      expect(disabledDnd?.display.dragAndDrop.mode).toBe("off");
+      expect(disabledDnd?.display.dragAndDrop.stagingDir).toBe(
+        "/home/user/drops",
+      );
+    });
+
+    it("resolveEffectiveX11KeyboardConfig merges runtime overrides over site defaults without overwriting unset fields", () => {
+      const siteKbd = {
+        virtualKeyboard: "auto" as const,
+        showToggleButton: "auto" as const,
+        showToolbar: "auto" as const,
+        unicodeKeymap: false,
+        captureShortcuts: false,
+        layout: "en-NZ",
+      };
+
+      expect(
+        resolveEffectiveX11KeyboardConfig(siteKbd, {
+          virtualKeyboard: "",
+          showToggleButton: null,
+          showToolbar: "bogus",
+          layout: "  ",
+        }),
+      ).toEqual(siteKbd);
+
+      expect(
+        resolveEffectiveX11KeyboardConfig(siteKbd, {
+          virtualKeyboard: "builtin",
+          showToggleButton: "always",
+          showToolbar: "never",
+          layout: "en-GB",
+        }),
+      ).toEqual({
+        virtualKeyboard: "builtin",
+        showToggleButton: "always",
+        showToolbar: "never",
+        unicodeKeymap: false,
+        captureShortcuts: false,
+        layout: "en-GB",
+      });
+
+      expect(
+        resolveEffectiveX11KeyboardConfig(null, { showToggleButton: "always" }),
+      ).toEqual({
+        virtualKeyboard: "auto",
+        showToggleButton: "always",
+        showToolbar: "auto",
+        unicodeKeymap: true,
+        captureShortcuts: true,
+        layout: "en",
+      });
     });
   });
 });

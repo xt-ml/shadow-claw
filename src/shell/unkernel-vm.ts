@@ -36,6 +36,18 @@ import type {
   VMResult,
   VMTerminalSession,
 } from "./vm.js";
+import {
+  guestPathToFileUri,
+  normalizeStagingDir,
+  resolveUniqueStagedName,
+  sanitizeStagedFileName,
+  stagingDirToWorkspaceRelDir,
+  uint8ToBase64,
+  validateStagingFiles,
+  type VMStageFileInput,
+  type VMStageFilesOptions,
+  type VMStagedFileResult,
+} from "./vm-stage-files.js";
 
 export type UnkernelDataDiskMode = "persistent" | "ephemeral" | "off";
 export type UnkernelActiveDiskMode = "persistent" | "ephemeral" | "tmpfs";
@@ -1727,6 +1739,126 @@ export class UnkernelWorkspaceBridge {
     this.#activeGroupId = null;
   }
 
+  async stageFiles(
+    files: VMStageFileInput[],
+    options: VMStageFilesOptions = {},
+    writeOutsideWorkspace?: (
+      guestPath: string,
+      bytes: Uint8Array,
+    ) => Promise<void>,
+  ): Promise<VMStagedFileResult[]> {
+    validateStagingFiles(files, {
+      maxFileBytes: options.maxFileBytes,
+      maxTotalBytes: options.maxTotalBytes,
+      maxFilesPerDrop: options.maxFilesPerDrop,
+    });
+
+    const stagingDir = normalizeStagingDir(options.stagingDir);
+    const relDir = stagingDirToWorkspaceRelDir(stagingDir);
+    const persist = Boolean(
+      options.persistToWorkspace &&
+      options.db &&
+      options.groupId &&
+      relDir !== null,
+    );
+
+    return this.#enqueueSync(async () => {
+      if (persist && options.groupId) {
+        this.resetForGroup(options.groupId);
+      }
+
+      const workspaceDir =
+        persist && options.db && options.groupId
+          ? await getGroupDir(options.db, options.groupId)
+          : null;
+
+      if (relDir) {
+        this.#withSuppressedAutoSync(() => {
+          this.memoryFs.mkdirp(`/${relDir}`);
+        });
+      }
+
+      const reserved = new Set<string>();
+      const results: VMStagedFileResult[] = [];
+      const digests =
+        workspaceDir && options.groupId
+          ? this.#getOrCreateDigests(options.groupId)
+          : null;
+      let observed =
+        workspaceDir && options.groupId
+          ? this.#observedFilesByGroup.get(options.groupId)
+          : undefined;
+      if (workspaceDir && options.groupId && !observed) {
+        observed = new Set();
+        this.#observedFilesByGroup.set(options.groupId, observed);
+      }
+
+      const timestamp = Date.now();
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i]!;
+        const safeBase = sanitizeStagedFileName(
+          file.name,
+          `drop-${timestamp}-${i + 1}`,
+        );
+        const uniqueName = resolveUniqueStagedName(safeBase, (candidate) => {
+          if (reserved.has(candidate)) {
+            return true;
+          }
+          if (relDir === null) {
+            return false;
+          }
+          const candRel = relDir ? `${relDir}/${candidate}` : candidate;
+          return Boolean(this.memoryFs.stat(toGuestPath(candRel)));
+        });
+        reserved.add(uniqueName);
+
+        if (relDir !== null) {
+          const relPath = relDir ? `${relDir}/${uniqueName}` : uniqueName;
+          const memPath = toGuestPath(relPath);
+          const guestPath = `${WORKSPACE_MOUNT_PATH}/${relPath}`;
+
+          this.#withSuppressedAutoSync(() => {
+            this.memoryFs.writeFile(memPath, file.bytes);
+          });
+
+          if (workspaceDir && digests && observed) {
+            await this.#writeHostFileBytes(workspaceDir, relPath, file.bytes);
+            digests.set(relPath, fingerprintWorkspaceBytes(file.bytes));
+            observed.add(relPath);
+            this.#dirtyGuestPaths.delete(relPath);
+            this.#removedGuestPaths.delete(relPath);
+            this.#lastHostMutationAt = Date.now();
+          }
+
+          results.push({
+            originalName: file.name,
+            name: uniqueName,
+            guestPath,
+            uri: guestPathToFileUri(guestPath),
+            bytes: file.bytes.byteLength,
+          });
+        } else {
+          if (!writeOutsideWorkspace) {
+            throw new Error(
+              `Cannot stage "${uniqueName}" outside ${WORKSPACE_MOUNT_PATH} without kernel writer.`,
+            );
+          }
+          const guestPath = `${stagingDir}/${uniqueName}`;
+          await writeOutsideWorkspace(guestPath, file.bytes);
+          results.push({
+            originalName: file.name,
+            name: uniqueName,
+            guestPath,
+            uri: guestPathToFileUri(guestPath),
+            bytes: file.bytes.byteLength,
+          });
+        }
+      }
+
+      return results;
+    });
+  }
+
   #clearMemoryFs(): void {
     for (const entry of this.memoryFs.list("/")) {
       this.memoryFs.rm(`/${entry}`, { recursive: true, force: true });
@@ -2702,6 +2834,34 @@ export async function createUnkernelVM(
     await kernel.sync({ timeout: DATA_DISK_SYNC_TIMEOUT_MS });
   };
 
+  const stageFiles = async (
+    files: VMStageFileInput[],
+    stageOptions: VMStageFilesOptions = {},
+  ): Promise<VMStagedFileResult[]> => {
+    if (!isReady()) {
+      throw new Error("Unkernel VM is not ready.");
+    }
+    return bridge.stageFiles(
+      files,
+      stageOptions,
+      async (guestPath: string, bytes: Uint8Array) => {
+        const parentDir = guestPath.slice(0, guestPath.lastIndexOf("/")) || "/";
+        const escapedDir = `'${parentDir.replace(/'/g, "'\\''")}'`;
+        const escapedPath = `'${guestPath.replace(/'/g, "'\\''")}'`;
+        const b64 = uint8ToBase64(bytes);
+        const cmd = `mkdir -p ${escapedDir} && printf '%s' '${b64}' | base64 -d > ${escapedPath}`;
+        const res = await kernel.exec("/bin/sh", ["-c", cmd], {
+          cwd: WORKSPACE_MOUNT_PATH,
+          env: guestEnv,
+          encoding: "utf8",
+        });
+        if (res.exitCode !== 0) {
+          throw new Error(res.stderr || `Failed to stage file to ${guestPath}`);
+        }
+      },
+    );
+  };
+
   return {
     isReady,
     execute,
@@ -2716,6 +2876,7 @@ export async function createUnkernelVM(
     flushWorkspaceToHost: (context) => bridge.syncGuestToHost(context),
     attachWorkspaceAutoSync: (context, onFlushed) =>
       bridge.attachAutoSync(context, onFlushed),
+    stageFiles,
     setTerminalSuspended,
     destroy,
   };

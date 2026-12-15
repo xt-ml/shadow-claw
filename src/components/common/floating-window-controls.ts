@@ -15,7 +15,9 @@ export type ControlIconName =
   | "close"
   | "audio-on"
   | "audio-muted"
-  | "audio-waiting";
+  | "audio-waiting"
+  | "keyboard"
+  | "import";
 
 export const RESIZE_DIRECTIONS: readonly ResizeDirection[] = [
   "n",
@@ -122,6 +124,20 @@ export function setFloatingWindowControlIcon(
     case "audio-waiting":
       addPath("M2.5 5.5H4.5L7.5 3V11L4.5 8.5H2.5Z");
       addPath("M9.8 5.2C10.5 6.1 10.5 7.9 9.8 8.8");
+      break;
+    case "keyboard": {
+      const rect = document.createElementNS(SVG_NS, "rect");
+      rect.setAttribute("x", "1.5");
+      rect.setAttribute("y", "3.5");
+      rect.setAttribute("width", "11");
+      rect.setAttribute("height", "7");
+      rect.setAttribute("rx", "1");
+      svg.appendChild(rect);
+      addPath("M3.5 5.8H4.5 M6.5 5.8H7.5 M9.5 5.8H10.5 M4.2 8.2H9.8");
+      break;
+    }
+    case "import":
+      addPath("M7 2.5V8.5 M4.5 6L7 8.5L9.5 6 M2.5 9.5V11.5H11.5V9.5");
       break;
   }
 

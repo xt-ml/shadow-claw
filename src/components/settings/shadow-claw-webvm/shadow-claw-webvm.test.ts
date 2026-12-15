@@ -73,7 +73,19 @@ const mockResetVMUnkernelDataDisk = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMX11Backdrop = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMSoundEnabled = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMX11Enabled = jest.fn<any>().mockResolvedValue(undefined);
+const mockSetVMX11KeyboardConfig = jest
+  .fn<any>()
+  .mockResolvedValue({
+    virtualKeyboard: "",
+    showToggleButton: "",
+    showToolbar: "",
+    layout: "",
+  });
 const mockSetVMX11Transport = jest.fn<any>().mockResolvedValue(undefined);
+const mockToggleVMX11Keyboard = jest.fn<any>(() => ({
+  handled: true,
+  open: true,
+}));
 jest.unstable_mockModule(
   "../../../core/orchestrator/utils/operations/vm.js",
   () => ({
@@ -91,7 +103,9 @@ jest.unstable_mockModule(
     setVMX11Backdrop: mockSetVMX11Backdrop,
     setVMSoundEnabled: mockSetVMSoundEnabled,
     setVMX11Enabled: mockSetVMX11Enabled,
+    setVMX11KeyboardConfig: mockSetVMX11KeyboardConfig,
     setVMX11Transport: mockSetVMX11Transport,
+    toggleVMX11Keyboard: mockToggleVMX11Keyboard,
     resetVMUnkernelDataDisk: mockResetVMUnkernelDataDisk,
   }),
 );
@@ -1202,6 +1216,86 @@ describe("shadow-claw-webvm", () => {
     expect(showSuccess).toHaveBeenCalledWith(
       "WebVM sound output enabled",
       3000,
+    );
+
+    document.body.removeChild(el);
+    (getConfig as any).mockResolvedValue(undefined);
+  });
+
+  it("loads, saves, and directly triggers X11 virtual keyboard overrides", async () => {
+    const { getConfig } = await import("../../../db/get-config.js");
+    const { showSuccess, showWarning } = await import("../../../ui/toast.js");
+    const orch = createOrchestratorStub();
+    (orchestratorStore as any).orchestrator = orch;
+    (orchestratorStore as any).ready = true;
+    (getConfig as any).mockImplementation((_db: any, key: string) => {
+      if (key === "vm_boot_mode") return Promise.resolve("auto");
+      if (key === "vm_x11_keyboard_mode") return Promise.resolve("builtin");
+      if (key === "vm_x11_keyboard_toggle_button")
+        return Promise.resolve("always");
+      if (key === "vm_x11_keyboard_toolbar") return Promise.resolve("never");
+      if (key === "vm_x11_keyboard_layout") return Promise.resolve("en-GB");
+      return Promise.resolve(undefined);
+    });
+
+    const el = new ShadowClawWebvm();
+    document.body.appendChild(el);
+    await el.connectedCallback();
+    el.db = {} as any;
+    el.orchestrator = orch as any;
+    await el.render();
+
+    const modeSelect = el.shadowRoot?.querySelector(
+      '[data-setting="vm-x11-keyboard-mode-select"]',
+    ) as HTMLSelectElement;
+    const toggleSelect = el.shadowRoot?.querySelector(
+      '[data-setting="vm-x11-keyboard-toggle-select"]',
+    ) as HTMLSelectElement;
+    const toolbarSelect = el.shadowRoot?.querySelector(
+      '[data-setting="vm-x11-keyboard-toolbar-select"]',
+    ) as HTMLSelectElement;
+    expect(modeSelect.value).toBe("builtin");
+    expect(toggleSelect.value).toBe("always");
+    expect(toolbarSelect.value).toBe("never");
+
+    modeSelect.value = "auto";
+    toggleSelect.value = "always";
+    toolbarSelect.value = "always";
+    const saveBtn = el.shadowRoot?.querySelector(
+      '[data-action="save-vm-x11-keyboard"]',
+    ) as HTMLButtonElement;
+    saveBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(mockSetVMX11KeyboardConfig).toHaveBeenCalledWith(orch, el.db, {
+      virtualKeyboard: "auto",
+      showToggleButton: "always",
+      showToolbar: "always",
+      layout: "en-GB",
+    });
+    expect(showSuccess).toHaveBeenCalledWith(
+      "X11 virtual keyboard settings saved",
+      3000,
+    );
+
+    // Direct toggle when handled
+    mockToggleVMX11Keyboard.mockReturnValueOnce({ handled: true, open: true });
+    const triggerBtn = el.shadowRoot?.querySelector(
+      '[data-action="toggle-vm-x11-keyboard"]',
+    ) as HTMLButtonElement;
+    triggerBtn.click();
+    expect(mockToggleVMX11Keyboard).toHaveBeenCalledWith(orch);
+    expect(showSuccess).toHaveBeenCalledWith("X11 keyboard shown", 2500);
+
+    // Direct toggle when no X11 window is open
+    mockToggleVMX11Keyboard.mockReturnValueOnce({
+      handled: false,
+      open: false,
+    });
+    triggerBtn.click();
+    expect(showWarning).toHaveBeenCalledWith(
+      expect.stringContaining("No X11 window"),
+      4000,
     );
 
     document.body.removeChild(el);

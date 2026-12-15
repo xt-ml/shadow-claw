@@ -145,6 +145,7 @@ describe("worker and worker/agent.js", () => {
       setVMX11EnabledPreference: jest.fn(),
       setVMX11TransportPreference: jest.fn(),
       shutdownVM: jest.fn(),
+      stageFilesInVM: jest.fn(),
       subscribeVMBootOutput: jest.fn(),
       subscribeVMAudioConnection: jest.fn((cb: any) => {
         vmAudioSubscriber = cb;

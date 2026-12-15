@@ -1,6 +1,10 @@
 import type { ConversationMessage } from "../../content/types.js";
 import type { TaskToolCall } from "../../db/types.js";
 import type { VMBootMode, VMEngine } from "../../shell/vm.js";
+import type {
+  VMStageFilesResult,
+  VMStagedFileResult,
+} from "../../shell/vm-stage-files.js";
 import type { X11Transport } from "../../shell/x11-guest-helper.js";
 import type { ToastType } from "../../stores/toast.js";
 import type { A2UIAnyAgentMessage } from "../../ui/a2ui/types.js";
@@ -58,6 +62,23 @@ export type WorkerInbound =
   | { type: "vm-terminal-input"; payload: { data: string } }
   | { type: "vm-terminal-open"; payload?: { groupId?: string } }
   | { type: "vm-terminal-resize"; payload: { cols: number; rows: number } }
+  | {
+      type: "vm-stage-files";
+      payload: {
+        requestId: string;
+        groupId?: string;
+        stagingDir?: string;
+        persistToWorkspace?: boolean;
+        maxFileBytes?: number;
+        maxTotalBytes?: number;
+        maxFilesPerDrop?: number;
+        files: Array<{
+          name: string;
+          buffer: ArrayBuffer;
+          mimeType?: string;
+        }>;
+      };
+    }
   | { type: "vm-workspace-flush"; payload?: { groupId?: string } }
   | { type: "vm-workspace-sync"; payload?: { groupId?: string } };
 
@@ -125,6 +146,13 @@ export type WorkerOutbound =
   | { type: "vm-terminal-opened"; payload: { ok: true } }
   | { type: "vm-terminal-output"; payload: VMTerminalOutputPayload }
   | { type: "vm-workspace-synced"; payload: { groupId: string } }
+  | {
+      type: "vm-stage-files-result";
+      payload: VMStageFilesResult & {
+        requestId: string;
+        staged: VMStagedFileResult[];
+      };
+    }
   | { type: "vm-audio-connection"; payload: VMAudioConnectionPayload }
   | { type: "vm-kiosk-process-exit"; payload: VMKioskProcessExitPayload }
   | { type: "vm-kiosk-stage"; payload: VMKioskStagePayload }

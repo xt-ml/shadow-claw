@@ -9,6 +9,7 @@ import { toolsStore } from "../../stores/tools.js";
 import { TOOL_DEFINITIONS } from "../../subsystems/tools/tools.js";
 import { showError, showInfo, showSuccess } from "../../ui/toast.js";
 import { ulid } from "../../utils/ulid.js";
+import { extractToolBrief } from "../../utils/extract-tool-brief.js";
 
 import type { Orchestrator } from "../../core/orchestrator/orchestrator.js";
 import type { RemoteManifest } from "../../subsystems/tools/remote/types.js";
@@ -890,7 +891,7 @@ export class ShadowClawTools extends ShadowClawElement {
       for (const tool of allTools) {
         const isCustom = !BUILTIN_TOOL_NAMES.has(tool.name);
         const isChecked = enabled.has(tool.name);
-        const brief = tool.description.split(". ")[0];
+        const brief = extractToolBrief(tool.description);
 
         const item = document.createElement("div");
         item.className = "tools__item";
@@ -965,7 +966,7 @@ export class ShadowClawTools extends ShadowClawElement {
 
       for (const tool of declarativeTools) {
         const isChecked = toolsStore.isDeclarativeToolEnabled(tool.name);
-        const brief = tool.description.split(". ")[0];
+        const brief = extractToolBrief(tool.description);
 
         const item = document.createElement("div");
         item.className = "tools__item";

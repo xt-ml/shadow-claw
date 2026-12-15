@@ -28,6 +28,7 @@ import {
   setVMX11EnabledPreference,
   setVMX11TransportPreference,
   shutdownVM,
+  stageFilesInVM,
   subscribeVMBootOutput,
   syncVMWorkspaceFromHost,
 } from "../../shell/vm.js";
@@ -871,6 +872,74 @@ INCOMING_MESSAGE_HANDLERS.set("vm-workspace-flush", (db, payload) => {
       });
     })
     .catch(() => {});
+});
+
+INCOMING_MESSAGE_HANDLERS.set("vm-stage-files", (db, payload) => {
+  const requestId =
+    typeof payload?.requestId === "string" ? payload.requestId : "";
+  const groupId =
+    typeof payload?.groupId === "string" && payload.groupId
+      ? payload.groupId
+      : activeTerminalGroupId;
+  const rawFiles: Array<{
+    name?: string;
+    buffer?: ArrayBuffer;
+    mimeType?: string;
+  }> = Array.isArray(payload?.files) ? payload.files : [];
+  const files = rawFiles.map((f) => ({
+    name: typeof f?.name === "string" ? f.name : "drop",
+    bytes:
+      f?.buffer instanceof ArrayBuffer
+        ? new Uint8Array(f.buffer)
+        : new Uint8Array(0),
+    ...(typeof f?.mimeType === "string" ? { mimeType: f.mimeType } : {}),
+  }));
+
+  const persistToWorkspace = Boolean(payload?.persistToWorkspace);
+
+  stageFilesInVM(files, {
+    stagingDir:
+      typeof payload?.stagingDir === "string" ? payload.stagingDir : undefined,
+    persistToWorkspace,
+    groupId,
+    db,
+    ...(typeof payload?.maxFileBytes === "number"
+      ? { maxFileBytes: payload.maxFileBytes }
+      : {}),
+    ...(typeof payload?.maxTotalBytes === "number"
+      ? { maxTotalBytes: payload.maxTotalBytes }
+      : {}),
+    ...(typeof payload?.maxFilesPerDrop === "number"
+      ? { maxFilesPerDrop: payload.maxFilesPerDrop }
+      : {}),
+  })
+    .then((staged) => {
+      if (persistToWorkspace && groupId) {
+        post({
+          type: "vm-workspace-synced",
+          payload: { groupId },
+        });
+      }
+      post({
+        type: "vm-stage-files-result",
+        payload: {
+          requestId,
+          ok: true,
+          staged,
+        },
+      });
+    })
+    .catch((err) => {
+      post({
+        type: "vm-stage-files-result",
+        payload: {
+          requestId,
+          ok: false,
+          staged: [],
+          error: err instanceof Error ? err.message : String(err),
+        },
+      });
+    });
 });
 
 // ── Coordination & Task Control ─────────────────────────────────────────────

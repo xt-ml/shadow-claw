@@ -588,6 +588,14 @@ describe("config.js", () => {
       expect(DEFAULT_VM_X11_BACKDROP).toBe(false);
       expect(CONFIG_KEYS.VM_X11_ENABLED).toBe("vm_x11_enabled");
       expect(DEFAULT_VM_X11_ENABLED).toBe(true);
+      expect(CONFIG_KEYS.VM_X11_KEYBOARD_LAYOUT).toBe("vm_x11_keyboard_layout");
+      expect(CONFIG_KEYS.VM_X11_KEYBOARD_MODE).toBe("vm_x11_keyboard_mode");
+      expect(CONFIG_KEYS.VM_X11_KEYBOARD_TOGGLE_BUTTON).toBe(
+        "vm_x11_keyboard_toggle_button",
+      );
+      expect(CONFIG_KEYS.VM_X11_KEYBOARD_TOOLBAR).toBe(
+        "vm_x11_keyboard_toolbar",
+      );
       expect(CONFIG_KEYS.VM_X11_TRANSPORT).toBe("vm_x11_transport");
       expect(DEFAULT_VM_X11_TRANSPORT).toBe("tcp");
     });

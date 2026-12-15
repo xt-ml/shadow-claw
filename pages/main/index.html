@@ -100,17 +100,22 @@ slug: "shadow-claw-pages"
       <strong>WebVM</strong>) so WebVM works offline alongside persistent
       <code>kwdata</code> packages and OPFS files. File edits in
       <a href="/files/main">Files</a> sync automatically with WebVM, X11 windows
-      support touch/mobile Pointer Events and viewport clamping, and agents can
-      inspect or automate WebVM, X11 windows, the interactive terminal, and
-      guest localhost HTTP ports via built-in tools (<code>vm_status</code>,
-      <code>x11_list_windows</code>, <code>x11_screenshot</code>,
-      <code>x11_interact</code>, <code>x11_wait_for_window</code>,
-      <code>terminal_read</code>, <code>terminal_send</code>,
-      <code>vm_preview_port</code>) and the bundled <code>webvm-alpine</code>
-      skill. Minimizing or closing the Alpine Console window keeps WebVM running
-      in the background and preserves its window state across views; typing
-      <code>exit</code> (or <code>Ctrl+D</code>) flushes workspace changes,
-      shuts down WebVM, and returns Boot Mode to <strong>Disabled</strong>.
+      support touch/mobile Pointer Events, viewport clamping, host-to-X11
+      drag-and-drop &amp; file import (XDND v5 with guest-path notice fallback),
+      Unicode/IME typing, and a sticky-modifier / 5-layer locale-extensible
+      built-in on-screen keyboard (configurable and directly toggleable in
+      <strong>Settings</strong> &rarr; <strong>WebVM</strong>), and agents can
+      inspect or automate WebVM, X11 windows, the
+      interactive terminal, and guest localhost HTTP ports via built-in tools
+      (<code>vm_status</code>, <code>x11_list_windows</code>,
+      <code>x11_screenshot</code>, <code>x11_interact</code>,
+      <code>x11_wait_for_window</code>, <code>terminal_read</code>,
+      <code>terminal_send</code>, <code>vm_preview_port</code>) and the bundled
+      <code>webvm-alpine</code> skill. Minimizing or closing the Alpine Console
+      window keeps WebVM running in the background and preserves its window
+      state across views; typing <code>exit</code> (or <code>Ctrl+D</code>)
+      flushes workspace changes, shuts down WebVM, and returns Boot Mode to
+      <strong>Disabled</strong>.
     </li>
     <li>
       Sites can also boot directly into a standalone Alpine X11 or terminal
@@ -120,18 +125,14 @@ slug: "shadow-claw-pages"
         >npx shadow-claw init &lt;dir&gt; --kiosk --recipe xeyes</code
       >, <code>npx shadow-claw recipe export</code>), supporting custom/tagged
       Alpine <code>repositories</code>, pre-<code>apk</code>
-      <code>/etc/apk/keys/*</code> signing keys, and <code>?kiosk=0</code> /
+      <code>/etc/apk/keys/*</code> signing keys,
+      <code>webvm.display.dragAndDrop</code> &amp;
+      <code>webvm.display.keyboard</code> settings (plus runtime
+      <strong>Settings</strong> &rarr; <strong>WebVM</strong> overrides),
+      configurable
+      <code>kiosk.titlebar</code> controls (<code>import</code>,
+      <code>keyboard</code>), and <code>?kiosk=0</code> /
       <code>Ctrl+Shift+Alt+K</code> escape hatches.
-    </li>
-    <li>
-      Sites can also boot directly into a standalone Alpine X11 or terminal
-      appliance via declarative <code>webvm.mode: "kiosk"</code> in
-      <code>shadow-claw.config.json</code> and portable
-      <code>webvm-recipe.v1</code> recipes (<code>npx shadow-claw init
-      &lt;dir&gt; --kiosk --recipe xeyes</code>, <code>npx shadow-claw recipe
-      export</code>), supporting custom/tagged Alpine <code>repositories</code>,
-      pre-<code>apk</code> <code>/etc/apk/keys/*</code> signing keys, and
-      <code>?kiosk=0</code> / <code>Ctrl+Shift+Alt+K</code> escape hatches.
     </li>
   </ul>
   <h2 id="further-information">Further information</h2>

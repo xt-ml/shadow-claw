@@ -2248,4 +2248,344 @@ describe("shadow-claw-x11-window", () => {
       el.remove();
     }
   });
+
+  it("isolates drag-and-drop from host uploader, delivers XDND to aware apps, falls back to guest-path notice, and supports text drops & import picker", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as any;
+    document.body.appendChild(el);
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    const parentDropSpy = jest.fn();
+    document.body.addEventListener("drop", parentDropSpy);
+
+    try {
+      const server = createFakeServer() as any;
+      server.resources = new Map([[101, server.win]]);
+      server.selections = new Map();
+      server.getWindow = (id: number) => server.resources.get(id);
+
+      const stagedFiles = [
+        {
+          originalName: "photo.png",
+          name: "photo.png",
+          guestPath: "/home/user/drops/photo.png",
+          uri: "file:///home/user/drops/photo.png",
+          bytes: 4,
+        },
+      ];
+      const stageFilesHandler = jest.fn(async () => stagedFiles);
+      el.setStageFilesHandler(stageFilesHandler);
+      el.attachServer(server);
+      server.emitEvent("MapWindow", { id: 101 });
+      await new Promise((r) => setTimeout(r, 20));
+
+      const dialog = el.shadowRoot?.querySelector(
+        'dialog[data-x11-window-id="101"]',
+      ) as HTMLElement;
+      const overlay = dialog.querySelector(
+        ".x11-dialog__drop-overlay",
+      ) as HTMLElement;
+      const notice = dialog.querySelector(
+        ".x11-dialog__drop-notice",
+      ) as HTMLElement;
+
+      // 1. Non-XDND drop: stops propagation, stages files, shows guest-path notice
+      const file = new File(["PNG!"], "photo.png", { type: "image/png" });
+      const enterEv = new Event("dragenter", {
+        bubbles: true,
+        cancelable: true,
+      }) as any;
+      enterEv.dataTransfer = { types: ["Files"], files: [file] };
+      dialog.dispatchEvent(enterEv);
+      expect(enterEv.defaultPrevented).toBe(true);
+      expect(overlay.hidden).toBe(false);
+
+      const dropEv = new Event("drop", {
+        bubbles: true,
+        cancelable: true,
+      }) as any;
+      dropEv.dataTransfer = {
+        types: ["Files"],
+        files: [file],
+        getData: () => "",
+      };
+      dialog.dispatchEvent(dropEv);
+      expect(dropEv.defaultPrevented).toBe(true);
+      expect(parentDropSpy).not.toHaveBeenCalled();
+
+      await new Promise((r) => setTimeout(r, 25));
+      expect(stageFilesHandler).toHaveBeenCalledTimes(1);
+      expect(notice.hidden).toBe(false);
+      expect(notice.textContent).toContain("/home/user/drops/photo.png");
+
+      // Dismiss notice
+      const dismissBtn = notice.querySelector(
+        '[data-action="dismiss-drop-notice"]',
+      ) as HTMLButtonElement;
+      dismissBtn.click();
+      expect(notice.hidden).toBe(true);
+
+      // 2. Plain text drop onto non-XDND window falls back to injectText
+      (server.injectKey as jest.Mock).mockClear();
+      const textDropEv = new Event("drop", {
+        bubbles: true,
+        cancelable: true,
+      }) as any;
+      textDropEv.dataTransfer = {
+        types: ["text/plain"],
+        files: [],
+        getData: (t: string) => (t === "text/plain" ? "Hi" : ""),
+      };
+      dialog.dispatchEvent(textDropEv);
+      await new Promise((r) => setTimeout(r, 25));
+      expect(server.injectKey).toHaveBeenCalled();
+
+      // 3. XDND-aware window receives XdndDrop clientMessage
+      server.atomsByName.set("XdndAware", 200);
+      server.atomsById.set(200, "XdndAware");
+      server.win.properties.set(200, {
+        type: 4,
+        format: 32,
+        data: new Uint8Array([5, 0, 0, 0]),
+      });
+
+      const fileInput = dialog.querySelector(
+        ".x11-dialog__file-input",
+      ) as HTMLInputElement;
+      Object.defineProperty(fileInput, "files", {
+        value: [file],
+        configurable: true,
+      });
+      fileInput.dispatchEvent(new Event("change"));
+      await new Promise((r) => setTimeout(r, 25));
+
+      expect(stageFilesHandler).toHaveBeenCalledTimes(2);
+      expect(server.win.owner.sendEvent).toHaveBeenCalled();
+    } finally {
+      document.body.removeEventListener("drop", parentDropSpy);
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("toggles X11 keyboard proxy + OSK, preserves proxy focus on canvas tap, auto-falls back to built-in OSK, and releases stuck keys on blur", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as any;
+    document.body.appendChild(el);
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    try {
+      const server = createFakeServer() as any;
+      server.pressedKeys = new Uint8Array(32);
+      el.setKeyboardConfig({
+        virtualKeyboard: "auto",
+        showToolbar: "always",
+        showToggleButton: "always",
+        captureShortcuts: true,
+      });
+      el.attachServer(server);
+      server.emitEvent("MapWindow", { id: 101 });
+      await new Promise((r) => setTimeout(r, 20));
+
+      const dialog = el.shadowRoot?.querySelector(
+        'dialog[data-x11-window-id="101"]',
+      ) as HTMLElement;
+      const kbdBtn = dialog.querySelector(
+        '[data-action="toggle-keyboard"]',
+      ) as HTMLButtonElement;
+      const canvas = dialog.querySelector(
+        ".x11-dialog__canvas",
+      ) as HTMLCanvasElement;
+      const proxy = dialog.querySelector(
+        ".x11-ime-proxy",
+      ) as HTMLTextAreaElement;
+      const toolbar = dialog.querySelector(".x11-dialog__keys") as HTMLElement;
+      const osk = dialog.querySelector(".x11-osk") as HTMLElement;
+
+      expect(kbdBtn.hidden).toBe(false);
+      expect(proxy.style.fontSize).toBe("16px");
+      expect(toolbar.hidden).toBe(true);
+      expect(osk.hidden).toBe(true);
+
+      jest.useFakeTimers();
+      try {
+        kbdBtn.click();
+        expect(dialog.classList.contains("x11-dialog--osk-open")).toBe(true);
+        expect(toolbar.hidden).toBe(false);
+        expect(el.shadowRoot?.activeElement).toBe(proxy);
+
+        // Tapping canvas while OSK armed forwards pointer click WITHOUT stealing focus from proxy
+        const canvasFocusSpy = jest.spyOn(canvas, "focus");
+        canvas.dispatchEvent(
+          new MouseEvent("pointerdown", {
+            bubbles: true,
+            cancelable: true,
+            clientX: 30,
+            clientY: 40,
+          }),
+        );
+        expect(canvasFocusSpy).not.toHaveBeenCalled();
+        expect(server.injectButton).toHaveBeenCalledWith(1, true);
+        canvasFocusSpy.mockRestore();
+
+        // Advance past 400ms with no native visualViewport shrink -> built-in OSK opens
+        jest.advanceTimersByTime(420);
+        expect(osk.hidden).toBe(false);
+
+        // Built-in OSK key press sends X11 key
+        (server.injectKey as jest.Mock).mockClear();
+        const aKey = osk.querySelector('[data-osk-char="a"]')!;
+        aKey.dispatchEvent(
+          new Event("pointerdown", { bubbles: true, cancelable: true }),
+        );
+        aKey.dispatchEvent(new Event("pointerup", { bubbles: true }));
+        expect(server.injectKey).toHaveBeenCalledWith(38, true);
+        expect(server.injectKey).toHaveBeenCalledWith(38, false);
+
+        // Simulate a stuck pressed key in server.pressedKeys -> window blur releases it
+        server.pressedKeys[50 >> 3] |= 1 << (50 & 7);
+        (server.injectKey as jest.Mock).mockClear();
+        window.dispatchEvent(new Event("blur"));
+        expect(server.injectKey).toHaveBeenCalledWith(50, false);
+
+        // Done hides toolbar & built-in OSK
+        const doneBtn = toolbar.querySelector(
+          '[data-key-action="done"]',
+        ) as HTMLButtonElement;
+        doneBtn.dispatchEvent(
+          new Event("pointerdown", { bubbles: true, cancelable: true }),
+        );
+        doneBtn.dispatchEvent(new Event("pointerup", { bubbles: true }));
+        expect(toolbar.hidden).toBe(true);
+        expect(osk.hidden).toBe(true);
+        expect(dialog.classList.contains("x11-dialog--osk-open")).toBe(false);
+      } finally {
+        jest.useRealTimers();
+      }
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("shows keyboard button by default on standard X11 windows, honors runtime overrides on kiosk windows, and restores minimized windows on toggleVirtualKeyboard()", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as any;
+    document.body.appendChild(el);
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    try {
+      const server = createFakeServer() as any;
+      el.attachServer(server);
+      server.emitEvent("MapWindow", { id: 101 });
+      await new Promise((r) => setTimeout(r, 20));
+
+      const dialog = el.shadowRoot?.querySelector(
+        'dialog[data-x11-window-id="101"]',
+      ) as HTMLElement;
+      const kbdBtn = dialog.querySelector(
+        '[data-action="toggle-keyboard"]',
+      ) as HTMLButtonElement;
+      const pill = dialog.querySelector(".x11-kiosk-pill") as HTMLElement;
+      const pillKbdBtn = dialog.querySelector(
+        '[data-action="kiosk-keyboard"]',
+      ) as HTMLButtonElement;
+
+      // Default `showToggleButton: "auto"` on standard window shows keyboard button
+      expect(kbdBtn.hidden).toBe(false);
+      expect(el.hasOpenNormalWindow()).toBe(true);
+
+      // Kiosk with zero buttons hides pill, until runtime override `showToggleButton: "always"` turns it on
+      el.setKioskConfig({
+        enabled: true,
+        titlebar: {
+          mode: "hidden",
+          autoHide: false,
+          autoHideDelayMs: 3000,
+          revealOn: "click",
+          revealOnEdge: false,
+          buttons: {
+            audio: false,
+            minimize: false,
+            maximize: false,
+            fullscreen: false,
+            close: false,
+            exit: false,
+          },
+        },
+      });
+      expect(pill.hidden).toBe(true);
+
+      el.setKeyboardConfig({ showToggleButton: "always" });
+      expect(pill.hidden).toBe(false);
+      expect(pillKbdBtn.hidden).toBe(false);
+
+      // Runtime override `showToggleButton: "never"` hides even when kiosk explicitly enabled keyboard button
+      el.setKioskConfig({
+        enabled: true,
+        titlebar: {
+          mode: "hidden",
+          autoHide: false,
+          autoHideDelayMs: 3000,
+          revealOn: "click",
+          revealOnEdge: false,
+          buttons: {
+            audio: false,
+            minimize: false,
+            maximize: false,
+            fullscreen: false,
+            close: false,
+            exit: false,
+            keyboard: true,
+          },
+        },
+      });
+      el.setKeyboardConfig({ showToggleButton: "never" });
+      expect(pillKbdBtn.hidden).toBe(true);
+
+      // toggleVirtualKeyboard() restores a minimized window and arms the keyboard
+      el.setKioskConfig(null);
+      el.setKeyboardConfig({
+        virtualKeyboard: "builtin",
+        showToggleButton: "auto",
+      });
+      const minBtn = dialog.querySelector(
+        '[data-action="minimize"]',
+      ) as HTMLButtonElement;
+      minBtn.click();
+      expect(dialog.classList.contains("x11-dialog--minimized")).toBe(true);
+
+      const open = el.toggleVirtualKeyboard();
+      expect(open).toBe(true);
+      expect(dialog.classList.contains("x11-dialog--minimized")).toBe(false);
+      expect(dialog.classList.contains("x11-dialog--osk-open")).toBe(true);
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
 });

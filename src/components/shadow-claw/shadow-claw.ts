@@ -4,6 +4,11 @@ import { CONFIG_KEYS } from "../../config/config.js";
 import { ShadowClawDatabase, setDB } from "../../db/db.js";
 import { getConfig } from "../../db/get-config.js";
 import { parseBooleanConfig } from "../../utils/parse-boolean-config.js";
+import {
+  resolveEffectiveX11KeyboardConfig,
+  type NormalizedWebVMKeyboard,
+  type X11KeyboardRuntimeOverrides,
+} from "../../utils/webvm-config.js";
 
 import { VMStatus } from "../../shell/vm.js";
 
@@ -590,15 +595,41 @@ export class ShadowClaw extends ShadowClawElement {
       disposeActiveVmAudioConnection();
     };
 
+    const readStoredKeyboardOverrides =
+      async (): Promise<X11KeyboardRuntimeOverrides> => {
+        if (!this.db) {
+          return {};
+        }
+        const safeGet = (key: string) =>
+          getConfig(this.db!, key).catch(() => undefined);
+        const [virtualKeyboard, showToggleButton, showToolbar, layout] =
+          await Promise.all([
+            safeGet(CONFIG_KEYS.VM_X11_KEYBOARD_MODE),
+            safeGet(CONFIG_KEYS.VM_X11_KEYBOARD_TOGGLE_BUTTON),
+            safeGet(CONFIG_KEYS.VM_X11_KEYBOARD_TOOLBAR),
+            safeGet(CONFIG_KEYS.VM_X11_KEYBOARD_LAYOUT),
+          ]);
+        return {
+          virtualKeyboard:
+            typeof virtualKeyboard === "string" ? virtualKeyboard : undefined,
+          showToggleButton:
+            typeof showToggleButton === "string" ? showToggleButton : undefined,
+          showToolbar:
+            typeof showToolbar === "string" ? showToolbar : undefined,
+          layout: typeof layout === "string" ? layout : undefined,
+        };
+      };
+
     const vmX11Listener = (payload: VMX11ConnectionPayload) => {
-      void Promise.resolve(
+      void Promise.all([
         this.db
           ? getConfig(this.db, CONFIG_KEYS.VM_X11_BACKDROP).catch(
               () => undefined,
             )
-          : undefined,
-      )
-        .then((backdropRaw) =>
+          : Promise.resolve(undefined),
+        readStoredKeyboardOverrides(),
+      ])
+        .then(([backdropRaw, keyboardOverrides]) =>
           handleOrchestratorX11Connection(
             this.shadowRoot,
             payload,
@@ -608,6 +639,16 @@ export class ShadowClaw extends ShadowClawElement {
               orchestratorStore.webvmConfig,
               orchestratorStore.kioskActive,
             ),
+            {
+              dragAndDropConfig:
+                orchestratorStore.webvmConfig?.display.dragAndDrop ?? null,
+              keyboardConfig: resolveEffectiveX11KeyboardConfig(
+                orchestratorStore.webvmConfig?.display.keyboard,
+                keyboardOverrides,
+              ),
+              stageFilesHandler: (opts) =>
+                orchestratorStore.stageFilesToVM(opts),
+            },
           ),
         )
         .catch((err) => {
@@ -622,6 +663,39 @@ export class ShadowClaw extends ShadowClawElement {
       x11Host?.setBackdropEnabled?.(Boolean(payload?.enabled));
     };
 
+    const vmX11KeyboardListener = (payload?: {
+      overrides?: X11KeyboardRuntimeOverrides;
+    }) => {
+      const x11Host = this.shadowRoot?.querySelector(
+        "shadow-claw-x11-window",
+      ) as {
+        setKeyboardConfig?: (cfg: NormalizedWebVMKeyboard | null) => void;
+      } | null;
+      if (!x11Host) {
+        return;
+      }
+      const effective = resolveEffectiveX11KeyboardConfig(
+        orchestratorStore.webvmConfig?.display.keyboard,
+        payload?.overrides,
+      );
+      x11Host.setKeyboardConfig?.(effective);
+    };
+
+    const vmX11KeyboardToggleListener = (payload?: {
+      onResult?: (open: boolean) => void;
+    }) => {
+      const x11Host = this.shadowRoot?.querySelector(
+        "shadow-claw-x11-window",
+      ) as {
+        hasOpenNormalWindow?: () => boolean;
+        toggleVirtualKeyboard?: () => boolean;
+      } | null;
+      if (x11Host?.hasOpenNormalWindow?.()) {
+        const open = Boolean(x11Host.toggleVirtualKeyboard?.());
+        payload?.onResult?.(open);
+      }
+    };
+
     const vmX11RequestListener = (payload?: any) => {
       handleOrchestratorX11Request(this.shadowRoot, this.orchestrator, payload);
     };
@@ -631,6 +705,14 @@ export class ShadowClaw extends ShadowClawElement {
       "vm-x11-backdrop-change",
       vmX11BackdropListener,
     );
+    this.orchestrator.events.on?.(
+      "vm-x11-keyboard-change",
+      vmX11KeyboardListener,
+    );
+    this.orchestrator.events.on?.(
+      "vm-x11-keyboard-toggle",
+      vmX11KeyboardToggleListener,
+    );
     this.orchestrator.events.on?.("vm-x11-request", vmX11RequestListener);
 
     this.vmX11Cleanup = () => {
@@ -638,6 +720,14 @@ export class ShadowClaw extends ShadowClawElement {
       this.orchestrator.events.off?.(
         "vm-x11-backdrop-change",
         vmX11BackdropListener,
+      );
+      this.orchestrator.events.off?.(
+        "vm-x11-keyboard-change",
+        vmX11KeyboardListener,
+      );
+      this.orchestrator.events.off?.(
+        "vm-x11-keyboard-toggle",
+        vmX11KeyboardToggleListener,
       );
       this.orchestrator.events.off?.("vm-x11-request", vmX11RequestListener);
     };

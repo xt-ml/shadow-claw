@@ -56,12 +56,15 @@ export interface X11WindowProperty {
 }
 
 export interface X11ClientLike {
+  alive?: boolean;
+  ready?: boolean;
   sendEvent?(buf: Uint8Array): void;
   destroy?(): void;
 }
 
 export interface X11WindowLike {
   id: number;
+  type?: string;
   x: number;
   y: number;
   width: number;
@@ -77,11 +80,20 @@ export interface X11WindowLike {
     height: number;
     data: Uint32Array;
   };
+  parent?: X11WindowLike | null;
   children?: X11WindowLike[];
   properties?: Map<number, X11WindowProperty>;
   eventMasks?: Map<X11ClientLike, number>;
   owner?: X11ClientLike;
   isViewable?: () => boolean;
+  absX?: () => number;
+  absY?: () => number;
+}
+
+export interface X11SelectionOwnerRecord {
+  wid: number;
+  client: X11ClientLike;
+  time: number;
 }
 
 export interface XServerLike {
@@ -90,8 +102,17 @@ export interface XServerLike {
   root: X11WindowLike;
   atomsByName?: Map<string, number>;
   atomsById?: Map<number, string>;
+  nextAtomId?: number;
   resources?: Map<number, unknown>;
+  selections?: Map<number, X11SelectionOwnerRecord>;
+  clients?: Set<X11ClientLike>;
+  pressedKeys?: Uint8Array;
+  allocResourceBase?: () => number;
   keymap?: {
+    minKeycode?: number;
+    maxKeycode?: number;
+    keysymsPerKeycode?: number;
+    syms?: number[][];
     keycodeForKeysym?: (keysym: number) => number;
   };
   handlers?: Array<
@@ -478,6 +499,41 @@ function compositeWindowSubtree(
   }
 }
 
+const DYNAMIC_KEYCODE_MIN = 200;
+const DYNAMIC_KEYCODE_MAX = 250;
+const DYNAMIC_KEYCODE_COUNT = DYNAMIC_KEYCODE_MAX - DYNAMIC_KEYCODE_MIN + 1;
+
+function isDynamicUnicodeKeysym(keysym: number): boolean {
+  return (
+    (keysym >= 0x20 && keysym <= 0xff) ||
+    (keysym >= 0x01000100 && keysym <= 0x0110ffff)
+  );
+}
+
+function makeChangeMappingBody(
+  firstKeycode: number,
+  keysymsPerKeycode: number,
+  keysym: number,
+): Uint8Array & {
+  readUInt8: (offset: number) => number;
+  readUInt32LE: (offset: number) => number;
+} {
+  const bytes = new Uint8Array(4 + keysymsPerKeycode * 4);
+  const dv = new DataView(bytes.buffer);
+  bytes[0] = firstKeycode & 0xff;
+  bytes[1] = keysymsPerKeycode & 0xff;
+  for (let j = 0; j < keysymsPerKeycode; j++) {
+    dv.setUint32(4 + j * 4, keysym >>> 0, true);
+  }
+  const view = bytes as Uint8Array & {
+    readUInt8: (offset: number) => number;
+    readUInt32LE: (offset: number) => number;
+  };
+  view.readUInt8 = (offset: number) => dv.getUint8(offset);
+  view.readUInt32LE = (offset: number) => dv.getUint32(offset, true);
+  return view;
+}
+
 /**
  * Presents each mapped top-level window from a node-x11 XServer into its own
  * HTML5 Canvas and forwards DOM pointer/keyboard events back into the server.
@@ -487,6 +543,10 @@ export class RootlessX11Presenter {
   private readonly callbacks: RootlessX11PresenterCallbacks;
   private readonly windows = new Map<number, TrackedWindow>();
   private readonly keycodeCache = new Map<number, number>();
+  private readonly dynamicSlotToKeysym = new Map<number, number>();
+  private readonly pressedKeycodes = new Set<number>();
+  private dynamicKeycodeCursor = 0;
+  private unicodeKeymapEnabled = true;
   private pendingFrame = 0;
   private pendingIsTimeout = false;
   private disposed = false;
@@ -576,17 +636,78 @@ export class RootlessX11Presenter {
     return this.injectKeysym(keysym, isPress);
   }
 
+  setUnicodeKeymapEnabled(enabled: boolean): void {
+    this.unicodeKeymapEnabled = enabled;
+  }
+
+  private isKeycodePressed(keycode: number): boolean {
+    if (this.pressedKeycodes.has(keycode)) {
+      return true;
+    }
+    const pk = this.server.pressedKeys;
+    if (pk && keycode >> 3 < pk.length) {
+      return (pk[keycode >> 3]! & (1 << (keycode & 7))) !== 0;
+    }
+    return false;
+  }
+
+  private allocateDynamicKeycode(keysym: number): number {
+    const changeKeyboardMapping = this.server.handlers?.[100];
+    if (typeof changeKeyboardMapping !== "function" || !this.server.keymap) {
+      return 0;
+    }
+
+    const keycode = DYNAMIC_KEYCODE_MIN + this.dynamicKeycodeCursor;
+    this.dynamicKeycodeCursor =
+      (this.dynamicKeycodeCursor + 1) % DYNAMIC_KEYCODE_COUNT;
+
+    if (this.isKeycodePressed(keycode)) {
+      this.server.injectKey(keycode, false);
+      this.pressedKeycodes.delete(keycode);
+    }
+
+    const evicted = this.dynamicSlotToKeysym.get(keycode);
+    if (evicted !== undefined) {
+      this.keycodeCache.delete(evicted);
+    }
+    this.dynamicSlotToKeysym.set(keycode, keysym);
+    this.keycodeCache.set(keysym, keycode);
+
+    const kpk = Math.max(2, this.server.keymap.keysymsPerKeycode ?? 2);
+    const body = makeChangeMappingBody(keycode, kpk, keysym);
+    changeKeyboardMapping({ alive: true, ready: false }, 1, body);
+    return keycode;
+  }
+
   injectKeysym(keysym: number, isPress: boolean): boolean {
     if (this.disposed || !keysym) return false;
 
     let keycode = this.keycodeCache.get(keysym);
-    if (keycode === undefined) {
+    if (
+      keycode === undefined ||
+      (keycode === 0 &&
+        this.unicodeKeymapEnabled &&
+        isDynamicUnicodeKeysym(keysym))
+    ) {
       keycode = this.server.keymap?.keycodeForKeysym?.(keysym) ?? 0;
-      this.keycodeCache.set(keysym, keycode);
+      if (
+        !keycode &&
+        this.unicodeKeymapEnabled &&
+        isDynamicUnicodeKeysym(keysym)
+      ) {
+        keycode = this.allocateDynamicKeycode(keysym);
+      } else {
+        this.keycodeCache.set(keysym, keycode);
+      }
     }
     if (!keycode) return false;
 
     this.server.injectKey(keycode, isPress);
+    if (isPress) {
+      this.pressedKeycodes.add(keycode);
+    } else {
+      this.pressedKeycodes.delete(keycode);
+    }
     return true;
   }
 
@@ -594,12 +715,15 @@ export class RootlessX11Presenter {
     if (this.disposed || !text) return 0;
     let count = 0;
     for (const step of textToKeysymSequence(text)) {
-      if (step.shift) {
+      const shiftAlreadyHeld =
+        step.shift && (this.isKeycodePressed(50) || this.isKeycodePressed(62));
+      const toggledShift = step.shift && !shiftAlreadyHeld;
+      if (toggledShift) {
         this.injectKeysym(SHIFT_LEFT_KEYSYM, true);
       }
       const ok = this.injectKeysym(step.keysym, true);
       this.injectKeysym(step.keysym, false);
-      if (step.shift) {
+      if (toggledShift) {
         this.injectKeysym(SHIFT_LEFT_KEYSYM, false);
       }
       if (ok) {
@@ -607,6 +731,24 @@ export class RootlessX11Presenter {
       }
     }
     return count;
+  }
+
+  releaseAllPressedKeys(): number {
+    const toRelease = new Set<number>(this.pressedKeycodes);
+    const pk = this.server.pressedKeys;
+    if (pk) {
+      const maxKc = Math.min(255, pk.length * 8 - 1);
+      for (let kc = 8; kc <= maxKc; kc++) {
+        if ((pk[kc >> 3]! & (1 << (kc & 7))) !== 0) {
+          toRelease.add(kc);
+        }
+      }
+    }
+    for (const kc of toRelease) {
+      this.server.injectKey(kc, false);
+      this.pressedKeycodes.delete(kc);
+    }
+    return toRelease.size;
   }
 
   injectKeyCombo(spec: string): boolean {
@@ -924,6 +1066,7 @@ export class RootlessX11Presenter {
 
   dispose(): void {
     if (this.disposed) return;
+    this.releaseAllPressedKeys();
     this.disposed = true;
 
     if (this.pendingFrame !== 0) {
@@ -948,5 +1091,7 @@ export class RootlessX11Presenter {
     }
     this.windows.clear();
     this.keycodeCache.clear();
+    this.dynamicSlotToKeysym.clear();
+    this.pressedKeycodes.clear();
   }
 }

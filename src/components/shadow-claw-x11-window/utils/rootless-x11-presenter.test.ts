@@ -1184,4 +1184,135 @@ describe("RootlessX11Presenter", () => {
 
     presenter.dispose();
   });
+
+  it("allocates dynamic Unicode scratch keycodes (200..250), broadcasts MappingNotify, handles LRU eviction, and releases stuck keys", async () => {
+    const origSetImmediate = (globalThis as any).setImmediate;
+    if (typeof origSetImmediate !== "function") {
+      (globalThis as any).setImmediate = (
+        fn: (...args: any[]) => void,
+        ...args: any[]
+      ) => setTimeout(fn, 0, ...args);
+    }
+
+    const server = new XServer({ width: 800, height: 600 });
+    const [clientStream, serverStream] = createStreamPair();
+    server.addClientStream(serverStream);
+
+    const presenter = new RootlessX11Presenter(server, {
+      onWindowOpen: jest.fn(),
+      onWindowUpdate: jest.fn(),
+      onWindowClose: jest.fn(),
+      getCanvasContext: () => null,
+    });
+
+    const receivedChunks: Buffer[] = [];
+    clientStream.on("data", (d: Buffer) => receivedChunks.push(d));
+
+    const setup = Buffer.alloc(12);
+    setup[0] = 0x6c;
+    setup.writeUInt16LE(11, 2);
+    clientStream.write(setup);
+
+    const deadline = Date.now() + 500;
+    while (Buffer.concat(receivedChunks).length < 40 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const setupReply = Buffer.concat(receivedChunks);
+    receivedChunks.length = 0;
+    const vendorLen = setupReply.readUInt16LE(24);
+    const numFormats = setupReply[29];
+    const screenOff = 40 + ((vendorLen + 3) & ~3) + numFormats * 8;
+    const rootId = setupReply.readUInt32LE(screenOff);
+    const baseId = setupReply.readUInt32LE(12);
+    const winId = baseId + 1;
+
+    const sendReq = (opcode: number, detail: number, bodyWords: number[]) => {
+      const b = Buffer.alloc(4 + bodyWords.length * 4);
+      b[0] = opcode;
+      b[1] = detail;
+      b.writeUInt16LE(1 + bodyWords.length, 2);
+      bodyWords.forEach((w, i) => b.writeUInt32LE(w >>> 0, 4 + i * 4));
+      clientStream.write(b);
+    };
+
+    // KeyPressMask (1) | KeyReleaseMask (2) = 3
+    sendReq(1, 24, [winId, rootId, 0, (120 << 16) | 160, 0, 0, 0x00000800, 3]);
+    sendReq(8, 0, [winId]);
+    // SetInputFocus (opcode 42): revertTo=1 (Parent), focus=winId
+    sendReq(42, 1, [winId, 0]);
+    await new Promise((r) => setTimeout(r, 25));
+    receivedChunks.length = 0;
+
+    // Inject non-ASCII text "é€π"
+    const count = presenter.injectText("é€π");
+    expect(count).toBe(3);
+    await new Promise((r) => setTimeout(r, 25));
+
+    const packetBuf = Buffer.concat(receivedChunks);
+    const mappingNotifies: number[] = [];
+    const keyPresses: Array<{ keycode: number; keysym: number }> = [];
+    for (let off = 0; off + 32 <= packetBuf.length; off += 32) {
+      const evType = packetBuf[off]! & 0x7f;
+      if (evType === 34) {
+        // MappingNotify: byte 5 = firstKeyCode
+        mappingNotifies.push(packetBuf[off + 5]!);
+      } else if (evType === 2) {
+        // KeyPress: byte 1 = keycode
+        const kc = packetBuf[off + 1]!;
+        keyPresses.push({ keycode: kc, keysym: server.keymap.syms[kc][0] });
+      }
+    }
+
+    expect(mappingNotifies).toEqual([200, 201, 202]);
+    expect(keyPresses.map((k) => k.keycode)).toEqual([200, 201, 202]);
+    expect(server.keymap.syms[200][0]).toBe(0xe9);
+    expect(server.keymap.syms[201][0]).toBe(0x010020ac);
+    expect(server.keymap.syms[202][0]).toBe(0x010003c0);
+
+    // LRU wraparound: inject 52 more distinct characters (wrapping 200..250)
+    const extraChars = Array.from({ length: 52 }, (_, i) =>
+      String.fromCodePoint(0x03b1 + i),
+    ).join("");
+    expect(presenter.injectText(extraChars)).toBe(52);
+    // Slot 200..202 were overwritten cleanly; re-injecting "é" reallocates a fresh slot
+    receivedChunks.length = 0;
+    expect(presenter.injectText("é")).toBe(1);
+    await new Promise((r) => setTimeout(r, 20));
+    const reEv = Buffer.concat(receivedChunks);
+    let sawRePress = false;
+    for (let off = 0; off + 32 <= reEv.length; off += 32) {
+      if ((reEv[off]! & 0x7f) === 2) {
+        const kc = reEv[off + 1]!;
+        if (server.keymap.syms[kc][0] === 0xe9) {
+          sawRePress = true;
+        }
+      }
+    }
+    expect(sawRePress).toBe(true);
+
+    // unicodeKeymapEnabled = false blocks new unmapped Unicode chars
+    presenter.setUnicodeKeymapEnabled(false);
+    expect(presenter.injectText("你好")).toBe(0);
+    presenter.setUnicodeKeymapEnabled(true);
+
+    // Hold Shift_L externally and ensure injectText("A") keeps Shift_L pressed
+    presenter.injectKeysym(0xffe1, true); // Shift_L (keycode 50)
+    expect(presenter.injectText("A")).toBe(1);
+    expect((server.pressedKeys[50 >> 3] & (1 << (50 & 7))) !== 0).toBe(true);
+
+    // Also hold Control_L and verify releaseAllPressedKeys() clears both
+    presenter.injectKeysym(0xffe3, true); // Control_L (keycode 37)
+    receivedChunks.length = 0;
+    const releasedCount = presenter.releaseAllPressedKeys();
+    expect(releasedCount).toBeGreaterThanOrEqual(2);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(server.pressedKeys[50 >> 3] & (1 << (50 & 7))).toBe(0);
+    expect(server.pressedKeys[37 >> 3] & (1 << (37 & 7))).toBe(0);
+
+    presenter.dispose();
+    clientStream.end();
+    if (origSetImmediate === undefined) {
+      delete (globalThis as any).setImmediate;
+    }
+  });
 });

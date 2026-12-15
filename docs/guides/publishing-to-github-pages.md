@@ -448,6 +448,7 @@ Static deployments can also boot directly into an Alpine Linux X11 GUI or termin
 - Set `webvm.mode: "kiosk"`, `webvm.policy: "enforce"`, and list portable recipes under `webvm.recipes` (local files are copied into `dist/public/webvm-recipes/<id>/`, or inlined with `contentBase64` under `--single-file`).
 - Specify two-phase networking (`network.provision` for install, e.g. zero-server `packages`, and `network.runtime`, e.g. `off` once `VM_RECIPE_STATE` + `kwdata` are synced).
 - Recipes support shorthands (`main`, `community`, `testing`, `@testing`), version-pinned/tagged `repositories`, pre-`apk` `/etc/apk/keys/*` files, and tagged package specs (`pkg@testing`). Note that `dl-cdn.alpinelinux.org` works zero-server via `netMode: "packages"`, whereas third-party hosts require `netMode: "wisp"` or `"gateway"` during provisioning.
+- Configure `webvm.display.dragAndDrop` (XDND v5 drop & guest staging limits), `webvm.display.keyboard` (`virtualKeyboard`, `showToolbar`, `showToggleButton`, `unicodeKeymap`, `captureShortcuts`, `layout`), and `webvm.kiosk.titlebar` (`visible` / `hidden` / `auto-hide`, `revealOn`, and per-button visibility including `"import"` and `"keyboard"`). Users can also override `webvm.display.keyboard` at runtime (and trigger **Toggle X11 Keyboard**) in **Settings → Environment → WebVM**.
 - Visitors can bypass kiosk lock via `?kiosk=0` or `Ctrl+Shift+Alt+K` when `kiosk.allowExit` is enabled. See [docs/subsystems/vm.md](../subsystems/vm.md#declarative-webvm-kiosk-mode--portable-recipes).
 
 ---

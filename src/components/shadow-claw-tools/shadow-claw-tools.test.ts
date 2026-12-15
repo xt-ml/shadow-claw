@@ -1545,4 +1545,35 @@ describe("shadow-claw-tools", () => {
 
     document.body.removeChild(el);
   });
+
+  it("renders full first-sentence brief when description contains parenthesized e.g. abbreviations", async () => {
+    const prevAllTools = toolsStore.allTools;
+    toolsStore.allTools = [
+      ...prevAllTools,
+      {
+        name: "terminal_send",
+        description:
+          "Send raw text and/or named control/navigation keys (e.g. 'enter', 'esc', 'tab', 'ctrl+c', 'up') to the active interactive WebVM terminal PTY session, then read back recent output.",
+      },
+    ];
+
+    const el = new ShadowClawTools();
+    document.body.appendChild(el);
+    await el.connectedCallback();
+    await new Promise((r) => setTimeout(r, 0));
+
+    const items = Array.from(el.shadowRoot!.querySelectorAll(".tools__item"));
+    const terminalSendItem = items.find(
+      (item) =>
+        item.querySelector(".tools__item-name")?.textContent ===
+        "terminal_send",
+    );
+    const descEl = terminalSendItem?.querySelector(".tools__item-desc");
+    expect(descEl?.textContent).toBe(
+      "Send raw text and/or named control/navigation keys (e.g. 'enter', 'esc', 'tab', 'ctrl+c', 'up') to the active interactive WebVM terminal PTY session, then read back recent output",
+    );
+
+    document.body.removeChild(el);
+    toolsStore.allTools = prevAllTools;
+  });
 });

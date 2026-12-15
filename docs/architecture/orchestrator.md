@@ -109,7 +109,7 @@ Context compaction summarizes the conversation to free token budget:
 `buildSystemPrompt(assistantName, memory, tools)` concatenates:
 
 1. **Identity** — "You are [assistantName], a personal AI assistant..."
-2. **Tool list** — Tool names + brief descriptions
+2. **Tool list** — Tool names + concise first-sentence briefs (extracted via `extractToolBrief()` in `src/utils/extract-tool-brief.ts` so parenthesized abbreviations such as `e.g.` do not truncate descriptions)
 3. **Guidelines** — Conciseness, proactive tool use, memory updates, task scheduling
 4. **Tool usage strategy:**
    - Prefer `read_file` over bash for reading (supports `paths` array for batch reads)
@@ -148,6 +148,7 @@ The orchestrator dispatches all worker messages through `handleWorkerMessage(db,
 | `vm-terminal-*`           | Forward to terminal component via events (and update `orchestrator.vmBootMode` on `vm-terminal-closed` when `payload.bootMode` is present, e.g. `"disabled"` on shell exit) |
 | `vm-x11-connection`       | Emit `vm-x11-connection` with transferred `MessagePort` for lazy `<shadow-claw-x11-window>` mounting                                                                        |
 | `vm-x11-request`          | Emit `vm-x11-request` for `handleOrchestratorX11Request` (`<shadow-claw-x11-window>`), replying via `respondX11Request`                                                     |
+| `vm-stage-files-result`   | Resolve pending `stageFilesToVM()` promise with staged guest file paths and `file://` URIs                                                                                  |
 | `vm-workspace-synced`     | Emit `file-change` event                                                                                                                                                    |
 | `open-file`               | Emit for file viewer                                                                                                                                                        |
 | `show-toast`              | Call `showToast()` helper                                                                                                                                                   |
@@ -157,25 +158,27 @@ The orchestrator dispatches all worker messages through `handleWorkerMessage(db,
 
 Simple event emitter for orchestrator-to-UI communication:
 
-| Event                                    | When emitted                                                        |
-| ---------------------------------------- | ------------------------------------------------------------------- |
-| `ready`                                  | Orchestrator initialized                                            |
-| `state-change`                           | State transitioned                                                  |
-| `message`                                | New message received/created                                        |
-| `typing`                                 | Typing indicator toggled                                            |
-| `tool-activity`                          | Tool execution started/finished                                     |
-| `context-usage`                          | Token budget stats updated                                          |
-| `streaming-start/chunk/end/done`         | SSE lifecycle events                                                |
-| `vm-status`                              | VM status changed                                                   |
-| `vm-terminal-opened/closed/output/error` | Terminal session events                                             |
-| `vm-x11-connection`                      | Guest X11 `MessagePort` stream ready for `<shadow-claw-x11-window>` |
-| `vm-x11-request`                         | Worker X11 RPC request (`list`, `screenshot`, `interact`, `wait`)   |
-| `vm-x11-backdrop-change`                 | X11 desktop backdrop toggle updated in Settings → WebVM             |
-| `file-change`                            | Workspace file system changed                                       |
-| `context-compacted`                      | Context summarized                                                  |
-| `task-change`                            | Task created/updated/deleted                                        |
-| `model-download-progress`                | In-browser model downloading (Transformers.js / Prompt API)         |
-| `provider-help`                          | Provider-specific setup/help dialog hint (e.g., local runtimes)     |
+| Event                                    | When emitted                                                         |
+| ---------------------------------------- | -------------------------------------------------------------------- |
+| `ready`                                  | Orchestrator initialized                                             |
+| `state-change`                           | State transitioned                                                   |
+| `message`                                | New message received/created                                         |
+| `typing`                                 | Typing indicator toggled                                             |
+| `tool-activity`                          | Tool execution started/finished                                      |
+| `context-usage`                          | Token budget stats updated                                           |
+| `streaming-start/chunk/end/done`         | SSE lifecycle events                                                 |
+| `vm-status`                              | VM status changed                                                    |
+| `vm-terminal-opened/closed/output/error` | Terminal session events                                              |
+| `vm-x11-connection`                      | Guest X11 `MessagePort` stream ready for `<shadow-claw-x11-window>`  |
+| `vm-x11-request`                         | Worker X11 RPC request (`list`, `screenshot`, `interact`, `wait`)    |
+| `vm-x11-backdrop-change`                 | X11 desktop backdrop toggle updated in Settings → WebVM              |
+| `vm-x11-keyboard-change`                 | Persisted X11 keyboard runtime overrides updated in Settings → WebVM |
+| `vm-x11-keyboard-toggle`                 | Direct X11 on-screen keyboard toggle requested from Settings → WebVM |
+| `file-change`                            | Workspace file system changed                                        |
+| `context-compacted`                      | Context summarized                                                   |
+| `task-change`                            | Task created/updated/deleted                                         |
+| `model-download-progress`                | In-browser model downloading (Transformers.js / Prompt API)          |
+| `provider-help`                          | Provider-specific setup/help dialog hint (e.g., local runtimes)      |
 
 ## Conversation Isolation
 
@@ -238,7 +241,7 @@ Key operations include:
 - **Channels & Rooms:** `submitMessage`, `setChannelEnabled`, `createRoom`, `inviteToRoom` (`src/core/orchestrator/utils/operations/channel.ts`, `room.ts`)
 - **Settings:** `setMaxIterations`, `setStreamingEnabled`, `setProxyUrl`, `setVMBashFullInternetAccess` (`src/core/orchestrator/utils/settings.ts`)
 - **Pages & Static Site:** `reorderPages`, `setDefaultPinnedPage`, `effectiveDefaultPage`, `seedStaticMainSite`, `suppressPage`/`unsuppressPage` (`src/stores/orchestrator.ts`, `src/storage/static-main-site.ts`, `src/storage/suppressed-pages.ts`)
-- **VM/Terminal:** `setVMBootMode`, `setVMEngine`, `setVMUnkernelAssetBaseUrl`, `setVMUnkernelNetMode`, `setVMUnkernelWispUrl`, `setVMUnkernelGatewayUrl`, `setVMUnkernelMemoryMiB`, `setVMUnkernelDataDiskMode`, `setVMUnkernelDataDiskSizeGiB`, `setVMX11Enabled`, `setVMX11Backdrop`, `setVMX11Transport`, `resetVMUnkernelDataDisk`, `respondX11Request`, `openTerminalSession`, `sendTerminalInput`, `resizeTerminalSession` (`src/core/orchestrator/utils/operations/vm.ts`)
+- **VM/Terminal:** `setVMBootMode`, `setVMEngine`, `setVMUnkernelAssetBaseUrl`, `setVMUnkernelNetMode`, `setVMUnkernelWispUrl`, `setVMUnkernelGatewayUrl`, `setVMUnkernelMemoryMiB`, `setVMUnkernelDataDiskMode`, `setVMUnkernelDataDiskSizeGiB`, `setVMX11Enabled`, `setVMX11Backdrop`, `setVMX11Transport`, `setVMX11KeyboardConfig`, `toggleVMX11Keyboard`, `resetVMUnkernelDataDisk`, `respondX11Request`, `stageFilesToVM`, `openTerminalSession`, `sendTerminalInput`, `resizeTerminalSession` (`src/core/orchestrator/utils/operations/vm.ts`)
 - **Tasks:** `syncTaskToServer`, `deleteTaskFromServer`, `shouldStartLocalScheduler` (`src/core/orchestrator/utils/operations/task.ts`)
 
 Initialization is handled by modular setup functions (`initCoreConfig`, `initChannelsAndRooms`, `initWorkerAndScheduler`) coordinated during app startup. Non-critical tasks (such as background model registry fetching and full static site manifest syncing) are deferred via `requestIdleCallback` during `initTasks` (`src/core/orchestrator/utils/init-tasks.ts`) to maintain immediate UI responsiveness.

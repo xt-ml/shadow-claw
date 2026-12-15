@@ -95,4 +95,65 @@ describe("handleOrchestratorX11Connection", () => {
       spy.mockRestore();
     }
   });
+
+  it("forwards dragAndDropConfig, keyboardConfig, and stageFilesHandler when provided", async () => {
+    const host = document.createElement("div");
+    const root = host.attachShadow({ mode: "open" });
+    const setDragAndDropConfig = jest.fn();
+    const setKeyboardConfig = jest.fn();
+    const setStageFilesHandler = jest.fn();
+    const attachConnection = jest.fn();
+    const load = jest.fn(async () => {});
+
+    const origCreate = document.createElement.bind(document);
+    const spy = jest
+      .spyOn(document, "createElement")
+      .mockImplementation((tag: string, options?: ElementCreationOptions) => {
+        const el = origCreate(tag, options) as any;
+        if (tag === "shadow-claw-x11-window") {
+          el.attachConnection = attachConnection;
+          el.setDragAndDropConfig = setDragAndDropConfig;
+          el.setKeyboardConfig = setKeyboardConfig;
+          el.setStageFilesHandler = setStageFilesHandler;
+        }
+        return el;
+      });
+
+    try {
+      const port = { id: 4 } as unknown as MessagePort;
+      const dnd = {
+        enabled: true,
+        mode: "xdnd" as const,
+        stagingDir: "/home/user/drops",
+        persistToWorkspace: false,
+        maxFileBytes: 1024,
+        maxTotalBytes: 2048,
+        maxFilesPerDrop: 5,
+        allowTextDrop: true,
+        showImportButton: "always" as const,
+      };
+      const kbd = {
+        virtualKeyboard: "auto" as const,
+        showToolbar: "auto" as const,
+        showToggleButton: "always" as const,
+        unicodeKeymap: true,
+        captureShortcuts: true,
+        layout: "en",
+      };
+      const handler = jest.fn(async () => []);
+
+      await handleOrchestratorX11Connection(root, { port }, load, false, null, {
+        dragAndDropConfig: dnd,
+        keyboardConfig: kbd,
+        stageFilesHandler: handler,
+      });
+
+      expect(setDragAndDropConfig).toHaveBeenCalledWith(dnd);
+      expect(setKeyboardConfig).toHaveBeenCalledWith(kbd);
+      expect(setStageFilesHandler).toHaveBeenCalledWith(handler);
+      expect(attachConnection).toHaveBeenCalledWith(port);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

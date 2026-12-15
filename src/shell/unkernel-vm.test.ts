@@ -2610,5 +2610,86 @@ describe("unkernel-vm", () => {
         (WebAssembly as any).promising = originalPromising;
       }
     });
+
+    it("stages files into MemoryFs in RAM-only mode without OPFS writes when persistToWorkspace is false", async () => {
+      const memFs = new FakeMemoryFs();
+      const bridge = new UnkernelWorkspaceBridge(memFs as any);
+      const groupId = "stage-ram-only";
+      groupTrees.delete(groupId);
+
+      const staged = await bridge.stageFiles(
+        [
+          {
+            name: "../../nested/my photo.png",
+            bytes: new TextEncoder().encode("png-1"),
+          },
+          {
+            name: "my photo.png",
+            bytes: new TextEncoder().encode("png-2"),
+          },
+        ],
+        {
+          persistToWorkspace: false,
+          stagingDir: "/home/user/drops",
+          groupId,
+          db: {} as any,
+        },
+      );
+
+      expect(staged).toEqual([
+        {
+          originalName: "../../nested/my photo.png",
+          name: "my-photo.png",
+          guestPath: "/home/user/drops/my-photo.png",
+          uri: "file:///home/user/drops/my-photo.png",
+          bytes: 5,
+        },
+        {
+          originalName: "my photo.png",
+          name: "my-photo-2.png",
+          guestPath: "/home/user/drops/my-photo-2.png",
+          uri: "file:///home/user/drops/my-photo-2.png",
+          bytes: 5,
+        },
+      ]);
+      expect(
+        new TextDecoder().decode(memFs.readFile("/drops/my-photo.png")),
+      ).toBe("png-1");
+      expect(
+        new TextDecoder().decode(memFs.readFile("/drops/my-photo-2.png")),
+      ).toBe("png-2");
+      expect(groupTrees.get(groupId)).toBeUndefined();
+    });
+
+    it("persists staged files to OPFS + MemoryFs and prevents syncHostToGuest from clobbering them", async () => {
+      const memFs = new FakeMemoryFs();
+      const bridge = new UnkernelWorkspaceBridge(memFs as any);
+      const groupId = "stage-persist";
+      groupTrees.delete(groupId);
+
+      const staged = await bridge.stageFiles(
+        [{ name: "diagram.svg", bytes: new TextEncoder().encode("<svg/>") }],
+        {
+          persistToWorkspace: true,
+          stagingDir: "/home/user/drops",
+          groupId,
+          db: {} as any,
+        },
+      );
+
+      expect(staged[0]?.guestPath).toBe("/home/user/drops/diagram.svg");
+      const tree = getOrCreateGroupTree(groupId);
+      expect(new TextDecoder().decode(tree.get("drops/diagram.svg")!)).toBe(
+        "<svg/>",
+      );
+      expect(
+        new TextDecoder().decode(memFs.readFile("/drops/diagram.svg")),
+      ).toBe("<svg/>");
+
+      await bridge.syncHostToGuest({ db: {} as any, groupId });
+      expect(
+        new TextDecoder().decode(memFs.readFile("/drops/diagram.svg")),
+      ).toBe("<svg/>");
+    });
   });
 });

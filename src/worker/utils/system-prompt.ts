@@ -1,5 +1,6 @@
 import { ASSISTANT_NAME } from "../../config/config.js";
 import { isHeadlessMode, filterHeadlessTools } from "../../config/headless.js";
+import { extractToolBrief } from "../../utils/extract-tool-brief.js";
 import { TOOL_DEFINITIONS } from "../../subsystems/tools/tools.js";
 import type { ToolDefinition } from "../../subsystems/tools/types.js";
 import type { SkillRecord } from "../../subsystems/skills/types.js";
@@ -28,7 +29,7 @@ export function buildSystemPrompt(
   const toolList = hasTools
     ? defs
         .map((t) => {
-          const brief = t.description.split(". ")[0];
+          const brief = extractToolBrief(t.description);
 
           return `- **${t.name}**: ${brief}.`;
         })

@@ -52,6 +52,8 @@ const XI_BUTTON_CLASS = 1;
 const XI_VALUATOR_CLASS = 2;
 const XI_MODE_RELATIVE = 0;
 
+const XI_LEGACY_EVENTS_COUNT = 17; // IEVENTS in X11/extensions/XIproto.h (non-GenericEvent XI1 event slots)
+
 const XI_KEY_PRESS = 2;
 const XI_KEY_RELEASE = 3;
 const XI_BUTTON_PRESS = 4;
@@ -61,6 +63,11 @@ const XI_ENTER = 7;
 const XI_LEAVE = 8;
 const XI_FOCUS_IN = 9;
 const XI_FOCUS_OUT = 10;
+const XI_RAW_KEY_PRESS = 13;
+const XI_RAW_KEY_RELEASE = 14;
+const XI_RAW_BUTTON_PRESS = 15;
+const XI_RAW_BUTTON_RELEASE = 16;
+const XI_RAW_MOTION = 17;
 
 const NOTIFY_ANCESTOR = 0;
 const NOTIFY_VIRTUAL = 1;
@@ -188,7 +195,9 @@ function isKeyboardEventType(evtype: number): boolean {
     evtype === XI_KEY_PRESS ||
     evtype === XI_KEY_RELEASE ||
     evtype === XI_FOCUS_IN ||
-    evtype === XI_FOCUS_OUT
+    evtype === XI_FOCUS_OUT ||
+    evtype === XI_RAW_KEY_PRESS ||
+    evtype === XI_RAW_KEY_RELEASE
   );
 }
 
@@ -484,6 +493,47 @@ function buildXIEnterFocusPacket(opts: {
   return pkt;
 }
 
+function writeFP3232(dv: DataView, offset: number, value: number): void {
+  const integral = Math.floor(value);
+  const frac = Math.round((value - integral) * 0x100000000) >>> 0;
+  dv.setInt32(offset, integral | 0, true);
+  dv.setUint32(offset + 4, frac, true);
+}
+
+function buildXIRawEventPacket(opts: {
+  extensionOpcode: number;
+  evtype: number;
+  deviceid: number;
+  sourceid: number;
+  time: number;
+  detail: number;
+  valuators?: readonly [number, number];
+}): Uint8Array {
+  const hasValuators = opts.valuators !== undefined;
+  // 32-byte xXIRawEvent header + optional (4-byte mask + 2x FP3232 normal + 2x FP3232 raw = 36 bytes)
+  const totalBytes = hasValuators ? 68 : 32;
+  const pkt = new Uint8Array(totalBytes);
+  const dv = new DataView(pkt.buffer);
+  pkt[0] = GENERIC_EVENT_TYPE;
+  pkt[1] = opts.extensionOpcode & 0xff;
+  dv.setUint32(4, (totalBytes - 32) / 4, true); // 9 words with 2 axes, 0 without
+  dv.setUint16(8, opts.evtype, true);
+  dv.setUint16(10, opts.deviceid, true);
+  dv.setUint32(12, opts.time >>> 0, true);
+  dv.setUint32(16, opts.detail >>> 0, true);
+  dv.setUint16(20, opts.sourceid, true);
+  dv.setUint16(22, hasValuators ? 1 : 0, true); // valuators_len in 4-byte units
+  // flags (24..27) and pad2 (28..31) remain 0
+  if (opts.valuators) {
+    pkt[32] = 0x03; // axes 0 (X) and 1 (Y)
+    writeFP3232(dv, 36, opts.valuators[0]);
+    writeFP3232(dv, 44, opts.valuators[1]);
+    writeFP3232(dv, 52, opts.valuators[0]); // raw_values X
+    writeFP3232(dv, 60, opts.valuators[1]); // raw_values Y
+  }
+  return pkt;
+}
+
 /**
  * Registers minimal Generic Event Extension (1.0) and XInputExtension (XI 2.2)
  * handlers on a `node-x11` `XServer` instance so GTK4 and XI2-capable X11
@@ -617,7 +667,9 @@ export function installX11XInput2Extension(server: XServerLike): void {
   const xiMeta: XI2ExtensionMeta =
     xiServer.extensions?.get("XInputExtension") ??
     xiServer.registerExtension("XInputExtension", {
-      eventsCount: 0,
+      // Reserve IEVENTS (17) legacy event slots so libXi does not install
+      // XInputWireToEvent over core event opcodes 0..16 (including Expose = 12).
+      eventsCount: XI_LEGACY_EVENTS_COUNT,
       errorsCount: 5,
       handleRequest(s, client, minor, body) {
         const dv = asDataView(body);
@@ -1313,9 +1365,49 @@ export function installX11XInput2Extension(server: XServerLike): void {
     );
   };
 
+  const dispatchXi2RawEvent = (
+    evtype: number,
+    detail: number,
+    valuators?: readonly [number, number],
+  ): void => {
+    const rootId = xiServer.root?.id;
+    if (rootId === undefined) return;
+    const isKey = isKeyboardEventType(evtype);
+    const masterId = isKey ? DEVICE_MASTER_KEYBOARD : DEVICE_MASTER_POINTER;
+    const slaveId = isKey ? DEVICE_SLAVE_KEYBOARD : DEVICE_SLAVE_POINTER;
+    const time = (xiServer.now?.() ?? 0) >>> 0;
+
+    for (const [client, clientMap] of selections) {
+      if (!client.alive) continue;
+      const rootMap = clientMap.get(rootId);
+      if (!rootMap) continue;
+      const hasMaster =
+        maskHasEvent(rootMap.get(XI_ALL_MASTER_DEVICES), evtype) ||
+        maskHasEvent(rootMap.get(XI_ALL_DEVICES), evtype) ||
+        maskHasEvent(rootMap.get(masterId), evtype);
+      const hasSlave = !hasMaster && maskHasEvent(rootMap.get(slaveId), evtype);
+      if (!hasMaster && !hasSlave) continue;
+
+      sendRawEvent(
+        client,
+        buildXIRawEventPacket({
+          extensionOpcode: xiMeta.majorOpcode,
+          evtype,
+          deviceid: hasMaster ? masterId : slaveId,
+          sourceid: slaveId,
+          time,
+          detail,
+          valuators,
+        }),
+      );
+    }
+  };
+
   // Wrap core input injection + SetInputFocus so XI2 events follow core state transitions.
   const origInjectPointerMove = xiServer.injectPointerMove.bind(xiServer);
   xiServer.injectPointerMove = (x: number, y: number) => {
+    const prevX = xiServer.pointer?.x ?? 0;
+    const prevY = xiServer.pointer?.y ?? 0;
     const oldWin = (xiServer.pointerWindow?.() ??
       xiServer.root) as XI2WindowLike;
     const mods = currentModifiersMask(xiServer);
@@ -1327,6 +1419,9 @@ export function installX11XInput2Extension(server: XServerLike): void {
       emitXi2PointerCrossing(oldWin, newWin, mods, buttonsMask);
     }
     dispatchXi2DeviceEvent(XI_MOTION, 0, mods, buttonsMask);
+    const dx = (xiServer.pointer?.x ?? x) - prevX;
+    const dy = (xiServer.pointer?.y ?? y) - prevY;
+    dispatchXi2RawEvent(XI_RAW_MOTION, 0, [dx, dy]);
   };
 
   const origInjectButton = xiServer.injectButton.bind(xiServer);
@@ -1357,6 +1452,10 @@ export function installX11XInput2Extension(server: XServerLike): void {
         pointerGrab = null;
       }
     }
+    dispatchXi2RawEvent(
+      isPress ? XI_RAW_BUTTON_PRESS : XI_RAW_BUTTON_RELEASE,
+      button,
+    );
   };
 
   const origInjectKey = xiServer.injectKey.bind(xiServer);
@@ -1369,6 +1468,10 @@ export function installX11XInput2Extension(server: XServerLike): void {
       keycode,
       mods,
       buttonsMask,
+    );
+    dispatchXi2RawEvent(
+      isPress ? XI_RAW_KEY_PRESS : XI_RAW_KEY_RELEASE,
+      keycode,
     );
   };
 

@@ -176,6 +176,7 @@ describe("x11-xinput2-extension", () => {
     expect(ge.present).toBe(true);
     const xi = await client.queryExtension("XInputExtension");
     expect(xi.present).toBe(true);
+    expect(xi.firstEvent).toBeGreaterThanOrEqual(64);
 
     // GEQueryVersion (minor 0)
     client.packets.length = 0;
@@ -614,5 +615,187 @@ describe("x11-xinput2-extension", () => {
     expect(cursorChanges[0]).toBe(win);
 
     client.close();
+  });
+
+  it("delivers XI_RawMotion/XI_RawButton*/XI_RawKey* on root window without suppressing Expose", async () => {
+    const server = new XServer({ width: 800, height: 600 });
+    installX11XInput2Extension(server);
+
+    const rootClient = createX11TestClient(server);
+    const nonRootClient = createX11TestClient(server);
+    const { rootId } = await rootClient.connect();
+    const { baseId } = await nonRootClient.connect();
+    const xi = await rootClient.queryExtension("XInputExtension");
+    await nonRootClient.queryExtension("XInputExtension");
+
+    const buildRawSelectBody = (
+      wid: number,
+      deviceid: number,
+      maskBits: number,
+    ) => {
+      const body = new Uint8Array(16);
+      const dv = new DataView(body.buffer);
+      dv.setUint32(0, wid, true);
+      dv.setUint16(4, 1, true); // num_masks
+      dv.setUint16(8, deviceid, true);
+      dv.setUint16(10, 1, true); // mask_len = 1 word
+      dv.setUint32(12, maskBits, true);
+      return body;
+    };
+
+    const rawAllMask =
+      (1 << 13) | // XI_RawKeyPress
+      (1 << 14) | // XI_RawKeyRelease
+      (1 << 15) | // XI_RawButtonPress
+      (1 << 16) | // XI_RawButtonRelease
+      (1 << 17); // XI_RawMotion
+
+    // rootClient selects all XI2 raw events on root window for XIAllMasterDevices (1)
+    rootClient.sendReqBytes(
+      xi.majorOpcode,
+      46,
+      buildRawSelectBody(rootId, 1, rawAllMask),
+    );
+
+    // nonRootClient selects XI_RawMotion on a non-root window (must NOT receive raw events)
+    const childWinId = baseId + 1;
+    nonRootClient.sendReq(1, 24, [
+      childWinId,
+      rootId,
+      0,
+      (100 << 16) | 100,
+      0,
+      0,
+      0x00000800, // CWEventMask
+      0x00008000, // ExposureMask
+    ]);
+    nonRootClient.sendReqBytes(
+      xi.majorOpcode,
+      46,
+      buildRawSelectBody(childWinId, 1, 1 << 17),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    rootClient.packets.length = 0;
+    nonRootClient.packets.length = 0;
+
+    // Move pointer twice and verify delta valuators + FP3232 encoding
+    server.injectPointerMove(120, 90);
+    server.injectPointerMove(135, 80);
+
+    await rootClient.waitFor(
+      () =>
+        rootClient.packets.filter(
+          (p) =>
+            p.kind === "event" &&
+            p.raw[0] === 35 &&
+            p.raw.readUInt16LE(8) === 17,
+        ).length >= 2,
+    );
+
+    const rawMotions = rootClient.packets
+      .filter(
+        (p) =>
+          p.kind === "event" && p.raw[0] === 35 && p.raw.readUInt16LE(8) === 17,
+      )
+      .map((p) => p.raw);
+    expect(rawMotions).toHaveLength(2);
+    const second = rawMotions[1]!;
+    expect(second.length).toBe(68);
+    expect(second[1]).toBe(xi.majorOpcode);
+    expect(second.readUInt32LE(4)).toBe(9); // (68 - 32) / 4
+    expect(second.readUInt16LE(10)).toBe(2); // Virtual core pointer
+    expect(second.readUInt16LE(20)).toBe(4); // Virtual core XTEST pointer (sourceid)
+    expect(second.readUInt16LE(22)).toBe(1); // valuators_len = 1 word
+    expect(second[32]).toBe(0x03); // mask bits for X & Y
+    expect(second.readInt32LE(36)).toBe(15); // dx integral
+    expect(second.readUInt32LE(40)).toBe(0);
+    expect(second.readInt32LE(44)).toBe(-10); // dy integral
+    expect(second.readUInt32LE(48)).toBe(0);
+    expect(second.readInt32LE(52)).toBe(15); // raw dx integral
+    expect(second.readInt32LE(60)).toBe(-10); // raw dy integral
+
+    // nonRootClient must NOT receive XI_RawMotion for non-root selection
+    expect(
+      nonRootClient.packets.some(
+        (p) =>
+          p.kind === "event" && p.raw[0] === 35 && p.raw.readUInt16LE(8) === 17,
+      ),
+    ).toBe(false);
+
+    // Raw button and raw key events
+    rootClient.packets.length = 0;
+    server.injectButton(1, true);
+    server.injectButton(1, false);
+    server.injectKey(38, true);
+    server.injectKey(38, false);
+
+    await rootClient.waitFor(
+      () =>
+        rootClient.packets.filter((p) => p.kind === "event" && p.raw[0] === 35)
+          .length >= 4,
+    );
+    const rawButtonsAndKeys = rootClient.packets
+      .filter((p) => p.kind === "event" && p.raw[0] === 35)
+      .map((p) => ({
+        len: p.raw.length,
+        wordLen: p.raw.readUInt32LE(4),
+        evtype: p.raw.readUInt16LE(8),
+        deviceid: p.raw.readUInt16LE(10),
+        detail: p.raw.readUInt32LE(16),
+        sourceid: p.raw.readUInt16LE(20),
+        valLen: p.raw.readUInt16LE(22),
+      }));
+    expect(rawButtonsAndKeys).toEqual([
+      {
+        len: 32,
+        wordLen: 0,
+        evtype: 15,
+        deviceid: 2,
+        detail: 1,
+        sourceid: 4,
+        valLen: 0,
+      },
+      {
+        len: 32,
+        wordLen: 0,
+        evtype: 16,
+        deviceid: 2,
+        detail: 1,
+        sourceid: 4,
+        valLen: 0,
+      },
+      {
+        len: 32,
+        wordLen: 0,
+        evtype: 13,
+        deviceid: 3,
+        detail: 38,
+        sourceid: 5,
+        valLen: 0,
+      },
+      {
+        len: 32,
+        wordLen: 0,
+        evtype: 14,
+        deviceid: 3,
+        detail: 38,
+        sourceid: 5,
+        valLen: 0,
+      },
+    ]);
+
+    // Mapping childWinId delivers core Expose (opcode 12) intact even with XI2 enabled
+    nonRootClient.packets.length = 0;
+    nonRootClient.sendReq(8, 0, [childWinId]);
+    await nonRootClient.waitFor(() =>
+      nonRootClient.packets.some((p) => p.kind === "event" && p.raw[0] === 12),
+    );
+    expect(
+      nonRootClient.packets.some((p) => p.kind === "event" && p.raw[0] === 12),
+    ).toBe(true);
+
+    rootClient.close();
+    nonRootClient.close();
   });
 });

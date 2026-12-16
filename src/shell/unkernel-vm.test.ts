@@ -104,22 +104,29 @@ jest.unstable_mockModule("../storage/get-group-dir.js", () => ({
 
 const {
   ALPINE_PACKAGES_HTTP_REWRITE_CMD,
+  DEBIAN_PACKAGES_HTTP_REWRITE_CMD,
+  DEFAULT_ALPINE_CORS_MIRRORS,
+  DEFAULT_DEBIAN_CORS_MIRRORS,
   DEFAULT_UNKERNEL_DATA_DISK_MODE,
   DEFAULT_UNKERNEL_DATA_DISK_SIZE_GIB,
   DEFAULT_UNKERNEL_MEMORY_MIB,
+  UNKERNEL_LOCALHOST_DEBIAN_CORS_MIRROR,
   UnkernelWorkspaceBridge,
   checkUnkernelRuntimeSupport,
   collectNetBridgeProbeOrigins,
   createAlpinePackagesBackend,
   createMemoryBlockDevice,
+  createPackagesBackend,
   createUnkernelBootOutputForwarder,
   createUnkernelVM,
   fetchDistroBlockDevice,
+  getDefaultDebianCorsMirrors,
   isPrivateOrLoopbackHost,
   normalizeUnkernelDataDiskMode,
   normalizeUnkernelDataDiskSizeGiB,
   normalizeUnkernelMemoryMiB,
   normalizeUnkernelNetMode,
+  normalizeUnkernelPackageMirrorUrl,
   normalizeWorkspaceRelPath,
   probeLocalWispBridgeUrl,
   resetUnkernelDataDisk,
@@ -406,6 +413,7 @@ describe("unkernel-vm", () => {
         net: undefined,
         mode: "offline",
         needsAlpineHttpRepos: false,
+        needsPackagesHttpRepos: false,
       });
 
       // auto prefers explicit wispUrl, then explicit gatewayUrl
@@ -469,7 +477,7 @@ describe("unkernel-vm", () => {
         net: { kind: "wisp", url: "wss://host.example/ws/wisp" },
       });
 
-      // auto falls back to zero-server Alpine packages when no server capabilities exist
+      // auto falls back to zero-server Alpine/Debian packages when no server capabilities exist
       const pkgFallback = await resolveUnkernelNetwork({
         allowFullInternetAccess: true,
         netMode: "auto",
@@ -479,6 +487,7 @@ describe("unkernel-vm", () => {
       });
       expect(pkgFallback.mode).toBe("packages");
       expect(pkgFallback.needsAlpineHttpRepos).toBe(true);
+      expect(pkgFallback.needsPackagesHttpRepos).toBe(true);
       expect(fetchRoutes).toHaveBeenCalled();
 
       // explicit wisp / gateway modes respect probed endpoints or stay offline
@@ -494,6 +503,7 @@ describe("unkernel-vm", () => {
         net: undefined,
         mode: "offline",
         needsAlpineHttpRepos: false,
+        needsPackagesHttpRepos: false,
       });
 
       await expect(
@@ -673,18 +683,25 @@ describe("unkernel-vm", () => {
       ).toBeNull();
     });
 
-    it("createAlpinePackagesBackend validates /alpine/ paths and rewrites Alpine repos on boot", async () => {
+    it("createPackagesBackend validates paths, supports Alpine/Debian routes, and rewrites Alpine repos on boot", async () => {
       const fetchMock = jest.fn<any>(async (url: string) => ({
         ok: true,
         status: 200,
         headers: new Headers(),
         url,
       }));
-      let capturedHandler: ((req: Request) => Promise<Response>) | undefined;
+      let capturedRoutes: Record<string, (req: Request) => Promise<Response>> =
+        {};
+      const execMock = jest.fn<any>(async () => ({
+        stdout: "",
+        stderr: "",
+        exitCode: 0,
+        signal: null,
+      }));
       const sdk = {
         MemoryFs: FakeMemoryFs as any,
         fetchRoutes: jest.fn((_inner: unknown, routes: Record<string, any>) => {
-          capturedHandler = routes["dl-cdn.alpinelinux.org"];
+          capturedRoutes = routes;
           return { kind: "fetchRoutes" };
         }),
         createKernel: jest.fn(async () => ({
@@ -694,39 +711,95 @@ describe("unkernel-vm", () => {
           stop: jest.fn(),
         })),
       };
-      const execMock = jest.fn<any>(async () => ({
-        stdout: "",
-        stderr: "",
-        exitCode: 0,
-        signal: null,
-      }));
 
-      createAlpinePackagesBackend(sdk, fetchMock);
-      expect(capturedHandler).toBeDefined();
+      createPackagesBackend(sdk, {
+        fetchImpl: fetchMock,
+        origin: "https://xt-ml.github.io",
+        alpineStartIndex: 0,
+        debianStartIndex: 0,
+      });
+      const alpineHandler = capturedRoutes["dl-cdn.alpinelinux.org"];
+      const debianHandler = capturedRoutes["deb.debian.org"];
+      const securityHandler = capturedRoutes["security.debian.org"];
+      expect(alpineHandler).toBeDefined();
+      expect(debianHandler).toBeDefined();
+      expect(securityHandler).toBeDefined();
 
-      const badRes = await capturedHandler!(
+      const badRes = await alpineHandler!(
         new Request("http://dl-cdn.alpinelinux.org/etc/passwd"),
       );
       expect(badRes.status).toBe(404);
 
-      const encodedRes = await capturedHandler!(
+      const encodedRes = await alpineHandler!(
         new Request("http://dl-cdn.alpinelinux.org/alpine/%2fetc/passwd"),
       );
       expect(encodedRes.status).toBe(404);
 
-      await capturedHandler!(
+      await alpineHandler!(
         new Request(
           "http://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/APKINDEX.tar.gz",
         ),
       );
       expect(fetchMock).toHaveBeenCalledWith(
-        "https://repo.c48.uk/alpine/v3.24/main/aarch64/APKINDEX.tar.gz",
+        `${DEFAULT_ALPINE_CORS_MIRRORS[0]}/alpine/v3.24/main/aarch64/APKINDEX.tar.gz`,
         expect.objectContaining({
           method: "GET",
           credentials: "omit",
           redirect: "error",
         }),
       );
+
+      expect(
+        (await debianHandler!(new Request("http://deb.debian.org/etc/passwd")))
+          .status,
+      ).toBe(404);
+      expect(
+        (
+          await debianHandler!(
+            new Request("http://deb.debian.org/debian/%2fetc/passwd"),
+          )
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await securityHandler!(
+            new Request(
+              "http://security.debian.org/debian/dists/trixie/InRelease",
+            ),
+          )
+        ).status,
+      ).toBe(404);
+
+      await debianHandler!(
+        new Request("http://deb.debian.org/debian/dists/trixie/InRelease"),
+      );
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        `${DEFAULT_DEBIAN_CORS_MIRRORS[0]}/debian/dists/trixie/InRelease`,
+        expect.objectContaining({
+          method: "GET",
+          credentials: "omit",
+          redirect: "error",
+        }),
+      );
+
+      await securityHandler!(
+        new Request(
+          "http://security.debian.org/debian-security/dists/trixie-security/InRelease",
+        ),
+      );
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        `${DEFAULT_DEBIAN_CORS_MIRRORS[0]}/debian-security/dists/trixie-security/InRelease`,
+        expect.objectContaining({
+          method: "GET",
+          credentials: "omit",
+          redirect: "error",
+        }),
+      );
+
+      // Backward-compatible wrapper still registers Alpine + Debian routes
+      createAlpinePackagesBackend(sdk, fetchMock);
+      expect(capturedRoutes["dl-cdn.alpinelinux.org"]).toBeDefined();
+      expect(capturedRoutes["deb.debian.org"]).toBeDefined();
 
       const vm = await createUnkernelVM({
         allowFullInternetAccess: true,
@@ -741,6 +814,375 @@ describe("unkernel-vm", () => {
         ["-c", ALPINE_PACKAGES_HTTP_REWRITE_CMD],
         expect.objectContaining({ cwd: "/home/user" }),
       );
+    });
+
+    it("rotates mirrors round-robin across sessions while staying sticky within a session and failing over cleanly", async () => {
+      const makeSdk = (
+        routesOut: Record<string, (req: Request) => Promise<Response>>[],
+      ) => ({
+        fetchRoutes: jest.fn((_inner: unknown, routes: Record<string, any>) => {
+          routesOut.push(routes);
+          return { kind: "fetchRoutes" };
+        }),
+      });
+
+      // 1. Round-robin across sessions + per-session stickiness
+      const routesPerSession: Record<
+        string,
+        (req: Request) => Promise<Response>
+      >[] = [];
+      const calledUrls: string[] = [];
+      const okFetch = jest.fn<any>(async (url: string) => {
+        calledUrls.push(url);
+        return new Response("ok", { status: 200 });
+      });
+
+      createPackagesBackend(makeSdk(routesPerSession), {
+        fetchImpl: okFetch,
+        origin: "https://xt-ml.github.io",
+      });
+      createPackagesBackend(makeSdk(routesPerSession), {
+        fetchImpl: okFetch,
+        origin: "https://xt-ml.github.io",
+      });
+
+      await routesPerSession[0]!["deb.debian.org"]!(
+        new Request("http://deb.debian.org/debian/dists/trixie/InRelease"),
+      );
+      await routesPerSession[0]!["deb.debian.org"]!(
+        new Request(
+          "http://deb.debian.org/debian/dists/trixie/main/binary-arm64/Packages.xz",
+        ),
+      );
+      await routesPerSession[1]!["deb.debian.org"]!(
+        new Request("http://deb.debian.org/debian/dists/trixie/InRelease"),
+      );
+
+      // Session 0 stays sticky to the same mirror for InRelease + Packages.xz
+      const host0a = new URL(calledUrls[0]!).origin;
+      const host0b = new URL(calledUrls[1]!).origin;
+      const host1 = new URL(calledUrls[2]!).origin;
+      expect(host0a).toBe(host0b);
+      expect(host1).not.toBe(host0a);
+
+      // 2. Failover on 503 / 403 / network throw promotes fallback on 200,
+      //    but does NOT promote when fallback returns 404 (e.g., CORS-less 404 on primary)
+      const failoverRoutes: Record<
+        string,
+        (req: Request) => Promise<Response>
+      >[] = [];
+      const failoverCalls: string[] = [];
+      let primaryBehavior: "throw" | "503" | "200" = "throw";
+      let secondaryStatus = 404;
+
+      const failoverFetch = jest.fn<any>(async (url: string) => {
+        failoverCalls.push(url);
+        if (url.startsWith("https://mirror-a.example")) {
+          if (primaryBehavior === "throw") {
+            throw new TypeError("Failed to fetch");
+          }
+          if (primaryBehavior === "503") {
+            return new Response("busy", { status: 503 });
+          }
+          return new Response("from-a", { status: 200 });
+        }
+        return new Response("from-b", { status: secondaryStatus });
+      });
+
+      createPackagesBackend(makeSdk(failoverRoutes), {
+        fetchImpl: failoverFetch,
+        debianMirrors: ["https://mirror-a.example", "https://mirror-b.example"],
+        debianStartIndex: 0,
+      });
+
+      // Active mirror A throws (e.g. CORS-blocked 404) -> fallback B returns 404 -> A stays active
+      const res404 = await failoverRoutes[0]!["deb.debian.org"]!(
+        new Request(
+          "http://deb.debian.org/debian/dists/trixie/main/i18n/Translation-en.bz2",
+        ),
+      );
+      expect(res404.status).toBe(404);
+      expect(failoverCalls).toEqual([
+        "https://mirror-a.example/debian/dists/trixie/main/i18n/Translation-en.bz2",
+        "https://mirror-b.example/debian/dists/trixie/main/i18n/Translation-en.bz2",
+      ]);
+
+      primaryBehavior = "200";
+      failoverCalls.length = 0;
+      const resStillA = await failoverRoutes[0]!["deb.debian.org"]!(
+        new Request("http://deb.debian.org/debian/dists/trixie/InRelease"),
+      );
+      expect(await resStillA.text()).toBe("from-a");
+      expect(failoverCalls).toEqual([
+        "https://mirror-a.example/debian/dists/trixie/InRelease",
+      ]);
+
+      // Normal 404 on active mirror does NOT fail over
+      const noFailoverRoutes: Record<
+        string,
+        (req: Request) => Promise<Response>
+      >[] = [];
+      const noFailoverFetch = jest.fn<any>(
+        async () => new Response("missing", { status: 404 }),
+      );
+      createPackagesBackend(makeSdk(noFailoverRoutes), {
+        fetchImpl: noFailoverFetch,
+        debianMirrors: ["https://mirror-a.example", "https://mirror-b.example"],
+        debianStartIndex: 0,
+      });
+      const direct404 = await noFailoverRoutes[0]!["deb.debian.org"]!(
+        new Request("http://deb.debian.org/debian/dists/trixie/missing"),
+      );
+      expect(direct404.status).toBe(404);
+      expect(noFailoverFetch).toHaveBeenCalledTimes(1);
+
+      // 503 on active mirror fails over to B (200) and promotes B as sticky
+      primaryBehavior = "503";
+      secondaryStatus = 200;
+      failoverCalls.length = 0;
+      const promotedRes = await failoverRoutes[0]!["deb.debian.org"]!(
+        new Request("http://deb.debian.org/debian/dists/trixie/InRelease"),
+      );
+      expect(await promotedRes.text()).toBe("from-b");
+      await failoverRoutes[0]!["deb.debian.org"]!(
+        new Request("http://deb.debian.org/debian/dists/trixie/Packages.xz"),
+      );
+      expect(failoverCalls).toEqual([
+        "https://mirror-a.example/debian/dists/trixie/InRelease",
+        "https://mirror-b.example/debian/dists/trixie/InRelease",
+        "https://mirror-b.example/debian/dists/trixie/Packages.xz",
+      ]);
+
+      // Range request preflight failure falls back to simple GET on the same mirror
+      const rangeRoutes: Record<string, (req: Request) => Promise<Response>>[] =
+        [];
+      const rangeCalls: Array<{ url: string; hasRange: boolean }> = [];
+      const rangeFetch = jest.fn<any>(
+        async (url: string, init?: RequestInit) => {
+          const hasRange = Boolean(
+            init?.headers &&
+            "Range" in (init.headers as Record<string, string>),
+          );
+          rangeCalls.push({ url, hasRange });
+          if (hasRange) {
+            throw new TypeError("CORS preflight failed");
+          }
+          return new Response("full", { status: 200 });
+        },
+      );
+      createPackagesBackend(makeSdk(rangeRoutes), {
+        fetchImpl: rangeFetch,
+        alpineMirrors: ["https://mirror-a.example", "https://mirror-b.example"],
+        alpineStartIndex: 0,
+      });
+      const rangeReq = new Request(
+        "http://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/busybox.apk",
+      );
+      const fakeRangeHeaders = new Map([["range", "bytes=0-100"]]);
+      Object.defineProperty(rangeReq, "headers", {
+        value: {
+          get: (k: string) => fakeRangeHeaders.get(k.toLowerCase()) ?? null,
+          has: (k: string) => fakeRangeHeaders.has(k.toLowerCase()),
+        },
+      });
+      const rangeRes =
+        await rangeRoutes[0]!["dl-cdn.alpinelinux.org"]!(rangeReq);
+      expect(await rangeRes.text()).toBe("full");
+      expect(rangeCalls).toEqual([
+        {
+          url: "https://mirror-a.example/alpine/v3.24/main/aarch64/busybox.apk",
+          hasRange: true,
+        },
+        {
+          url: "https://mirror-a.example/alpine/v3.24/main/aarch64/busybox.apk",
+          hasRange: false,
+        },
+      ]);
+    });
+
+    it("getDefaultDebianCorsMirrors includes mirror.unkernel.dev only for localhost and unkernel.dev origins", () => {
+      expect(getDefaultDebianCorsMirrors("http://localhost:8888")).toEqual([
+        UNKERNEL_LOCALHOST_DEBIAN_CORS_MIRROR,
+        ...DEFAULT_DEBIAN_CORS_MIRRORS,
+      ]);
+      expect(getDefaultDebianCorsMirrors("https://lab.unkernel.dev")).toEqual([
+        UNKERNEL_LOCALHOST_DEBIAN_CORS_MIRROR,
+        ...DEFAULT_DEBIAN_CORS_MIRRORS,
+      ]);
+      expect(getDefaultDebianCorsMirrors("https://xt-ml.github.io")).toEqual([
+        ...DEFAULT_DEBIAN_CORS_MIRRORS,
+      ]);
+      expect(getDefaultDebianCorsMirrors("http://127.0.0.1:8888")).toEqual([
+        ...DEFAULT_DEBIAN_CORS_MIRRORS,
+      ]);
+      expect(getDefaultDebianCorsMirrors("null")).toEqual([
+        ...DEFAULT_DEBIAN_CORS_MIRRORS,
+      ]);
+    });
+
+    it("DEBIAN_PACKAGES_HTTP_REWRITE_CMD leaves stock http:// sources untouched and rewrites https://deb.debian.org entries idempotently", async () => {
+      const { execFileSync } = await import("node:child_process");
+      const fs = await import("node:fs");
+      const os = await import("node:os");
+      const path = await import("node:path");
+
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sc-apt-rewrite-"));
+      try {
+        const binDir = path.join(tmpDir, "bin");
+        fs.mkdirSync(binDir);
+        const fakeSudo = path.join(binDir, "sudo");
+        fs.writeFileSync(
+          fakeSudo,
+          `#!/bin/sh\n[ "$1" = "-n" ] && shift\nexec "$@"\n`,
+          { mode: 0o755 },
+        );
+
+        const sourcesList = path.join(tmpDir, "sources.list");
+        const sourcesDir = path.join(tmpDir, "sources.list.d");
+        fs.mkdirSync(sourcesDir);
+        const deb822File = path.join(sourcesDir, "debian.sources");
+
+        const runScript = () =>
+          execFileSync("/bin/sh", ["-c", DEBIAN_PACKAGES_HTTP_REWRITE_CMD], {
+            env: {
+              ...process.env,
+              PATH: `${binDir}:${process.env.PATH || "/usr/bin:/bin"}`,
+              DEBIAN_SOURCES_LIST_FILE: sourcesList,
+              DEBIAN_SOURCES_DIR: sourcesDir,
+            },
+            encoding: "utf8",
+          });
+
+        // Stock http:// entries are a no-op
+        const stockContent =
+          "deb http://deb.debian.org/debian trixie main\ndeb http://deb.debian.org/debian-security trixie-security main\n";
+        fs.writeFileSync(sourcesList, stockContent);
+        expect(runScript()).toBe("");
+        expect(fs.readFileSync(sourcesList, "utf8")).toBe(stockContent);
+
+        // HTTPS stock entries in both .list and .sources are rewritten to http:// while custom mirrors are preserved
+        fs.writeFileSync(
+          sourcesList,
+          "deb https://deb.debian.org/debian trixie main\ndeb https://custom.example/debian trixie main\n",
+        );
+        fs.writeFileSync(
+          deb822File,
+          "Types: deb\nURIs: https://deb.debian.org/debian https://security.debian.org/debian-security\nSuites: trixie\n",
+        );
+
+        const firstOut = runScript();
+        expect(firstOut).toContain("changed");
+        expect(fs.readFileSync(sourcesList, "utf8")).toBe(
+          "deb http://deb.debian.org/debian trixie main\ndeb https://custom.example/debian trixie main\n",
+        );
+        expect(fs.readFileSync(deb822File, "utf8")).toBe(
+          "Types: deb\nURIs: http://deb.debian.org/debian http://security.debian.org/debian-security\nSuites: trixie\n",
+        );
+
+        // Idempotent on second run
+        expect(runScript()).toBe("");
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it("normalizeUnkernelPackageMirrorUrl normalizes valid mirrors, strips repo suffixes, and rejects invalid URLs", () => {
+      expect(
+        normalizeUnkernelPackageMirrorUrl(
+          " https://repo.c48.uk/alpine/ ",
+          "alpine",
+        ),
+      ).toBe("https://repo.c48.uk");
+      expect(
+        normalizeUnkernelPackageMirrorUrl(
+          "https://mirrors.sdu.edu.cn/debian/",
+          "debian",
+        ),
+      ).toBe("https://mirrors.sdu.edu.cn");
+      expect(
+        normalizeUnkernelPackageMirrorUrl(
+          "https://mirror.unkernel.dev/deb/",
+          "debian",
+        ),
+      ).toBe("https://mirror.unkernel.dev/deb");
+      expect(
+        normalizeUnkernelPackageMirrorUrl(
+          "https://mirrors.sdu.edu.cn/debian-security/",
+          "debian",
+        ),
+      ).toBe("https://mirrors.sdu.edu.cn");
+      expect(
+        normalizeUnkernelPackageMirrorUrl("javascript:alert(1)", "alpine"),
+      ).toBe("");
+      expect(
+        normalizeUnkernelPackageMirrorUrl(
+          "https://user:pass@example.com",
+          "debian",
+        ),
+      ).toBe("");
+      expect(
+        normalizeUnkernelPackageMirrorUrl(
+          "https://example.com?foo=1",
+          "debian",
+        ),
+      ).toBe("");
+    });
+
+    it("resolveUnkernelNetwork prioritizes alpineMirror and debianMirror overrides with built-in failover", async () => {
+      const capturedRoutes: Array<
+        Record<string, (req: Request) => Promise<Response>>
+      > = [];
+      const sdk = {
+        wispBackend: jest.fn(),
+        fetchRoutes: jest.fn((_inner: unknown, routes: Record<string, any>) => {
+          capturedRoutes.push(routes);
+          return { kind: "fetchRoutes" };
+        }),
+      };
+
+      const originalFetch = globalThis.fetch;
+      const calls: string[] = [];
+      globalThis.fetch = jest.fn<any>(async (url: string) => {
+        calls.push(url);
+        if (url.startsWith("https://custom-alpine.example")) {
+          return new Response("busy", { status: 503 });
+        }
+        return new Response("ok", { status: 200 });
+      }) as any;
+
+      try {
+        const resolved = await resolveUnkernelNetwork({
+          allowFullInternetAccess: true,
+          netMode: "packages",
+          alpineMirror: "https://custom-alpine.example/alpine/",
+          debianMirror: "https://custom-debian.example/debian/",
+          sdk,
+        });
+        expect(resolved.mode).toBe("packages");
+        expect(capturedRoutes).toHaveLength(1);
+
+        const debRes = await capturedRoutes[0]!["deb.debian.org"]!(
+          new Request("http://deb.debian.org/debian/dists/trixie/InRelease"),
+        );
+        expect(debRes.status).toBe(200);
+        expect(calls[0]).toBe(
+          "https://custom-debian.example/debian/dists/trixie/InRelease",
+        );
+
+        calls.length = 0;
+        const alpRes = await capturedRoutes[0]!["dl-cdn.alpinelinux.org"]!(
+          new Request(
+            "http://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/APKINDEX.tar.gz",
+          ),
+        );
+        expect(alpRes.status).toBe(200);
+        expect(calls).toEqual([
+          "https://custom-alpine.example/alpine/v3.24/main/aarch64/APKINDEX.tar.gz",
+          `${DEFAULT_ALPINE_CORS_MIRRORS[0]}/alpine/v3.24/main/aarch64/APKINDEX.tar.gz`,
+        ]);
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
     });
 
     it("rewrites /etc/apk/repositories and /etc/kw-apk-lazy to http:// via sudo -n when non-root and enables community idempotently", async () => {
@@ -2712,18 +3154,31 @@ describe("unkernel-vm", () => {
   });
 
   describe("releaseTag and distro options", () => {
-    it("resolves debian.erofs for selected releaseTag and skips Alpine apk repo rewrite", async () => {
-      const exec = jest.fn<any>(async () => ({
-        stdout: "",
-        stderr: "",
-        exitCode: 0,
-        signal: null,
-      }));
+    it("resolves debian.erofs for selected releaseTag, skips Alpine apk repo rewrite, and runs Debian http repo rewrite", async () => {
+      let debianRewriteOut = "";
+      const sync = jest.fn(async () => true);
+      const exec = jest.fn<any>(async (_f: string, args: string[]) => {
+        if (args[1] === DEBIAN_PACKAGES_HTTP_REWRITE_CMD) {
+          return {
+            stdout: debianRewriteOut,
+            stderr: "",
+            exitCode: 0,
+            signal: null,
+          };
+        }
+        return {
+          stdout: "",
+          stderr: "",
+          exitCode: 0,
+          signal: null,
+        };
+      });
       const loadDistro = jest.fn(async () => new Uint8Array(64));
       const createKernel = jest.fn<any>(async () => ({
         exited: new Promise(() => {}),
         distro: { name: "debian" },
         exec,
+        sync,
         spawn: jest.fn(),
         stop: jest.fn(),
       }));
@@ -2734,6 +3189,7 @@ describe("unkernel-vm", () => {
         distro: "debian",
         allowFullInternetAccess: true,
         netMode: "packages",
+        dataDiskMode: "persistent",
         loadDistro,
         loadSdk: async () => ({
           MemoryFs: FakeMemoryFs as any,
@@ -2754,8 +3210,32 @@ describe("unkernel-vm", () => {
       const ranApkRewrite = exec.mock.calls.some((call) =>
         String(call[1]?.[1] ?? "").includes("/etc/apk/repositories"),
       );
+      const ranAptRewrite = exec.mock.calls.some(
+        (call) => call[1]?.[1] === DEBIAN_PACKAGES_HTTP_REWRITE_CMD,
+      );
       expect(ranApkRewrite).toBe(false);
+      expect(ranAptRewrite).toBe(true);
+      expect(sync).not.toHaveBeenCalled();
       await vm.destroy();
+
+      debianRewriteOut = "changed\n";
+      sync.mockClear();
+      const vmChanged = await createUnkernelVM({
+        assetBaseUrl: "https://xt-ml.github.io/unkernel/",
+        releaseTag: "v0.3.0-261211-8c60aa6",
+        distro: "debian",
+        allowFullInternetAccess: true,
+        netMode: "packages",
+        dataDiskMode: "persistent",
+        loadDistro,
+        loadSdk: async () => ({
+          MemoryFs: FakeMemoryFs as any,
+          fetchRoutes: jest.fn((_inner: any, routes: any) => routes),
+          createKernel,
+        }),
+      });
+      expect(sync).toHaveBeenCalledTimes(1);
+      await vmChanged.destroy();
     });
 
     it("spawns /bin/bash -l for Debian interactive terminals and /bin/sh -l for Alpine", async () => {

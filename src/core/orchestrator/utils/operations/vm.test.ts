@@ -20,9 +20,11 @@ const {
   setVMBootHost,
   setVMEngine,
   setVMNetworkRelayURL,
+  setVMUnkernelAlpineMirror,
   setVMUnkernelAssetBaseUrl,
   setVMUnkernelDataDiskMode,
   setVMUnkernelDataDiskSizeGiB,
+  setVMUnkernelDebianMirror,
   setVMUnkernelDistro,
   setVMUnkernelGatewayUrl,
   setVMUnkernelImage,
@@ -367,6 +369,38 @@ describe("vm operations", () => {
     );
     expect(state.agentWorker?.postMessage).toHaveBeenCalledWith({
       payload: { unkernelGatewayUrl: "ws://localhost:8888/ws/gateway" },
+      type: "set-vm-mode",
+    });
+
+    await setVMUnkernelAlpineMirror(
+      state,
+      {} as any,
+      " https://repo.c48.uk/alpine/ ",
+      mockSetConfig as any,
+    );
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      {},
+      "vm_unkernel_alpine_mirror",
+      "https://repo.c48.uk",
+    );
+    expect(state.agentWorker?.postMessage).toHaveBeenCalledWith({
+      payload: { unkernelAlpineMirror: "https://repo.c48.uk" },
+      type: "set-vm-mode",
+    });
+
+    await setVMUnkernelDebianMirror(
+      state,
+      {} as any,
+      " https://mirrors.sustech.edu.cn/debian/ ",
+      mockSetConfig as any,
+    );
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      {},
+      "vm_unkernel_debian_mirror",
+      "https://mirrors.sustech.edu.cn",
+    );
+    expect(state.agentWorker?.postMessage).toHaveBeenCalledWith({
+      payload: { unkernelDebianMirror: "https://mirrors.sustech.edu.cn" },
       type: "set-vm-mode",
     });
   });

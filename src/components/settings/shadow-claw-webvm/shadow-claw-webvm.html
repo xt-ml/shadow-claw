@@ -222,7 +222,8 @@
             data-setting="vm-unkernel-net-mode-select"
           >
             <option value="auto">
-              Auto (Local Gateway/Wisp if available, else Alpine packages)
+              Auto (Local Gateway/Wisp if available, else Alpine/Debian
+              packages)
             </option>
             <option value="gateway">
               Gateway (Local/Custom WS — real DNS, ping, half-close)
@@ -231,7 +232,8 @@
               Wisp v1 (Local/External Wisp WS — full TCP/TLS)
             </option>
             <option value="packages">
-              Packages only (Zero-server Alpine apk via fetchRoutes)
+              Packages only (Zero-server Alpine apk / Debian apt via
+              fetchRoutes)
             </option>
             <option value="off">Offline (Loopback only)</option>
           </select>
@@ -245,6 +247,93 @@
             data-action="save-vm-unkernel-net-mode"
           >
             💾 Save Network Mode
+          </button>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="vm-unkernel-alpine-mirror-select">
+            Alpine Package Mirror (Unkernel)
+          </label>
+          <select
+            class="form-select"
+            data-setting="vm-unkernel-alpine-mirror-select"
+            id="vm-unkernel-alpine-mirror-select"
+          >
+            <option value="">Auto (Round-robin built-in CORS mirrors)</option>
+            <option value="https://repo.c48.uk">
+              repo.c48.uk (UK / Europe)
+            </option>
+            <option value="https://mirrors.sdu.edu.cn">
+              mirrors.sdu.edu.cn (China / APAC)
+            </option>
+            <option value="__custom__">Custom CORS mirror URL…</option>
+          </select>
+          <input
+            aria-label="Custom Alpine package mirror URL"
+            class="form-input vm-custom-mirror-input"
+            data-setting="vm-unkernel-alpine-mirror-custom-input"
+            hidden
+            placeholder="https://mirror.example.com"
+            type="url"
+            value=""
+          />
+          <div class="form-helper">
+            Used by Auto (fallback) and Packages only modes for Alpine
+            <code>apk</code>. Custom mirrors must send
+            <code>Access-Control-Allow-Origin: *</code> and serve
+            <code>/alpine/</code>.
+          </div>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="save-vm-unkernel-alpine-mirror"
+            type="button"
+          >
+            💾 Save Alpine Mirror
+          </button>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="vm-unkernel-debian-mirror-select">
+            Debian Package Mirror (Unkernel)
+          </label>
+          <select
+            class="form-select"
+            data-setting="vm-unkernel-debian-mirror-select"
+            id="vm-unkernel-debian-mirror-select"
+          >
+            <option value="">Auto (Round-robin built-in CORS mirrors)</option>
+            <option value="https://mirrors.sustech.edu.cn">
+              mirrors.sustech.edu.cn (China / APAC)
+            </option>
+            <option value="https://mirrors.sdu.edu.cn">
+              mirrors.sdu.edu.cn (China / APAC)
+            </option>
+            <option value="https://mirror.unkernel.dev/deb">
+              mirror.unkernel.dev/deb (localhost / unkernel.dev only)
+            </option>
+            <option value="__custom__">Custom CORS mirror URL…</option>
+          </select>
+          <input
+            aria-label="Custom Debian package mirror URL"
+            class="form-input vm-custom-mirror-input"
+            data-setting="vm-unkernel-debian-mirror-custom-input"
+            hidden
+            placeholder="https://mirror.example.com"
+            type="url"
+            value=""
+          />
+          <div class="form-helper">
+            Used by Auto (fallback) and Packages only modes for Debian
+            <code>apt</code>. Custom mirrors must send
+            <code>Access-Control-Allow-Origin: *</code> and serve
+            <code>/debian/</code> and <code>/debian-security/</code>.
+          </div>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="save-vm-unkernel-debian-mirror"
+            type="button"
+          >
+            💾 Save Debian Mirror
           </button>
         </div>
 

@@ -63,6 +63,12 @@ const mockSetVMUnkernelImage = jest
   .fn<any>()
   .mockResolvedValue({ releaseTag: "v0.3.0-261211-8c60aa6", distro: "alpine" });
 const mockSetVMUnkernelNetMode = jest.fn<any>().mockResolvedValue(undefined);
+const mockSetVMUnkernelAlpineMirror = jest
+  .fn<any>()
+  .mockResolvedValue(undefined);
+const mockSetVMUnkernelDebianMirror = jest
+  .fn<any>()
+  .mockResolvedValue(undefined);
 const mockSetVMUnkernelWispUrl = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMUnkernelGatewayUrl = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMUnkernelMemoryMiB = jest.fn<any>().mockResolvedValue(undefined);
@@ -97,6 +103,8 @@ jest.unstable_mockModule(
     setVMUnkernelAssetBaseUrl: mockSetVMUnkernelAssetBaseUrl,
     setVMUnkernelImage: mockSetVMUnkernelImage,
     setVMUnkernelNetMode: mockSetVMUnkernelNetMode,
+    setVMUnkernelAlpineMirror: mockSetVMUnkernelAlpineMirror,
+    setVMUnkernelDebianMirror: mockSetVMUnkernelDebianMirror,
     setVMUnkernelWispUrl: mockSetVMUnkernelWispUrl,
     setVMUnkernelGatewayUrl: mockSetVMUnkernelGatewayUrl,
     setVMUnkernelMemoryMiB: mockSetVMUnkernelMemoryMiB,
@@ -1621,6 +1629,89 @@ describe("shadow-claw-webvm", () => {
       ]);
     } finally {
       globalThis.fetch = originalFetch;
+      document.body.removeChild(el);
+      (getConfig as any).mockResolvedValue(undefined);
+    }
+  });
+
+  it("hydrates and saves Alpine and Debian package mirror presets and custom URLs", async () => {
+    const { getConfig } = await import("../../../db/get-config.js");
+    const { showWarning } = await import("../../../ui/toast.js");
+    (getConfig as any).mockImplementation(async (_db: any, key: string) => {
+      if (key === "vm_engine") return "unkernel";
+      if (key === "vm_unkernel_alpine_mirror") return "https://repo.c48.uk";
+      if (key === "vm_unkernel_debian_mirror") {
+        return "https://custom-deb.example/mirror";
+      }
+      return undefined;
+    });
+
+    const orch = {
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      agentWorker: { postMessage: jest.fn() },
+    };
+
+    const el = new ShadowClawWebvm();
+    document.body.appendChild(el);
+    try {
+      await el.connectedCallback();
+      el.db = {} as any;
+      el.orchestrator = orch as any;
+      await el.render();
+
+      const alpineSelect = el.shadowRoot?.querySelector(
+        '[data-setting="vm-unkernel-alpine-mirror-select"]',
+      ) as HTMLSelectElement;
+      const alpineCustom = el.shadowRoot?.querySelector(
+        '[data-setting="vm-unkernel-alpine-mirror-custom-input"]',
+      ) as HTMLInputElement;
+      const debianSelect = el.shadowRoot?.querySelector(
+        '[data-setting="vm-unkernel-debian-mirror-select"]',
+      ) as HTMLSelectElement;
+      const debianCustom = el.shadowRoot?.querySelector(
+        '[data-setting="vm-unkernel-debian-mirror-custom-input"]',
+      ) as HTMLInputElement;
+
+      expect(alpineSelect.value).toBe("https://repo.c48.uk");
+      expect(alpineCustom.hidden).toBe(true);
+      expect(debianSelect.value).toBe("__custom__");
+      expect(debianCustom.hidden).toBe(false);
+      expect(debianCustom.value).toBe("https://custom-deb.example/mirror");
+
+      // Selecting custom URL shows input, rejects invalid URL, and normalizes valid URL on save
+      alpineSelect.value = "__custom__";
+      alpineSelect.dispatchEvent(new Event("change"));
+      expect(alpineCustom.hidden).toBe(false);
+
+      alpineCustom.value = "javascript:alert(1)";
+      await el.saveVMUnkernelPackageMirror("alpine");
+      expect(showWarning).toHaveBeenCalledWith(
+        "Please enter a valid HTTP(S) mirror URL",
+        3500,
+      );
+      expect(mockSetVMUnkernelAlpineMirror).not.toHaveBeenCalled();
+
+      alpineCustom.value = "https://mirrors.example.org/alpine/";
+      await el.saveVMUnkernelPackageMirror("alpine");
+      expect(mockSetVMUnkernelAlpineMirror).toHaveBeenCalledWith(
+        orch,
+        el.db,
+        "https://mirrors.example.org",
+      );
+      expect(alpineCustom.value).toBe("https://mirrors.example.org");
+
+      // Selecting built-in Debian mirror hides custom input and saves
+      debianSelect.value = "https://mirrors.sustech.edu.cn";
+      debianSelect.dispatchEvent(new Event("change"));
+      expect(debianCustom.hidden).toBe(true);
+      await el.saveVMUnkernelPackageMirror("debian");
+      expect(mockSetVMUnkernelDebianMirror).toHaveBeenCalledWith(
+        orch,
+        el.db,
+        "https://mirrors.sustech.edu.cn",
+      );
+    } finally {
       document.body.removeChild(el);
       (getConfig as any).mockResolvedValue(undefined);
     }

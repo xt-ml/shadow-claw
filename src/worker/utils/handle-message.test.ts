@@ -25,6 +25,8 @@ describe("handleMessage.js", () => {
   let mockSetVMUnkernelNetModePreference;
   let mockSetVMUnkernelWispUrlPreference;
   let mockSetVMUnkernelGatewayUrlPreference;
+  let mockSetVMUnkernelAlpineMirrorPreference;
+  let mockSetVMUnkernelDebianMirrorPreference;
   let mockSetVMUnkernelMemoryMiBPreference;
   let mockSetVMUnkernelDataDiskModePreference;
   let mockSetVMUnkernelDataDiskSizeGiBPreference;
@@ -67,6 +69,8 @@ describe("handleMessage.js", () => {
     mockSetVMUnkernelNetModePreference = jest.fn();
     mockSetVMUnkernelWispUrlPreference = jest.fn();
     mockSetVMUnkernelGatewayUrlPreference = jest.fn();
+    mockSetVMUnkernelAlpineMirrorPreference = jest.fn();
+    mockSetVMUnkernelDebianMirrorPreference = jest.fn();
     mockSetVMUnkernelMemoryMiBPreference = jest.fn();
     mockSetVMUnkernelDataDiskModePreference = jest.fn();
     mockSetVMUnkernelDataDiskSizeGiBPreference = jest.fn();
@@ -134,6 +138,10 @@ describe("handleMessage.js", () => {
       setVMUnkernelNetModePreference: mockSetVMUnkernelNetModePreference,
       setVMUnkernelWispUrlPreference: mockSetVMUnkernelWispUrlPreference,
       setVMUnkernelGatewayUrlPreference: mockSetVMUnkernelGatewayUrlPreference,
+      setVMUnkernelAlpineMirrorPreference:
+        mockSetVMUnkernelAlpineMirrorPreference,
+      setVMUnkernelDebianMirrorPreference:
+        mockSetVMUnkernelDebianMirrorPreference,
       setVMUnkernelMemoryMiBPreference: mockSetVMUnkernelMemoryMiBPreference,
       setVMUnkernelDataDiskModePreference:
         mockSetVMUnkernelDataDiskModePreference,
@@ -795,6 +803,8 @@ describe("handleMessage.js", () => {
             unkernelNetMode: "wisp",
             unkernelWispUrl: "wss://wisp.example/",
             unkernelGatewayUrl: "ws://localhost:8888/ws/gateway",
+            unkernelAlpineMirror: "https://repo.c48.uk",
+            unkernelDebianMirror: "https://mirrors.sustech.edu.cn",
             unkernelMemoryMiB: 1024,
             unkernelDataDiskMode: "ephemeral",
             unkernelDataDiskSizeGiB: 16,
@@ -810,6 +820,12 @@ describe("handleMessage.js", () => {
       );
       expect(mockSetVMUnkernelGatewayUrlPreference).toHaveBeenCalledWith(
         "ws://localhost:8888/ws/gateway",
+      );
+      expect(mockSetVMUnkernelAlpineMirrorPreference).toHaveBeenCalledWith(
+        "https://repo.c48.uk",
+      );
+      expect(mockSetVMUnkernelDebianMirrorPreference).toHaveBeenCalledWith(
+        "https://mirrors.sustech.edu.cn",
       );
       expect(mockSetVMUnkernelMemoryMiBPreference).toHaveBeenCalledWith(1024);
       expect(mockSetVMUnkernelDataDiskModePreference).toHaveBeenCalledWith(

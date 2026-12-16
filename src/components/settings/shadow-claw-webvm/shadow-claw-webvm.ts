@@ -15,9 +15,11 @@ import {
   setVMBootMode,
   setVMEngine,
   setVMNetworkRelayURL,
+  setVMUnkernelAlpineMirror,
   setVMUnkernelAssetBaseUrl,
   setVMUnkernelDataDiskMode,
   setVMUnkernelDataDiskSizeGiB,
+  setVMUnkernelDebianMirror,
   setVMUnkernelGatewayUrl,
   setVMUnkernelImage,
   setVMUnkernelMemoryMiB,
@@ -58,6 +60,7 @@ import {
   normalizeUnkernelDataDiskSizeGiB,
   normalizeUnkernelMemoryMiB,
   normalizeUnkernelNetMode,
+  normalizeUnkernelPackageMirrorUrl,
 } from "../../../shell/unkernel-vm.js";
 import type { VMEngine, VMStatus } from "../../../shell/vm.js";
 import { normalizeX11Transport } from "../../../shell/x11-guest-helper.js";
@@ -75,6 +78,22 @@ import shadowClawWebvmStyles from "./shadow-claw-webvm.css" with { type: "css" }
 import shadowClawWebvmTemplate from "./shadow-claw-webvm.html" with { type: "html" };
 
 const elementName = "shadow-claw-webvm";
+const CUSTOM_MIRROR_OPTION = "__custom__";
+
+function getPackageMirrorSelectors(distro: UnkernelDistro): {
+  select: string;
+  customInput: string;
+} {
+  return distro === "debian"
+    ? {
+        select: '[data-setting="vm-unkernel-debian-mirror-select"]',
+        customInput: '[data-setting="vm-unkernel-debian-mirror-custom-input"]',
+      }
+    : {
+        select: '[data-setting="vm-unkernel-alpine-mirror-select"]',
+        customInput: '[data-setting="vm-unkernel-alpine-mirror-custom-input"]',
+      };
+}
 
 function normalizeEngine(value: unknown): VMEngine {
   return value === "v86" ? "v86" : DEFAULT_VM_ENGINE;
@@ -253,6 +272,37 @@ export class ShadowClawWebvm extends ShadowClawElement {
       ?.addEventListener("click", () => this.saveVMUnkernelNetMode(), {
         signal,
       });
+
+    for (const distro of ["alpine", "debian"] as const) {
+      const selectors = getPackageMirrorSelectors(distro);
+      root.querySelector(selectors.select)?.addEventListener(
+        "change",
+        () => {
+          const select = root.querySelector(
+            selectors.select,
+          ) as HTMLSelectElement | null;
+          const customInput = root.querySelector(
+            selectors.customInput,
+          ) as HTMLInputElement | null;
+          if (!select || !customInput) {
+            return;
+          }
+          const isCustom = select.value === CUSTOM_MIRROR_OPTION;
+          customInput.hidden = !isCustom;
+          if (isCustom) {
+            customInput.focus();
+          }
+        },
+        { signal },
+      );
+      root
+        .querySelector(`[data-action="save-vm-unkernel-${distro}-mirror"]`)
+        ?.addEventListener(
+          "click",
+          () => this.saveVMUnkernelPackageMirror(distro),
+          { signal },
+        );
+    }
 
     root
       .querySelector('[data-action="save-vm-unkernel-wisp-url"]')
@@ -914,6 +964,27 @@ export class ShadowClawWebvm extends ShadowClawElement {
           normalizeUnkernelNetMode(vmUnkernelNetModeRaw);
       }
 
+      // Unkernel Alpine & Debian package mirror overrides
+      const [vmUnkernelAlpineMirrorRaw, vmUnkernelDebianMirrorRaw] =
+        await Promise.all([
+          CONFIG_KEYS.VM_UNKERNEL_ALPINE_MIRROR
+            ? getConfig(this.db, CONFIG_KEYS.VM_UNKERNEL_ALPINE_MIRROR)
+            : Promise.resolve(undefined),
+          CONFIG_KEYS.VM_UNKERNEL_DEBIAN_MIRROR
+            ? getConfig(this.db, CONFIG_KEYS.VM_UNKERNEL_DEBIAN_MIRROR)
+            : Promise.resolve(undefined),
+        ]);
+      this.hydratePackageMirrorControl(
+        root,
+        "alpine",
+        vmUnkernelAlpineMirrorRaw,
+      );
+      this.hydratePackageMirrorControl(
+        root,
+        "debian",
+        vmUnkernelDebianMirrorRaw,
+      );
+
       // Unkernel Wisp server URL (unconfigured by default)
       const vmUnkernelWispInput = root.querySelector(
         '[data-setting="vm-unkernel-wisp-url-input"]',
@@ -1394,6 +1465,89 @@ export class ShadowClawWebvm extends ShadowClawElement {
     } catch (err) {
       const errorMsg = err instanceof Error ? err.message : String(err);
       showError("Error saving Unkernel Gateway URL: " + errorMsg, 6000);
+    }
+  }
+
+  hydratePackageMirrorControl(
+    root: ShadowRoot,
+    distro: UnkernelDistro,
+    rawValue: unknown,
+  ) {
+    const selectors = getPackageMirrorSelectors(distro);
+    const select = root.querySelector(
+      selectors.select,
+    ) as HTMLSelectElement | null;
+    const customInput = root.querySelector(
+      selectors.customInput,
+    ) as HTMLInputElement | null;
+    if (!select) {
+      return;
+    }
+    const normalized = normalizeUnkernelPackageMirrorUrl(rawValue, distro);
+    const hasBuiltInOption = Array.from(select.options).some(
+      (opt) => opt.value !== CUSTOM_MIRROR_OPTION && opt.value === normalized,
+    );
+    if (hasBuiltInOption) {
+      select.value = normalized;
+      if (customInput) {
+        customInput.value = "";
+        customInput.hidden = true;
+      }
+      return;
+    }
+    select.value = CUSTOM_MIRROR_OPTION;
+    if (customInput) {
+      customInput.value = normalized;
+      customInput.hidden = false;
+    }
+  }
+
+  async saveVMUnkernelPackageMirror(distro: UnkernelDistro) {
+    if (!this.orchestrator || !this.db) {
+      return;
+    }
+
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+
+    const selectors = getPackageMirrorSelectors(distro);
+    const select = root.querySelector(
+      selectors.select,
+    ) as HTMLSelectElement | null;
+    const customInput = root.querySelector(
+      selectors.customInput,
+    ) as HTMLInputElement | null;
+    if (!select) {
+      return;
+    }
+
+    let value = "";
+    if (select.value === CUSTOM_MIRROR_OPTION) {
+      const rawCustom = customInput?.value?.trim() || "";
+      value = normalizeUnkernelPackageMirrorUrl(rawCustom, distro);
+      if (!value) {
+        showWarning("Please enter a valid HTTP(S) mirror URL", 3500);
+        return;
+      }
+    } else {
+      value = normalizeUnkernelPackageMirrorUrl(select.value, distro);
+    }
+
+    this.hydratePackageMirrorControl(root, distro, value);
+
+    const label = distro === "debian" ? "Debian" : "Alpine";
+    try {
+      if (distro === "debian") {
+        await setVMUnkernelDebianMirror(this.orchestrator, this.db, value);
+      } else {
+        await setVMUnkernelAlpineMirror(this.orchestrator, this.db, value);
+      }
+      showSuccess(`${label} package mirror saved`, 3000);
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError(`Error saving ${label} package mirror: ` + errorMsg, 6000);
     }
   }
 

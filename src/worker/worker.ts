@@ -24,9 +24,11 @@ import {
   setVMBootModePreference,
   setVMEnginePreference,
   setVMNetworkRelayURLPreference,
+  setVMUnkernelAlpineMirrorPreference,
   setVMUnkernelAssetBaseUrlPreference,
   setVMUnkernelDataDiskModePreference,
   setVMUnkernelDataDiskSizeGiBPreference,
+  setVMUnkernelDebianMirrorPreference,
   setVMUnkernelDiskNamespacePreference,
   setVMUnkernelDistroPreference,
   setVMUnkernelGatewayUrlPreference,
@@ -114,6 +116,8 @@ const vmConfigReady: Promise<VMBootMode | null> = (async () => {
       unkernelNetMode,
       unkernelWispUrl,
       unkernelGatewayUrl,
+      unkernelAlpineMirror,
+      unkernelDebianMirror,
       unkernelMemoryMiB,
       unkernelDataDiskMode,
       unkernelDataDiskSizeGiB,
@@ -142,6 +146,12 @@ const vmConfigReady: Promise<VMBootMode | null> = (async () => {
         : Promise.resolve(undefined),
       CONFIG_KEYS.VM_UNKERNEL_GATEWAY_URL
         ? getConfig(db, CONFIG_KEYS.VM_UNKERNEL_GATEWAY_URL)
+        : Promise.resolve(undefined),
+      CONFIG_KEYS.VM_UNKERNEL_ALPINE_MIRROR
+        ? getConfig(db, CONFIG_KEYS.VM_UNKERNEL_ALPINE_MIRROR)
+        : Promise.resolve(undefined),
+      CONFIG_KEYS.VM_UNKERNEL_DEBIAN_MIRROR
+        ? getConfig(db, CONFIG_KEYS.VM_UNKERNEL_DEBIAN_MIRROR)
         : Promise.resolve(undefined),
       CONFIG_KEYS.VM_UNKERNEL_MEMORY_MIB
         ? getConfig(db, CONFIG_KEYS.VM_UNKERNEL_MEMORY_MIB)
@@ -234,6 +244,12 @@ const vmConfigReady: Promise<VMBootMode | null> = (async () => {
     if (!explicitSetVmModeKeys.has("unkernelGatewayUrl")) {
       setVMUnkernelGatewayUrlPreference(unkernelGatewayUrl);
     }
+    if (!explicitSetVmModeKeys.has("unkernelAlpineMirror")) {
+      setVMUnkernelAlpineMirrorPreference?.(unkernelAlpineMirror);
+    }
+    if (!explicitSetVmModeKeys.has("unkernelDebianMirror")) {
+      setVMUnkernelDebianMirrorPreference?.(unkernelDebianMirror);
+    }
     if (!explicitSetVmModeKeys.has("unkernelMemoryMiB")) {
       setVMUnkernelMemoryMiBPreference(unkernelMemoryMiB);
     }
@@ -271,7 +287,13 @@ const vmConfigReady: Promise<VMBootMode | null> = (async () => {
         (!explicitSetVmModeKeys.has("unkernelReleaseTag") &&
           typeof unkernelReleaseTagRaw === "string") ||
         (!explicitSetVmModeKeys.has("unkernelDistro") &&
-          typeof unkernelDistroRaw === "string");
+          typeof unkernelDistroRaw === "string") ||
+        (!explicitSetVmModeKeys.has("unkernelAlpineMirror") &&
+          typeof unkernelAlpineMirror === "string" &&
+          unkernelAlpineMirror.trim().length > 0) ||
+        (!explicitSetVmModeKeys.has("unkernelDebianMirror") &&
+          typeof unkernelDebianMirror === "string" &&
+          unkernelDebianMirror.trim().length > 0);
       if (hydratedNeedsReboot) {
         const currentStatus = getVMStatus?.();
         if (

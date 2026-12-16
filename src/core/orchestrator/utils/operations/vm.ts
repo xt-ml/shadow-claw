@@ -15,6 +15,7 @@ import {
   normalizeUnkernelDataDiskSizeGiB,
   normalizeUnkernelMemoryMiB,
   normalizeUnkernelNetMode,
+  normalizeUnkernelPackageMirrorUrl,
   type UnkernelDataDiskMode,
   type UnkernelMemorySetting,
   type UnkernelNetMode,
@@ -365,6 +366,51 @@ export async function setVMUnkernelGatewayUrl(
     payload: { unkernelGatewayUrl: normalized },
     type: "set-vm-mode",
   });
+}
+
+async function setVMUnkernelPackageMirror(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+  db: ShadowClawDatabase,
+  distro: UnkernelDistro,
+  mirrorUrl: string,
+  _setConfig: SetConfigFn,
+): Promise<void> {
+  const normalized = normalizeUnkernelPackageMirrorUrl(mirrorUrl, distro);
+  const configKey =
+    distro === "debian"
+      ? CONFIG_KEYS.VM_UNKERNEL_DEBIAN_MIRROR
+      : CONFIG_KEYS.VM_UNKERNEL_ALPINE_MIRROR;
+  await _setConfig(db, configKey, normalized);
+
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+
+  state.agentWorker?.postMessage({
+    payload:
+      distro === "debian"
+        ? { unkernelDebianMirror: normalized }
+        : { unkernelAlpineMirror: normalized },
+    type: "set-vm-mode",
+  });
+}
+
+export async function setVMUnkernelAlpineMirror(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+  db: ShadowClawDatabase,
+  mirrorUrl: string,
+  _setConfig: SetConfigFn = _defaultSetConfig,
+): Promise<void> {
+  await setVMUnkernelPackageMirror(state, db, "alpine", mirrorUrl, _setConfig);
+}
+
+export async function setVMUnkernelDebianMirror(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+  db: ShadowClawDatabase,
+  mirrorUrl: string,
+  _setConfig: SetConfigFn = _defaultSetConfig,
+): Promise<void> {
+  await setVMUnkernelPackageMirror(state, db, "debian", mirrorUrl, _setConfig);
 }
 
 export async function setVMUnkernelMemoryMiB(

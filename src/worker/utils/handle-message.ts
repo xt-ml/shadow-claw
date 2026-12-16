@@ -16,9 +16,11 @@ import {
   setVMBootModePreference,
   setVMEnginePreference,
   setVMNetworkRelayURLPreference,
+  setVMUnkernelAlpineMirrorPreference,
   setVMUnkernelAssetBaseUrlPreference,
   setVMUnkernelDataDiskModePreference,
   setVMUnkernelDataDiskSizeGiBPreference,
+  setVMUnkernelDebianMirrorPreference,
   setVMUnkernelDiskNamespacePreference,
   setVMUnkernelDistroPreference,
   setVMUnkernelGatewayUrlPreference,
@@ -445,6 +447,16 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
     "unkernelGatewayUrl",
   );
 
+  const hasUnkernelAlpineMirror = Object.prototype.hasOwnProperty.call(
+    payload || {},
+    "unkernelAlpineMirror",
+  );
+
+  const hasUnkernelDebianMirror = Object.prototype.hasOwnProperty.call(
+    payload || {},
+    "unkernelDebianMirror",
+  );
+
   const hasUnkernelMemoryMiB = Object.prototype.hasOwnProperty.call(
     payload || {},
     "unkernelMemoryMiB",
@@ -492,6 +504,8 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
     hasUnkernelNetMode ||
     hasUnkernelWispUrl ||
     hasUnkernelGatewayUrl ||
+    hasUnkernelAlpineMirror ||
+    hasUnkernelDebianMirror ||
     hasUnkernelMemoryMiB ||
     hasUnkernelDataDiskMode ||
     hasUnkernelDataDiskSizeGiB ||
@@ -544,6 +558,14 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
 
     if (hasUnkernelGatewayUrl) {
       setVMUnkernelGatewayUrlPreference(payload?.unkernelGatewayUrl);
+    }
+
+    if (hasUnkernelAlpineMirror) {
+      setVMUnkernelAlpineMirrorPreference?.(payload?.unkernelAlpineMirror);
+    }
+
+    if (hasUnkernelDebianMirror) {
+      setVMUnkernelDebianMirrorPreference?.(payload?.unkernelDebianMirror);
     }
 
     if (hasUnkernelMemoryMiB) {

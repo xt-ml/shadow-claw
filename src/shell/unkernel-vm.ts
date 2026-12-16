@@ -244,6 +244,8 @@ export interface UnkernelAdapterOptions {
   netMode?: UnkernelNetMode;
   wispUrl?: string | null;
   gatewayUrl?: string | null;
+  alpineMirror?: string | null;
+  debianMirror?: string | null;
   allowLoopbackProxy?: boolean;
   probeNetCapabilities?: (
     baseUrl: string,
@@ -482,7 +484,104 @@ export const ALPINE_PACKAGES_HTTP_REWRITE_CMD = [
   "fi",
 ].join("\n");
 
-const DEFAULT_ALPINE_CORS_MIRROR = "https://repo.c48.uk";
+export const DEBIAN_PACKAGES_HTTP_REWRITE_CMD = [
+  "set -e",
+  'sources_list="${DEBIAN_SOURCES_LIST_FILE:-/etc/apt/sources.list}"',
+  'sources_dir="${DEBIAN_SOURCES_DIR:-/etc/apt/sources.list.d}"',
+  "changed=0",
+  "run_root() {",
+  '  if [ "$(id -u)" = 0 ]; then',
+  '    "$@"',
+  "  elif command -v sudo >/dev/null 2>&1; then",
+  '    sudo -n "$@"',
+  "  else",
+  '    "$@"',
+  "  fi",
+  "}",
+  "resolve_target() {",
+  '  readlink -f "$1" 2>/dev/null || printf "%s" "$1"',
+  "}",
+  "write_file_atomic() {",
+  '  dst="$1"',
+  '  content="$2"',
+  '  tmp="${dst}.sc-tmp.$$"',
+  '  dir=$(dirname "$dst")',
+  '  [ -d "$dir" ] || run_root mkdir -p "$dir"',
+  '  printf "%s\\n" "$content" | run_root tee "$tmp" >/dev/null',
+  '  run_root chmod 644 "$tmp" 2>/dev/null || true',
+  "  run_root sync 2>/dev/null || sync 2>/dev/null || true",
+  '  run_root mv -f "$tmp" "$dst"',
+  "  changed=1",
+  "}",
+  "rewrite_file() {",
+  '  f="$1"',
+  '  [ -f "$f" ] || return 0',
+  '  target=$(resolve_target "$f")',
+  "  if grep -qE 'https://(deb|security)\\.debian\\.org/' \"$target\" 2>/dev/null; then",
+  "    updated=$(sed \\",
+  "      -e 's|https://deb\\.debian\\.org/|http://deb.debian.org/|g' \\",
+  "      -e 's|https://security\\.debian\\.org/|http://security.debian.org/|g' \\",
+  '      "$target")',
+  '    write_file_atomic "$target" "$updated"',
+  "  fi",
+  "}",
+  'rewrite_file "$sources_list"',
+  'if [ -d "$sources_dir" ]; then',
+  '  for f in "$sources_dir"/*.list "$sources_dir"/*.sources; do',
+  '    [ -f "$f" ] || continue',
+  '    rewrite_file "$f"',
+  "  done",
+  "fi",
+  'if [ "$changed" = 1 ]; then',
+  "  run_root sync 2>/dev/null || sync 2>/dev/null || true",
+  '  printf "changed\\n"',
+  "fi",
+].join("\n");
+
+export const DEFAULT_ALPINE_CORS_MIRRORS: readonly string[] = [
+  "https://repo.c48.uk",
+  "https://mirrors.sdu.edu.cn",
+];
+export const DEFAULT_DEBIAN_CORS_MIRRORS: readonly string[] = [
+  "https://mirrors.sustech.edu.cn",
+  "https://mirrors.sdu.edu.cn",
+];
+export const UNKERNEL_LOCALHOST_DEBIAN_CORS_MIRROR =
+  "https://mirror.unkernel.dev/deb";
+
+export function getDefaultDebianCorsMirrors(origin?: string | null): string[] {
+  const effectiveOrigin =
+    typeof origin === "string"
+      ? origin.trim()
+      : ((globalThis as { location?: { origin?: string } }).location?.origin ??
+        "");
+  if (
+    /^http:\/\/localhost(?::\d+)?$/i.test(effectiveOrigin) ||
+    /^https:\/\/(?:[a-z0-9-]+\.)*unkernel\.dev$/i.test(effectiveOrigin)
+  ) {
+    return [
+      UNKERNEL_LOCALHOST_DEBIAN_CORS_MIRROR,
+      ...DEFAULT_DEBIAN_CORS_MIRRORS,
+    ];
+  }
+  return [...DEFAULT_DEBIAN_CORS_MIRRORS];
+}
+
+let nextAlpineMirrorCursor = Math.floor(
+  Math.random() * DEFAULT_ALPINE_CORS_MIRRORS.length,
+);
+let nextDebianMirrorCursor = Math.floor(
+  Math.random() * DEFAULT_DEBIAN_CORS_MIRRORS.length,
+);
+
+export interface PackagesBackendOptions {
+  fetchImpl?: typeof fetch;
+  alpineMirrors?: readonly string[];
+  debianMirrors?: readonly string[];
+  origin?: string | null;
+  alpineStartIndex?: number;
+  debianStartIndex?: number;
+}
 const NET_CAPABILITIES_TIMEOUT_MS = 2_000;
 
 export function normalizeUnkernelDataDiskMode(
@@ -950,37 +1049,34 @@ export async function probeLocalWispBridgeUrl(options: {
   return wsUrl.replace(/^ws(s?):\/\//, "wisp$1://");
 }
 
-/**
- * Create a zero-server Alpine package repository backend using unkernel's
- * `fetchRoutes()` against a CORS-enabled Alpine mirror.
- */
-export function createAlpinePackagesBackend(
-  sdk: Pick<UnkernelWebSdk, "fetchRoutes">,
-  fetchImpl: typeof fetch = globalThis.fetch,
-): unknown {
-  if (!sdk.fetchRoutes) {
-    return undefined;
+function normalizeMirrorList(mirrors: readonly string[]): string[] {
+  return mirrors.map((m) => m.trim().replace(/\/+$/, "")).filter(Boolean);
+}
+
+function isRetryableMirrorStatus(status: number): boolean {
+  return status === 403 || status === 408 || status === 429 || status >= 500;
+}
+
+async function fetchFromMirror(
+  mirrorBase: string,
+  pathname: string,
+  request: Request,
+  fetchImpl: typeof fetch,
+): Promise<Response> {
+  const options: RequestInit = {
+    method: request.method,
+    credentials: "omit",
+    referrerPolicy: "no-referrer",
+    redirect: "error",
+    signal: request.signal,
+  };
+  const url = `${mirrorBase}${pathname}`;
+  const range = request.headers.get("Range");
+  if (!range || request.headers.has("If-Range")) {
+    return fetchImpl(url, options);
   }
 
-  const handler = async (request: Request): Promise<Response> => {
-    const { pathname } = new URL(request.url);
-    if (/%(?:2f|5c|25)/i.test(pathname) || !pathname.startsWith("/alpine/")) {
-      return new Response(null, { status: 404 });
-    }
-
-    const options: RequestInit = {
-      method: request.method,
-      credentials: "omit",
-      referrerPolicy: "no-referrer",
-      redirect: "error",
-      signal: request.signal,
-    };
-    const url = `${DEFAULT_ALPINE_CORS_MIRROR}${pathname}`;
-    const range = request.headers.get("Range");
-    if (!range || request.headers.has("If-Range")) {
-      return fetchImpl(url, options);
-    }
-
+  try {
     const response = await fetchImpl(url, {
       ...options,
       headers: { Range: range },
@@ -989,12 +1085,217 @@ export function createAlpinePackagesBackend(
       return response;
     }
     await response.body?.cancel();
-    return fetchImpl(url, options);
+  } catch (err) {
+    if (request.signal?.aborted) {
+      throw err;
+    }
+    // Some CORS mirrors reject OPTIONS preflight for Range headers; retry as a simple GET.
+  }
+  return fetchImpl(url, options);
+}
+
+interface MirrorPoolState {
+  mirrors: string[];
+  activeIndex: number;
+}
+
+function createMirrorPoolState(
+  mirrors: readonly string[],
+  startIndex: number,
+): MirrorPoolState {
+  const normalized = normalizeMirrorList(mirrors);
+  const len = normalized.length;
+  const activeIndex =
+    len > 0 ? ((Math.floor(startIndex) % len) + len) % len : 0;
+  return { mirrors: normalized, activeIndex };
+}
+
+function createMirrorPoolRouteHandler(
+  pool: MirrorPoolState,
+  allowedPrefixes: readonly string[],
+  fetchImpl: typeof fetch,
+): (request: Request) => Promise<Response> {
+  return async (request: Request): Promise<Response> => {
+    const { pathname } = new URL(request.url);
+    if (
+      /%(?:2f|5c|25)/i.test(pathname) ||
+      !allowedPrefixes.some((prefix) => pathname.startsWith(prefix))
+    ) {
+      return new Response(null, { status: 404 });
+    }
+
+    if (pool.mirrors.length === 0) {
+      return new Response(null, { status: 503 });
+    }
+
+    const startIdx = pool.activeIndex;
+    let lastResponse: Response | null = null;
+    let lastError: unknown;
+
+    for (let offset = 0; offset < pool.mirrors.length; offset += 1) {
+      const idx = (startIdx + offset) % pool.mirrors.length;
+      const mirrorBase = pool.mirrors[idx]!;
+      try {
+        const response = await fetchFromMirror(
+          mirrorBase,
+          pathname,
+          request,
+          fetchImpl,
+        );
+        if (!isRetryableMirrorStatus(response.status)) {
+          if (offset > 0 && (response.ok || response.status === 304)) {
+            pool.activeIndex = idx;
+          }
+          return response;
+        }
+        lastResponse = response;
+        if (offset + 1 < pool.mirrors.length) {
+          await response.body?.cancel().catch(() => {});
+        }
+      } catch (err) {
+        if (request.signal?.aborted) {
+          throw err;
+        }
+        lastError = err;
+      }
+    }
+
+    if (lastResponse) {
+      return lastResponse;
+    }
+    throw lastError ?? new Error("All package mirrors failed");
   };
+}
+
+/**
+ * Create a zero-server Alpine and Debian package repository backend using
+ * unkernel's `fetchRoutes()` against CORS-enabled mirror pools with
+ * per-session round-robin selection and automatic failover.
+ */
+export function createPackagesBackend(
+  sdk: Pick<UnkernelWebSdk, "fetchRoutes">,
+  options: PackagesBackendOptions = {},
+): unknown {
+  if (!sdk.fetchRoutes) {
+    return undefined;
+  }
+
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const alpineMirrors = normalizeMirrorList(
+    options.alpineMirrors ?? DEFAULT_ALPINE_CORS_MIRRORS,
+  );
+  const debianMirrors = normalizeMirrorList(
+    options.debianMirrors ?? getDefaultDebianCorsMirrors(options.origin),
+  );
+
+  const alpineStart =
+    typeof options.alpineStartIndex === "number"
+      ? options.alpineStartIndex
+      : nextAlpineMirrorCursor++;
+  const debianStart =
+    typeof options.debianStartIndex === "number"
+      ? options.debianStartIndex
+      : nextDebianMirrorCursor++;
+
+  const alpinePool = createMirrorPoolState(alpineMirrors, alpineStart);
+  const debianPool = createMirrorPoolState(debianMirrors, debianStart);
 
   return sdk.fetchRoutes(undefined, {
-    "dl-cdn.alpinelinux.org": handler,
+    "dl-cdn.alpinelinux.org": createMirrorPoolRouteHandler(
+      alpinePool,
+      ["/alpine/"],
+      fetchImpl,
+    ),
+    "deb.debian.org": createMirrorPoolRouteHandler(
+      debianPool,
+      ["/debian/", "/debian-security/"],
+      fetchImpl,
+    ),
+    "security.debian.org": createMirrorPoolRouteHandler(
+      debianPool,
+      ["/debian-security/"],
+      fetchImpl,
+    ),
   });
+}
+
+/**
+ * Normalize and validate an optional Alpine or Debian CORS package mirror base URL.
+ * Returns `""` for empty or invalid URLs, and strips trailing `/alpine` or `/debian`
+ * suffixes so pasting a repo root does not double-prefix paths.
+ */
+export function normalizeUnkernelPackageMirrorUrl(
+  value: unknown,
+  distro?: UnkernelDistro,
+): string {
+  if (typeof value !== "string") {
+    return "";
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return "";
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return "";
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return "";
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    return "";
+  }
+  let normalized = parsed.href.replace(/\/+$/, "");
+  if (distro === "alpine") {
+    normalized = normalized.replace(/\/alpine$/i, "");
+  } else if (distro === "debian") {
+    normalized = normalized.replace(/\/debian(?:-security)?$/i, "");
+  }
+  return normalized;
+}
+
+function buildPackagesBackendOptions(options: {
+  alpineMirror?: string | null;
+  debianMirror?: string | null;
+}): PackagesBackendOptions {
+  const pkgOptions: PackagesBackendOptions = {};
+  const preferredAlpine = normalizeUnkernelPackageMirrorUrl(
+    options.alpineMirror,
+    "alpine",
+  );
+  if (preferredAlpine) {
+    pkgOptions.alpineMirrors = [
+      preferredAlpine,
+      ...DEFAULT_ALPINE_CORS_MIRRORS.filter((m) => m !== preferredAlpine),
+    ];
+    pkgOptions.alpineStartIndex = 0;
+  }
+  const preferredDebian = normalizeUnkernelPackageMirrorUrl(
+    options.debianMirror,
+    "debian",
+  );
+  if (preferredDebian) {
+    const defaultDebian = getDefaultDebianCorsMirrors();
+    pkgOptions.debianMirrors = [
+      preferredDebian,
+      ...defaultDebian.filter((m) => m !== preferredDebian),
+    ];
+    pkgOptions.debianStartIndex = 0;
+  }
+  return pkgOptions;
+}
+
+/**
+ * Backward-compatible wrapper for creating the zero-server Alpine/Debian
+ * package repository backend via `fetchRoutes()`.
+ */
+export function createAlpinePackagesBackend(
+  sdk: Pick<UnkernelWebSdk, "fetchRoutes">,
+  fetchImpl: typeof fetch = globalThis.fetch,
+): unknown {
+  return createPackagesBackend(sdk, { fetchImpl });
 }
 
 /**
@@ -1028,13 +1329,15 @@ export function resolveUnkernelNetOption(options: {
 /**
  * Resolve the effective Unkernel network backend according to `allowFullInternetAccess`,
  * `netMode`, explicit Wisp/Gateway URLs, local server capability probing, and
- * zero-server Alpine `fetchRoutes()` fallback.
+ * zero-server Alpine/Debian `fetchRoutes()` fallback.
  */
 export async function resolveUnkernelNetwork(options: {
   allowFullInternetAccess: boolean;
   netMode?: UnkernelNetMode;
   wispUrl?: string | null;
   gatewayUrl?: string | null;
+  alpineMirror?: string | null;
+  debianMirror?: string | null;
   assetBaseUrl?: string | null;
   serverBaseUrl?: string | null;
   allowLoopbackProxy?: boolean;
@@ -1046,10 +1349,16 @@ export async function resolveUnkernelNetwork(options: {
   net: unknown;
   mode: UnkernelActiveNetMode;
   needsAlpineHttpRepos: boolean;
+  needsPackagesHttpRepos: boolean;
 }> {
   const mode = normalizeUnkernelNetMode(options.netMode);
   if (!options.allowFullInternetAccess || mode === "off") {
-    return { net: undefined, mode: "offline", needsAlpineHttpRepos: false };
+    return {
+      net: undefined,
+      mode: "offline",
+      needsAlpineHttpRepos: false,
+      needsPackagesHttpRepos: false,
+    };
   }
 
   const allowLoopback = Boolean(options.allowLoopbackProxy);
@@ -1062,19 +1371,35 @@ export async function resolveUnkernelNetwork(options: {
     assetBaseUrl: options.assetBaseUrl,
   });
   const probe = options.probeNetCapabilities ?? defaultProbeNetCapabilities;
+  const pkgBackendOptions = buildPackagesBackendOptions(options);
 
   if (mode === "packages") {
-    const pkgNet = createAlpinePackagesBackend(options.sdk);
+    const pkgNet = createPackagesBackend(options.sdk, pkgBackendOptions);
     if (pkgNet !== undefined) {
-      return { net: pkgNet, mode: "packages", needsAlpineHttpRepos: true };
+      return {
+        net: pkgNet,
+        mode: "packages",
+        needsAlpineHttpRepos: true,
+        needsPackagesHttpRepos: true,
+      };
     }
-    return { net: undefined, mode: "offline", needsAlpineHttpRepos: false };
+    return {
+      net: undefined,
+      mode: "offline",
+      needsAlpineHttpRepos: false,
+      needsPackagesHttpRepos: false,
+    };
   }
 
   if (mode === "wisp") {
     if (rawWisp) {
       if (!options.sdk.wispBackend) {
-        return { net: undefined, mode: "offline", needsAlpineHttpRepos: false };
+        return {
+          net: undefined,
+          mode: "offline",
+          needsAlpineHttpRepos: false,
+          needsPackagesHttpRepos: false,
+        };
       }
       const validated = validateWsProxyUrl(
         rawWisp,
@@ -1085,6 +1410,7 @@ export async function resolveUnkernelNetwork(options: {
         net: options.sdk.wispBackend(validated),
         mode: "wisp",
         needsAlpineHttpRepos: false,
+        needsPackagesHttpRepos: false,
       };
     }
 
@@ -1102,9 +1428,15 @@ export async function resolveUnkernelNetwork(options: {
         net: options.sdk.wispBackend(derived),
         mode: "wisp",
         needsAlpineHttpRepos: false,
+        needsPackagesHttpRepos: false,
       };
     }
-    return { net: undefined, mode: "offline", needsAlpineHttpRepos: false };
+    return {
+      net: undefined,
+      mode: "offline",
+      needsAlpineHttpRepos: false,
+      needsPackagesHttpRepos: false,
+    };
   }
 
   if (mode === "gateway") {
@@ -1118,6 +1450,7 @@ export async function resolveUnkernelNetwork(options: {
         net: createUnkernelGatewayBackend(validated),
         mode: "gateway",
         needsAlpineHttpRepos: false,
+        needsPackagesHttpRepos: false,
       };
     }
 
@@ -1135,18 +1468,25 @@ export async function resolveUnkernelNetwork(options: {
         net: createUnkernelGatewayBackend(derived),
         mode: "gateway",
         needsAlpineHttpRepos: false,
+        needsPackagesHttpRepos: false,
       };
     }
-    return { net: undefined, mode: "offline", needsAlpineHttpRepos: false };
+    return {
+      net: undefined,
+      mode: "offline",
+      needsAlpineHttpRepos: false,
+      needsPackagesHttpRepos: false,
+    };
   }
 
-  // mode === "auto": explicit Wisp -> explicit Gateway -> probed local Gateway -> probed local Wisp -> Alpine packages
+  // mode === "auto": explicit Wisp -> explicit Gateway -> probed local Gateway -> probed local Wisp -> Alpine/Debian packages
   if (rawWisp && options.sdk.wispBackend) {
     const validated = validateWsProxyUrl(rawWisp, "Wisp proxy", allowLoopback);
     return {
       net: options.sdk.wispBackend(validated),
       mode: "wisp",
       needsAlpineHttpRepos: false,
+      needsPackagesHttpRepos: false,
     };
   }
 
@@ -1160,6 +1500,7 @@ export async function resolveUnkernelNetwork(options: {
       net: createUnkernelGatewayBackend(validated),
       mode: "gateway",
       needsAlpineHttpRepos: false,
+      needsPackagesHttpRepos: false,
     };
   }
 
@@ -1177,6 +1518,7 @@ export async function resolveUnkernelNetwork(options: {
       net: createUnkernelGatewayBackend(derived),
       mode: "gateway",
       needsAlpineHttpRepos: false,
+      needsPackagesHttpRepos: false,
     };
   }
 
@@ -1189,15 +1531,26 @@ export async function resolveUnkernelNetwork(options: {
       net: options.sdk.wispBackend(derived),
       mode: "wisp",
       needsAlpineHttpRepos: false,
+      needsPackagesHttpRepos: false,
     };
   }
 
-  const pkgNet = createAlpinePackagesBackend(options.sdk);
+  const pkgNet = createPackagesBackend(options.sdk, pkgBackendOptions);
   if (pkgNet !== undefined) {
-    return { net: pkgNet, mode: "packages", needsAlpineHttpRepos: true };
+    return {
+      net: pkgNet,
+      mode: "packages",
+      needsAlpineHttpRepos: true,
+      needsPackagesHttpRepos: true,
+    };
   }
 
-  return { net: undefined, mode: "offline", needsAlpineHttpRepos: false };
+  return {
+    net: undefined,
+    mode: "offline",
+    needsAlpineHttpRepos: false,
+    needsPackagesHttpRepos: false,
+  };
 }
 
 /**
@@ -2186,6 +2539,8 @@ export async function createUnkernelVM(
     netMode: options.netMode,
     wispUrl: options.wispUrl,
     gatewayUrl: options.gatewayUrl,
+    alpineMirror: options.alpineMirror,
+    debianMirror: options.debianMirror,
     assetBaseUrl: options.assetBaseUrl,
     serverBaseUrl: options.serverBaseUrl,
     allowLoopbackProxy: options.allowLoopbackProxy,
@@ -2343,39 +2698,56 @@ export async function createUnkernelVM(
         }
       }
 
-      if (resolvedNet.needsAlpineHttpRepos && resolvedDistro === "alpine") {
-        try {
-          const rewrite = await kernel.exec(
-            "/bin/sh",
-            ["-c", ALPINE_PACKAGES_HTTP_REWRITE_CMD],
-            {
-              cwd: WORKSPACE_MOUNT_PATH,
-              env: GUEST_DEFAULT_ENV,
-              encoding: "utf8",
-              signal: readyAbort.signal,
-            },
-          );
-          if (rewrite.exitCode !== 0) {
-            console.warn(
-              "[WebVM:unkernel] Failed to rewrite /etc/apk/repositories for fetchRoutes:",
-              (rewrite.stderr || rewrite.stdout || "").trim(),
+      if (
+        resolvedNet.needsPackagesHttpRepos ||
+        resolvedNet.needsAlpineHttpRepos
+      ) {
+        const rewriteSpec =
+          resolvedDistro === "debian"
+            ? {
+                cmd: DEBIAN_PACKAGES_HTTP_REWRITE_CMD,
+                target: "/etc/apt/sources.list",
+              }
+            : resolvedDistro === "alpine"
+              ? {
+                  cmd: ALPINE_PACKAGES_HTTP_REWRITE_CMD,
+                  target: "/etc/apk/repositories",
+                }
+              : null;
+        if (rewriteSpec) {
+          try {
+            const rewrite = await kernel.exec(
+              "/bin/sh",
+              ["-c", rewriteSpec.cmd],
+              {
+                cwd: WORKSPACE_MOUNT_PATH,
+                env: GUEST_DEFAULT_ENV,
+                encoding: "utf8",
+                signal: readyAbort.signal,
+              },
             );
-          } else if (
-            resolvedDisk.activeMode === "persistent" &&
-            typeof kernel.sync === "function" &&
-            /(?:^|\n)changed(?:\r?\n|$)/.test(rewrite.stdout || "")
-          ) {
-            try {
-              await kernel.sync({ timeout: DATA_DISK_SYNC_TIMEOUT_MS });
-            } catch {
-              /* non-fatal if persistent disk sync fails during boot */
+            if (rewrite.exitCode !== 0) {
+              console.warn(
+                `[WebVM:unkernel] Failed to rewrite ${rewriteSpec.target} for fetchRoutes:`,
+                (rewrite.stderr || rewrite.stdout || "").trim(),
+              );
+            } else if (
+              resolvedDisk.activeMode === "persistent" &&
+              typeof kernel.sync === "function" &&
+              /(?:^|\n)changed(?:\r?\n|$)/.test(rewrite.stdout || "")
+            ) {
+              try {
+                await kernel.sync({ timeout: DATA_DISK_SYNC_TIMEOUT_MS });
+              } catch {
+                /* non-fatal if persistent disk sync fails during boot */
+              }
             }
+          } catch (rewriteErr) {
+            console.warn(
+              `[WebVM:unkernel] Error configuring ${rewriteSpec.target} for fetchRoutes:`,
+              rewriteErr,
+            );
           }
-        } catch (rewriteErr) {
-          console.warn(
-            "[WebVM:unkernel] Error configuring /etc/apk/repositories for fetchRoutes:",
-            rewriteErr,
-          );
         }
       }
     } catch (err) {

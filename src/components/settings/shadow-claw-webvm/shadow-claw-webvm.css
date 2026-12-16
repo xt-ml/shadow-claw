@@ -250,3 +250,7 @@
   color: var(--shadow-claw-text-secondary);
   font-weight: 500;
 }
+
+.vm-custom-mirror-input {
+  margin-top: 0.5rem;
+}

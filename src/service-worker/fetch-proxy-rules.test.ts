@@ -178,4 +178,20 @@ describe("shouldBypassFetchProxy", () => {
       ),
     ).toBe(true);
   });
+
+  it("bypasses CORS-enabled Alpine and Debian package mirror hosts", () => {
+    for (const host of [
+      "repo.c48.uk",
+      "mirrors.sdu.edu.cn",
+      "mirrors.sustech.edu.cn",
+      "mirror.unkernel.dev",
+    ]) {
+      expect(
+        shouldBypassFetchProxy(
+          new URL(`https://${host}/debian/dists/trixie/InRelease`),
+          "https://xt-ml.github.io/shadow-claw/",
+        ),
+      ).toBe(true);
+    }
+  });
 });

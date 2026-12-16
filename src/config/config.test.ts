@@ -570,11 +570,17 @@ describe("config.js", () => {
       expect(CONFIG_KEYS.VM_UNKERNEL_ASSET_BASE_URL).toBe(
         "vm_unkernel_asset_base_url",
       );
+      expect(CONFIG_KEYS.VM_UNKERNEL_ALPINE_MIRROR).toBe(
+        "vm_unkernel_alpine_mirror",
+      );
       expect(CONFIG_KEYS.VM_UNKERNEL_DATA_DISK_MODE).toBe(
         "vm_unkernel_data_disk_mode",
       );
       expect(CONFIG_KEYS.VM_UNKERNEL_DATA_DISK_SIZE_GIB).toBe(
         "vm_unkernel_data_disk_size_gib",
+      );
+      expect(CONFIG_KEYS.VM_UNKERNEL_DEBIAN_MIRROR).toBe(
+        "vm_unkernel_debian_mirror",
       );
       expect(CONFIG_KEYS.VM_UNKERNEL_DISTRO).toBe("vm_unkernel_distro");
       expect(CONFIG_KEYS.VM_UNKERNEL_GATEWAY_URL).toBe(

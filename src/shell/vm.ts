@@ -46,6 +46,7 @@ import {
   normalizeUnkernelDataDiskSizeGiB,
   normalizeUnkernelMemoryMiB,
   normalizeUnkernelNetMode,
+  normalizeUnkernelPackageMirrorUrl,
   probeLocalWispBridgeUrl,
   resetUnkernelDataDisk,
   type UnkernelDataDiskMode,
@@ -244,6 +245,8 @@ let preferredUnkernelNetMode: UnkernelNetMode =
   normalizeUnkernelNetMode("auto");
 let preferredUnkernelWispUrl: string | null = null;
 let preferredUnkernelGatewayUrl: string | null = null;
+let preferredUnkernelAlpineMirror: string | null = null;
+let preferredUnkernelDebianMirror: string | null = null;
 let preferredUnkernelMemoryMiB: UnkernelMemorySetting = "auto";
 let preferredUnkernelDataDiskMode: UnkernelDataDiskMode =
   DEFAULT_UNKERNEL_DATA_DISK_MODE;
@@ -804,6 +807,28 @@ export function setVMUnkernelGatewayUrlPreference(
 
 export function getVMUnkernelGatewayUrlPreference(): string | null {
   return preferredUnkernelGatewayUrl;
+}
+
+export function setVMUnkernelAlpineMirrorPreference(
+  mirrorUrl: string | null | undefined,
+): void {
+  preferredUnkernelAlpineMirror =
+    normalizeUnkernelPackageMirrorUrl(mirrorUrl, "alpine") || null;
+}
+
+export function getVMUnkernelAlpineMirrorPreference(): string | null {
+  return preferredUnkernelAlpineMirror;
+}
+
+export function setVMUnkernelDebianMirrorPreference(
+  mirrorUrl: string | null | undefined,
+): void {
+  preferredUnkernelDebianMirror =
+    normalizeUnkernelPackageMirrorUrl(mirrorUrl, "debian") || null;
+}
+
+export function getVMUnkernelDebianMirrorPreference(): string | null {
+  return preferredUnkernelDebianMirror;
 }
 
 export function setVMUnkernelMemoryMiBPreference(
@@ -1836,6 +1861,8 @@ async function bootUnkernelVM(bootToken: number): Promise<void> {
       netMode: effectiveNetMode,
       wispUrl: preferredUnkernelWispUrl,
       gatewayUrl: preferredUnkernelGatewayUrl,
+      alpineMirror: preferredUnkernelAlpineMirror,
+      debianMirror: preferredUnkernelDebianMirror,
       allowLoopbackProxy: true,
       memoryMiB: preferredUnkernelMemoryMiB,
       dataDiskMode: preferredUnkernelDataDiskMode,

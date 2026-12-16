@@ -7,6 +7,10 @@ const BYPASS_HOSTS = [
   "huggingface.co",
   "hf.co",
   "hf-mirror.com",
+  "repo.c48.uk",
+  "mirrors.sdu.edu.cn",
+  "mirrors.sustech.edu.cn",
+  "mirror.unkernel.dev",
 ];
 
 const BYPASS_PROVIDERS = [

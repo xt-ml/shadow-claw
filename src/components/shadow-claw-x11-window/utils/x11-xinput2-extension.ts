@@ -1335,6 +1335,7 @@ export function installX11XInput2Extension(server: XServerLike): void {
     evtype: number,
     win: XI2WindowLike,
     focus: boolean,
+    detail = NOTIFY_NONLINEAR,
   ): void => {
     const px = xiServer.pointer?.x ?? 0;
     const py = xiServer.pointer?.y ?? 0;
@@ -1350,7 +1351,7 @@ export function installX11XInput2Extension(server: XServerLike): void {
         sourceid: DEVICE_SLAVE_KEYBOARD,
         time,
         mode: 0,
-        detail: NOTIFY_NONLINEAR,
+        detail,
         rootId,
         eventId: eventWin.id,
         childId: 0,
@@ -1484,17 +1485,58 @@ export function installX11XInput2Extension(server: XServerLike): void {
       const oldWid = xiServer.focus?.wid ?? 1;
       origSetInputFocus(client, detail, body);
       const newWid = xiServer.focus?.wid ?? 1;
-      if (oldWid > 1 && oldWid !== newWid) {
-        const ow = xiServer.resources?.get(oldWid) as XI2WindowLike | undefined;
-        if (ow && ow.type === "window") {
-          emitXi2FocusChange(XI_FOCUS_OUT, ow, false);
+      if (oldWid === newWid) {
+        return;
+      }
+      const ow =
+        oldWid > 1
+          ? (xiServer.resources?.get(oldWid) as XI2WindowLike | undefined)
+          : undefined;
+      const nw =
+        newWid > 1
+          ? (xiServer.resources?.get(newWid) as XI2WindowLike | undefined)
+          : undefined;
+      const validOw = ow && ow.type === "window" ? ow : undefined;
+      const validNw = nw && nw.type === "window" ? nw : undefined;
+      if (validOw && validNw) {
+        if (isDescendant(validNw, validOw)) {
+          emitXi2FocusChange(XI_FOCUS_OUT, validOw, false, NOTIFY_INFERIOR);
+          for (const w of betweenWindows(validNw, validOw).reverse()) {
+            emitXi2FocusChange(XI_FOCUS_IN, w, true, NOTIFY_VIRTUAL);
+          }
+          emitXi2FocusChange(XI_FOCUS_IN, validNw, true, NOTIFY_ANCESTOR);
+          return;
+        }
+        if (isDescendant(validOw, validNw)) {
+          emitXi2FocusChange(XI_FOCUS_OUT, validOw, false, NOTIFY_ANCESTOR);
+          for (const w of betweenWindows(validOw, validNw)) {
+            emitXi2FocusChange(XI_FOCUS_OUT, w, false, NOTIFY_VIRTUAL);
+          }
+          emitXi2FocusChange(XI_FOCUS_IN, validNw, true, NOTIFY_INFERIOR);
+          return;
+        }
+        const common = commonAncestor(validOw, validNw);
+        emitXi2FocusChange(XI_FOCUS_OUT, validOw, false, NOTIFY_NONLINEAR);
+        for (const w of betweenWindows(validOw, common)) {
+          emitXi2FocusChange(XI_FOCUS_OUT, w, false, NOTIFY_NONLINEAR_VIRTUAL);
+        }
+        for (const w of betweenWindows(validNw, common).reverse()) {
+          emitXi2FocusChange(XI_FOCUS_IN, w, true, NOTIFY_NONLINEAR_VIRTUAL);
+        }
+        emitXi2FocusChange(XI_FOCUS_IN, validNw, true, NOTIFY_NONLINEAR);
+        return;
+      }
+      if (validOw) {
+        emitXi2FocusChange(XI_FOCUS_OUT, validOw, false, NOTIFY_NONLINEAR);
+        for (const w of betweenWindows(validOw, null)) {
+          emitXi2FocusChange(XI_FOCUS_OUT, w, false, NOTIFY_NONLINEAR_VIRTUAL);
         }
       }
-      if (newWid > 1 && newWid !== oldWid) {
-        const nw = xiServer.resources?.get(newWid) as XI2WindowLike | undefined;
-        if (nw && nw.type === "window") {
-          emitXi2FocusChange(XI_FOCUS_IN, nw, true);
+      if (validNw) {
+        for (const w of betweenWindows(validNw, null).reverse()) {
+          emitXi2FocusChange(XI_FOCUS_IN, w, true, NOTIFY_NONLINEAR_VIRTUAL);
         }
+        emitXi2FocusChange(XI_FOCUS_IN, validNw, true, NOTIFY_NONLINEAR);
       }
     };
   }

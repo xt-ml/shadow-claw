@@ -788,4 +788,65 @@ describe("kiosk-controller", () => {
       import: true,
     });
   });
+
+  it("does not re-focus or re-raise the primary kiosk window on subsequent popup or dialog window changes", () => {
+    const { host, shadow } = buildShadowDom();
+    const events = createEventBus();
+    const webvmConfig = normalizeSiteConfigWebVM({
+      webvm: {
+        enabled: true,
+        mode: "kiosk",
+        kiosk: { readyWhen: "x11-window", allowExit: true },
+      },
+    })!;
+    const x11Host = document.createElement("shadow-claw-x11-window") as any;
+    let windows: Array<{
+      windowId: number;
+      title: string;
+      mode: string;
+      active: boolean;
+    }> = [
+      { windowId: 1, title: "LibreOffice", mode: "maximized", active: true },
+    ];
+    x11Host.listWindows = () => windows;
+    x11Host.focusKioskWindow = jest.fn();
+    shadow.appendChild(x11Host);
+
+    const cleanup = setupKioskController({
+      host,
+      shadowRoot: shadow,
+      orchestrator: { events },
+      orchestratorStore: {
+        kioskActive: true,
+        webvmConfig,
+        startWebVMKiosk: jest.fn(async () => {}),
+        relaunchWebVMKiosk: jest.fn(async () => {}),
+        setKioskActive: jest.fn(),
+      },
+    });
+
+    x11Host.dispatchEvent(
+      new CustomEvent("shadow-claw-x11-windows-change", {
+        bubbles: true,
+        composed: true,
+      }),
+    );
+    expect(x11Host.focusKioskWindow).toHaveBeenCalledTimes(1);
+
+    // Subsequent window changes (e.g. popup menu or secondary dialog opening) must not steal focus/stacking
+    windows = [
+      { windowId: 1, title: "LibreOffice", mode: "maximized", active: true },
+      { windowId: 2, title: "File", mode: "popup", active: false },
+    ];
+    x11Host.dispatchEvent(
+      new CustomEvent("shadow-claw-x11-windows-change", {
+        bubbles: true,
+        composed: true,
+      }),
+    );
+    events.emit("vm-kiosk-stage", { stage: "ready", message: "Ready" });
+
+    expect(x11Host.focusKioskWindow).toHaveBeenCalledTimes(1);
+    cleanup();
+  });
 });

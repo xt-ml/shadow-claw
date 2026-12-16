@@ -22,14 +22,22 @@ const EXPOSURE_MASK = 1 << 15;
 const KEYMAP_STATE_MASK = 1 << 14;
 const FOCUS_CHANGE_MASK = 1 << 21;
 const PROPERTY_CHANGE_MASK = 1 << 22;
+const NOTIFY_ANCESTOR = 0;
+const NOTIFY_VIRTUAL = 1;
+const NOTIFY_INFERIOR = 2;
 const NOTIFY_NONLINEAR = 3;
+const NOTIFY_NONLINEAR_VIRTUAL = 4;
+const NOTIFY_POINTER = 5;
+const NOTIFY_POINTER_ROOT = 6;
 const ATOM_ATOM = 4;
 const ATOM_WINDOW = 33;
 const CW_X = 0x0001;
 const CW_Y = 0x0002;
 const CW_WIDTH = 0x0004;
 const CW_HEIGHT = 0x0008;
+const CW_SIBLING = 0x0020;
 const CW_STACK_MODE = 0x0040;
+const INPUT_ONLY_CLASS = 2;
 const patchedMapServers = new WeakSet<object>();
 const patchedConfigureServers = new WeakSet<object>();
 const patchedFocusServers = new WeakSet<object>();
@@ -78,6 +86,7 @@ export interface X11ClientLike {
 export interface X11WindowLike {
   id: number;
   type?: string;
+  class?: number;
   x: number;
   y: number;
   width: number;
@@ -635,6 +644,133 @@ function revertFocusToPointerRootIfNeeded(
  * - Delivers NotifyNonlinear FocusIn + KeymapNotify when FocusChangeMask is newly
  *   selected on an already-focused mapped window.
  */
+function deliverCoreFocusEvent(
+  server: XServerLike,
+  win: X11WindowLike,
+  type: 9 | 10,
+  detail: number,
+): void {
+  if (!win.eventMasks) {
+    return;
+  }
+  const focusPkt = buildFocusPacket(type, detail, win.id, 0);
+  for (const [c, mask] of win.eventMasks) {
+    if ((mask & FOCUS_CHANGE_MASK) !== 0) {
+      c.sendEvent?.(focusPkt);
+    }
+  }
+  if (type === 9) {
+    const keymapPkt = buildKeymapNotifyPacket(server.pressedKeys);
+    for (const [c, mask] of win.eventMasks) {
+      if ((mask & KEYMAP_STATE_MASK) !== 0) {
+        c.sendEvent?.(keymapPkt);
+      }
+    }
+  }
+}
+
+function commonFocusAncestor(
+  a: X11WindowLike,
+  b: X11WindowLike,
+): X11WindowLike | null {
+  const seen = new Set<X11WindowLike>();
+  for (let w: X11WindowLike | null | undefined = a; w; w = w.parent) {
+    seen.add(w);
+  }
+  for (let w: X11WindowLike | null | undefined = b; w; w = w.parent) {
+    if (seen.has(w)) {
+      return w;
+    }
+  }
+  return null;
+}
+
+function windowsBetween(
+  win: X11WindowLike,
+  ancestor: X11WindowLike | null,
+): X11WindowLike[] {
+  const out: X11WindowLike[] = [];
+  for (let w = win.parent; w && w !== ancestor; w = w.parent) {
+    out.push(w);
+  }
+  return out;
+}
+
+function emitHierarchyFocusTransition(
+  server: XServerLike,
+  prevWid: number,
+  nextWid: number,
+): void {
+  if (prevWid === nextWid) {
+    return;
+  }
+  const ow = prevWid > 1 ? lookupWindowSafe(server, prevWid) : undefined;
+  const nw = nextWid > 1 ? lookupWindowSafe(server, nextWid) : undefined;
+  const pointerWin = server.pointerWindow?.();
+
+  if (ow && nw) {
+    if (windowIsSelfOrDescendant(nw, ow)) {
+      deliverCoreFocusEvent(server, ow, 10, NOTIFY_INFERIOR);
+      for (const w of windowsBetween(nw, ow).reverse()) {
+        deliverCoreFocusEvent(server, w, 9, NOTIFY_VIRTUAL);
+      }
+      deliverCoreFocusEvent(server, nw, 9, NOTIFY_ANCESTOR);
+      return;
+    }
+    if (windowIsSelfOrDescendant(ow, nw)) {
+      deliverCoreFocusEvent(server, ow, 10, NOTIFY_ANCESTOR);
+      for (const w of windowsBetween(ow, nw)) {
+        deliverCoreFocusEvent(server, w, 10, NOTIFY_VIRTUAL);
+      }
+      deliverCoreFocusEvent(server, nw, 9, NOTIFY_INFERIOR);
+      return;
+    }
+    const common = commonFocusAncestor(ow, nw);
+    deliverCoreFocusEvent(server, ow, 10, NOTIFY_NONLINEAR);
+    for (const w of windowsBetween(ow, common)) {
+      deliverCoreFocusEvent(server, w, 10, NOTIFY_NONLINEAR_VIRTUAL);
+    }
+    for (const w of windowsBetween(nw, common).reverse()) {
+      deliverCoreFocusEvent(server, w, 9, NOTIFY_NONLINEAR_VIRTUAL);
+    }
+    deliverCoreFocusEvent(server, nw, 9, NOTIFY_NONLINEAR);
+    return;
+  }
+
+  if (ow) {
+    deliverCoreFocusEvent(server, ow, 10, NOTIFY_NONLINEAR);
+    for (const w of windowsBetween(ow, null)) {
+      deliverCoreFocusEvent(server, w, 10, NOTIFY_NONLINEAR_VIRTUAL);
+    }
+    if (nextWid === 1 && server.root) {
+      deliverCoreFocusEvent(server, server.root, 9, NOTIFY_POINTER_ROOT);
+      if (pointerWin && pointerWin !== server.root) {
+        for (const w of windowsBetween(pointerWin, server.root).reverse()) {
+          deliverCoreFocusEvent(server, w, 9, NOTIFY_POINTER);
+        }
+        deliverCoreFocusEvent(server, pointerWin, 9, NOTIFY_POINTER);
+      }
+    }
+    return;
+  }
+
+  if (nw) {
+    if (prevWid === 1 && server.root) {
+      if (pointerWin && pointerWin !== server.root) {
+        deliverCoreFocusEvent(server, pointerWin, 10, NOTIFY_POINTER);
+        for (const w of windowsBetween(pointerWin, server.root)) {
+          deliverCoreFocusEvent(server, w, 10, NOTIFY_POINTER);
+        }
+      }
+      deliverCoreFocusEvent(server, server.root, 10, NOTIFY_POINTER_ROOT);
+    }
+    for (const w of windowsBetween(nw, null).reverse()) {
+      deliverCoreFocusEvent(server, w, 9, NOTIFY_NONLINEAR_VIRTUAL);
+    }
+    deliverCoreFocusEvent(server, nw, 9, NOTIFY_NONLINEAR);
+  }
+}
+
 function installFocusAndEwmhPatch(server: XServerLike): void {
   if (patchedFocusServers.has(server) || !Array.isArray(server.handlers)) {
     return;
@@ -665,8 +801,35 @@ function installFocusAndEwmhPatch(server: XServerLike): void {
     const origSetInputFocus = server.handlers[42];
     server.handlers[42] = (client: any, detail: number, body: any) => {
       const prevWid = server.focus?.wid ?? 1;
-      origSetInputFocus(client, detail, body);
+      // Suppress node-x11's flat detail=0 FocusIn/FocusOut/KeymapNotify packets so we
+      // can emit X11-spec hierarchy details (NotifyInferior/NotifyVirtual/etc.) cleanly.
+      const savedSendEvents: Array<
+        [X11ClientLike, X11ClientLike["sendEvent"]]
+      > = [];
+      for (const c of server.clients ?? []) {
+        if (typeof c.sendEvent === "function") {
+          const prevSend = c.sendEvent;
+          savedSendEvents.push([c, prevSend]);
+          c.sendEvent = (buf: Uint8Array) => {
+            const type = buf && buf.length > 0 ? buf[0]! & 0x7f : 0;
+            if (type === 9 || type === 10 || type === 11) {
+              return;
+            }
+            prevSend.call(c, buf);
+          };
+        }
+      }
+      try {
+        origSetInputFocus(client, detail, body);
+      } finally {
+        for (const [c, prevSend] of savedSendEvents) {
+          c.sendEvent = prevSend;
+        }
+      }
       const nextWid = server.focus?.wid ?? 1;
+      if (prevWid !== nextWid) {
+        emitHierarchyFocusTransition(server, prevWid, nextWid);
+      }
       if (prevWid !== nextWid || nextWid > 1) {
         syncEwmhFocusProperties(server, prevWid, nextWid);
       }
@@ -970,6 +1133,9 @@ function compositeWindowSubtree(
   dstW: number,
   dstH: number,
 ): void {
+  if (win.class === INPUT_ONLY_CLASS) {
+    return;
+  }
   if (win.raster?.data) {
     blitRectRgba(
       dst,
@@ -984,7 +1150,7 @@ function compositeWindowSubtree(
   }
 
   for (const child of win.children ?? []) {
-    if (!child.mapped) {
+    if (!child.mapped || child.class === INPUT_ONLY_CLASS) {
       continue;
     }
     const cx = ox + child.x;
@@ -1440,6 +1606,19 @@ export class RootlessX11Presenter {
     if (!acceptsInput && !takeFocus) {
       return false;
     }
+    const currentFocusWid = this.server.focus?.wid ?? 1;
+    const currentFocusWin =
+      currentFocusWid > 1
+        ? lookupWindowSafe(this.server, currentFocusWid)
+        : undefined;
+    if (
+      currentFocusWin &&
+      (currentFocusWin.mapped || currentFocusWin === win) &&
+      (currentFocusWin.isViewable?.() ?? true) &&
+      windowIsSelfOrDescendant(currentFocusWin, win)
+    ) {
+      return true;
+    }
     if (acceptsInput) {
       this.setServerInputFocus(win.id, 1);
     }
@@ -1604,7 +1783,23 @@ export class RootlessX11Presenter {
     const win = this.findTopWindow(windowId);
     if (!win) return;
 
+    const firstMappedPopup = !win.overrideRedirect
+      ? (this.server.root?.children ?? []).find(
+          (w) => w.mapped && w.overrideRedirect && w !== win,
+        )
+      : undefined;
+
     if (typeof this.server.handlers?.[12] === "function") {
+      if (firstMappedPopup) {
+        const buf = new Uint8Array(16);
+        const dv = new DataView(buf.buffer);
+        dv.setUint32(0, win.id >>> 0, true);
+        dv.setUint16(4, CW_SIBLING | CW_STACK_MODE, true);
+        dv.setUint32(8, firstMappedPopup.id >>> 0, true);
+        buf[12] = 1; // Below first mapped override-redirect popup
+        this.server.handlers[12](null, 0, makeX11BodyBuffer(buf));
+        return;
+      }
       const buf = new Uint8Array(12);
       const dv = new DataView(buf.buffer);
       dv.setUint32(0, win.id >>> 0, true);
@@ -1617,8 +1812,15 @@ export class RootlessX11Presenter {
     const children = this.server.root?.children;
     if (Array.isArray(children)) {
       const idx = children.indexOf(win);
-      if (idx !== -1 && idx !== children.length - 1) {
+      if (idx !== -1) {
         children.splice(idx, 1);
+        if (firstMappedPopup) {
+          const popIdx = children.indexOf(firstMappedPopup);
+          if (popIdx !== -1) {
+            children.splice(popIdx, 0, win);
+            return;
+          }
+        }
         children.push(win);
       }
     }
@@ -1628,7 +1830,8 @@ export class RootlessX11Presenter {
     if (this.disposed) return;
 
     const mappedTops = (this.server.root.children ?? []).filter(
-      (w) => w.mapped && w.width > 0 && w.height > 0,
+      (w) =>
+        w.mapped && w.width > 0 && w.height > 0 && w.class !== INPUT_ONLY_CLASS,
     );
     const activeIds = new Set(mappedTops.map((w) => w.id));
 

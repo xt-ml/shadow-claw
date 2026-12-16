@@ -506,7 +506,7 @@ export function setupKioskController(
         const hasTopLevel = Array.isArray(windows)
           ? windows.some((w) => w?.mode !== "popup")
           : false;
-        if (hasTopLevel) {
+        if (hasTopLevel && !readyDismissed) {
           dismissOverlay();
           x11Host?.focusKioskWindow?.();
         }
@@ -547,7 +547,11 @@ export function setupKioskController(
     const hasTopLevel = Array.isArray(windows)
       ? windows.some((w: any) => w?.mode !== "popup")
       : false;
-    if (hasTopLevel && webvmConfig.kiosk.readyWhen === "x11-window") {
+    if (
+      hasTopLevel &&
+      !readyDismissed &&
+      webvmConfig.kiosk.readyWhen === "x11-window"
+    ) {
       dismissOverlay();
       x11Host?.focusKioskWindow?.();
     }

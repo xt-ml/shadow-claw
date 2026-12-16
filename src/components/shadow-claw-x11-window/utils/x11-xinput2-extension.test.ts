@@ -798,4 +798,82 @@ describe("x11-xinput2-extension", () => {
     rootClient.close();
     nonRootClient.close();
   });
+
+  it("emits XI_FOCUS_OUT/XI_FOCUS_IN with NotifyInferior/NotifyAncestor details when moving focus between parent and child", async () => {
+    const server = new XServer({ width: 800, height: 600 });
+    installX11XInput2Extension(server);
+
+    const client = createX11TestClient(server);
+    const { rootId, baseId } = await client.connect();
+    const xi = await client.queryExtension("XInputExtension");
+
+    const topWin = baseId + 1;
+    const childWin = baseId + 2;
+    client.sendReq(1, 24, [topWin, rootId, 0, (120 << 16) | 120, 0, 0, 0]);
+    client.sendReq(1, 0, [childWin, topWin, 0, (1 << 16) | 1, 2 << 16, 0, 0]);
+    client.sendReq(8, 0, [childWin]);
+    client.sendReq(8, 0, [topWin]);
+
+    const selectFocus = (wid: number) => {
+      const body = new Uint8Array(16);
+      const dv = new DataView(body.buffer);
+      dv.setUint32(0, wid, true);
+      dv.setUint16(4, 1, true);
+      dv.setUint16(8, 3, true); // Virtual core keyboard
+      dv.setUint16(10, 1, true);
+      dv.setUint32(12, (1 << 9) | (1 << 10), true); // XI_FocusIn | XI_FocusOut
+      client.sendReqBytes(xi.majorOpcode, 46, body);
+    };
+    selectFocus(topWin);
+    selectFocus(childWin);
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Focus topWin first
+    const focusBody = (wid: number) => {
+      const b = new Uint8Array(8);
+      new DataView(b.buffer).setUint32(0, wid, true);
+      return Buffer.from(b);
+    };
+    server.handlers[42](null, 1, focusBody(topWin));
+    await new Promise((r) => setTimeout(r, 20));
+    client.packets.length = 0;
+
+    // Move focus from topWin to childWin -> topWin must get XI_FOCUS_OUT with detail=2 (NotifyInferior)
+    server.handlers[42](null, 2, focusBody(childWin));
+    await client.waitFor(
+      () =>
+        client.packets.filter(
+          (p) =>
+            p.kind === "event" &&
+            p.raw[0] === 35 &&
+            (p.raw.readUInt16LE(8) === 9 || p.raw.readUInt16LE(8) === 10),
+        ).length >= 2,
+    );
+
+    const xiFocusEvs = client.packets
+      .filter(
+        (p) =>
+          p.kind === "event" &&
+          p.raw[0] === 35 &&
+          (p.raw.readUInt16LE(8) === 9 || p.raw.readUInt16LE(8) === 10),
+      )
+      .map((p) => ({
+        evtype: p.raw.readUInt16LE(8),
+        detail: p.raw.readUInt8(19),
+        wid: p.raw.readUInt32LE(24),
+      }));
+
+    expect(xiFocusEvs).toContainEqual({
+      evtype: 10,
+      detail: 2,
+      wid: topWin,
+    });
+    expect(xiFocusEvs).toContainEqual({
+      evtype: 9,
+      detail: 0,
+      wid: childWin,
+    });
+
+    client.close();
+  });
 });

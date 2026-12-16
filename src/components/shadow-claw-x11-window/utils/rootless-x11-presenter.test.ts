@@ -2028,4 +2028,274 @@ describe("RootlessX11Presenter", () => {
       delete (globalThis as any).setImmediate;
     }
   });
+
+  it("delivers X11-compliant FocusIn/FocusOut hierarchy details for child focus_window transitions and preserves child focus on focusWindow()", async () => {
+    const origSetImmediate = (globalThis as any).setImmediate;
+    if (typeof origSetImmediate !== "function") {
+      (globalThis as any).setImmediate = (
+        fn: (...args: any[]) => void,
+        ...args: any[]
+      ) => setTimeout(fn, 0, ...args);
+    }
+
+    const server = new XServer({ width: 800, height: 600 });
+    const [clientStream, serverStream] = createStreamPair();
+    server.addClientStream(serverStream);
+
+    const presenter = new RootlessX11Presenter(server, {
+      onWindowOpen: jest.fn(),
+      onWindowUpdate: jest.fn(),
+      onWindowClose: jest.fn(),
+      getCanvasContext: () => null,
+    });
+
+    const receivedChunks: Buffer[] = [];
+    clientStream.on("data", (d: Buffer) => receivedChunks.push(d));
+
+    const setup = Buffer.alloc(12);
+    setup[0] = 0x6c;
+    setup.writeUInt16LE(11, 2);
+    clientStream.write(setup);
+
+    const deadline = Date.now() + 500;
+    while (Buffer.concat(receivedChunks).length < 40 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const setupReply = Buffer.concat(receivedChunks);
+    receivedChunks.length = 0;
+    const vendorLen = setupReply.readUInt16LE(24);
+    const numFormats = setupReply[29];
+    const screenOff = 40 + ((vendorLen + 3) & ~3) + numFormats * 8;
+    const rootId = setupReply.readUInt32LE(screenOff);
+    const baseId = setupReply.readUInt32LE(12);
+    const topWin = baseId + 1;
+    const focusChild = baseId + 2;
+
+    const sendReq = (opcode: number, detail: number, bodyWords: number[]) => {
+      const b = Buffer.alloc(4 + bodyWords.length * 4);
+      b[0] = opcode;
+      b[1] = detail;
+      b.writeUInt16LE(1 + bodyWords.length, 2);
+      bodyWords.forEach((w, i) => b.writeUInt32LE(w >>> 0, 4 + i * 4));
+      clientStream.write(b);
+    };
+
+    const FOCUS_CHANGE_MASK = 1 << 21;
+    const CW_EVENT_MASK = 0x00000800;
+
+    // Top-level window with FocusChangeMask and InputOnly child focus_window (GTK3/LibreOffice pattern)
+    sendReq(1, 24, [
+      topWin,
+      rootId,
+      0,
+      (400 << 16) | 600,
+      0,
+      0,
+      CW_EVENT_MASK,
+      FOCUS_CHANGE_MASK,
+    ]);
+    sendReq(1, 0, [
+      focusChild,
+      topWin,
+      ((-1 & 0xffff) << 16) | (-1 & 0xffff),
+      (1 << 16) | 1,
+      2 << 16, // borderWidth=0, class=InputOnly(2)
+      0, // visual=CopyFromParent
+      CW_EVENT_MASK,
+      FOCUS_CHANGE_MASK,
+    ]);
+    sendReq(8, 0, [focusChild]);
+    sendReq(8, 0, [topWin]);
+    await new Promise((r) => setTimeout(r, 30));
+    presenter.syncNow();
+
+    expect(presenter.focusWindow(topWin)).toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+    receivedChunks.length = 0;
+
+    // Client moves focus from topWin to focusChild (WM_TAKE_FOCUS -> XSetInputFocus)
+    sendReq(42, 2, [focusChild, 0]);
+    await new Promise((r) => setTimeout(r, 25));
+
+    const parseFocusEvents = (buf: Buffer) => {
+      const out: Array<{ type: number; detail: number; wid: number }> = [];
+      for (let off = 0; off + 32 <= buf.length; off += 32) {
+        const type = buf[off]! & 0x7f;
+        if (type === 9 || type === 10) {
+          out.push({
+            type,
+            detail: buf[off + 1]!,
+            wid: buf.readUInt32LE(off + 4),
+          });
+        }
+      }
+      return out;
+    };
+
+    const childFocusEvs = parseFocusEvents(Buffer.concat(receivedChunks));
+    // topWin must receive NotifyInferior (2), NOT NotifyAncestor (0), so toplevel stays focused
+    expect(childFocusEvs).toContainEqual({
+      type: 10,
+      detail: 2,
+      wid: topWin,
+    });
+    expect(childFocusEvs).toContainEqual({
+      type: 9,
+      detail: 0,
+      wid: focusChild,
+    });
+    expect(server.focus.wid).toBe(focusChild);
+
+    // Re-calling focusWindow(topWin) while descendant focusChild holds focus must keep focusChild focused
+    receivedChunks.length = 0;
+    expect(presenter.focusWindow(topWin)).toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(server.focus.wid).toBe(focusChild);
+    expect(parseFocusEvents(Buffer.concat(receivedChunks))).toHaveLength(0);
+
+    // Moving focus back from focusChild to topWin sends NotifyAncestor FocusOut on child and NotifyInferior FocusIn on parent
+    receivedChunks.length = 0;
+    sendReq(42, 1, [topWin, 0]);
+    await new Promise((r) => setTimeout(r, 25));
+    const backFocusEvs = parseFocusEvents(Buffer.concat(receivedChunks));
+    expect(backFocusEvs).toContainEqual({
+      type: 10,
+      detail: 0,
+      wid: focusChild,
+    });
+    expect(backFocusEvs).toContainEqual({
+      type: 9,
+      detail: 2,
+      wid: topWin,
+    });
+
+    presenter.dispose();
+    clientStream.end();
+    if (origSetImmediate === undefined) {
+      delete (globalThis as any).setImmediate;
+    }
+  });
+
+  it("keeps mapped override-redirect popups stacked above raised normal windows and ignores InputOnly windows in presentation", async () => {
+    const origSetImmediate = (globalThis as any).setImmediate;
+    if (typeof origSetImmediate !== "function") {
+      (globalThis as any).setImmediate = (
+        fn: (...args: any[]) => void,
+        ...args: any[]
+      ) => setTimeout(fn, 0, ...args);
+    }
+
+    const server = new XServer({ width: 800, height: 600 });
+    const [clientStream, serverStream] = createStreamPair();
+    server.addClientStream(serverStream);
+
+    const opened: X11WindowInfo[] = [];
+    const { ctx, putImageData } = makeFakeCanvasContext();
+    const presenter = new RootlessX11Presenter(server, {
+      onWindowOpen: (info) => opened.push(info),
+      onWindowUpdate: jest.fn(),
+      onWindowClose: jest.fn(),
+      getCanvasContext: (wid) =>
+        opened.some((w) => w.id === wid) ? ctx : null,
+    });
+
+    const receivedChunks: Buffer[] = [];
+    clientStream.on("data", (d: Buffer) => receivedChunks.push(d));
+
+    const setup = Buffer.alloc(12);
+    setup[0] = 0x6c;
+    setup.writeUInt16LE(11, 2);
+    clientStream.write(setup);
+
+    const deadline = Date.now() + 500;
+    while (Buffer.concat(receivedChunks).length < 40 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const setupReply = Buffer.concat(receivedChunks);
+    receivedChunks.length = 0;
+    const vendorLen = setupReply.readUInt16LE(24);
+    const numFormats = setupReply[29];
+    const screenOff = 40 + ((vendorLen + 3) & ~3) + numFormats * 8;
+    const rootId = setupReply.readUInt32LE(screenOff);
+    const baseId = setupReply.readUInt32LE(12);
+    const mainWin = baseId + 1;
+    const inputOnlyChild = baseId + 2;
+    const popupWin = baseId + 3;
+    const inputOnlyTop = baseId + 4;
+
+    const sendReq = (opcode: number, detail: number, bodyWords: number[]) => {
+      const b = Buffer.alloc(4 + bodyWords.length * 4);
+      b[0] = opcode;
+      b[1] = detail;
+      b.writeUInt16LE(1 + bodyWords.length, 2);
+      bodyWords.forEach((w, i) => b.writeUInt32LE(w >>> 0, 4 + i * 4));
+      clientStream.write(b);
+    };
+
+    // mainWin (InputOutput) with white pixels and an overlapping mapped InputOnly child
+    sendReq(1, 24, [mainWin, rootId, 0, (200 << 16) | 300, 0, 0, 0]);
+    sendReq(1, 0, [
+      inputOnlyChild,
+      mainWin,
+      0,
+      (100 << 16) | 100,
+      2 << 16, // borderWidth=0, class=InputOnly(2)
+      0,
+      0,
+    ]);
+    sendReq(1, 24, [
+      popupWin,
+      rootId,
+      (20 << 16) | 10,
+      (120 << 16) | 140,
+      0,
+      0,
+      0x00000200, // overrideRedirect = true
+      1,
+    ]);
+    sendReq(1, 0, [
+      inputOnlyTop,
+      rootId,
+      (200 << 16) | 200,
+      (50 << 16) | 50,
+      2 << 16, // borderWidth=0, class=InputOnly(2)
+      0,
+      0x00000200,
+      1,
+    ]);
+    sendReq(8, 0, [inputOnlyChild]);
+    sendReq(8, 0, [mainWin]);
+    sendReq(8, 0, [popupWin]);
+    sendReq(8, 0, [inputOnlyTop]);
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Paint mainWin white (0xffffff)
+    server.getWindow(mainWin).raster.data.fill(0xffffff);
+    presenter.syncNow();
+
+    // Top-level InputOnly window must NOT be opened as a visible window
+    expect(opened.map((w) => w.id)).toEqual([mainWin, popupWin]);
+
+    // InputOnly child must NOT overwrite mainWin's white pixels with black
+    const lastMainCall = [...putImageData.mock.calls]
+      .reverse()
+      .find((c) => c[0].width === 300 && c[0].height === 200);
+    expect(lastMainCall).toBeDefined();
+    expect(lastMainCall![0].data[0]).toBe(255);
+    expect(lastMainCall![0].data[1]).toBe(255);
+    expect(lastMainCall![0].data[2]).toBe(255);
+
+    // Raising mainWin while popupWin is mapped must keep popupWin stacked above mainWin
+    presenter.raiseWindow(mainWin);
+    const rootIds = server.root.children.map((w: any) => w.id);
+    expect(rootIds.indexOf(popupWin)).toBeGreaterThan(rootIds.indexOf(mainWin));
+    server.injectPointerMove(30, 40);
+    expect(server.pointerWindow().id).toBe(popupWin);
+
+    presenter.dispose();
+    clientStream.end();
+    if (origSetImmediate === undefined) {
+      delete (globalThis as any).setImmediate;
+    }
+  });
 });

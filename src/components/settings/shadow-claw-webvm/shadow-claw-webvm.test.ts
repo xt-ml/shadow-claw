@@ -59,6 +59,9 @@ const mockSetVMNetworkRelayURL = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMUnkernelAssetBaseUrl = jest
   .fn<any>()
   .mockResolvedValue(undefined);
+const mockSetVMUnkernelImage = jest
+  .fn<any>()
+  .mockResolvedValue({ releaseTag: "v0.3.0-261211-8c60aa6", distro: "alpine" });
 const mockSetVMUnkernelNetMode = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMUnkernelWispUrl = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMUnkernelGatewayUrl = jest.fn<any>().mockResolvedValue(undefined);
@@ -73,14 +76,12 @@ const mockResetVMUnkernelDataDisk = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMX11Backdrop = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMSoundEnabled = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMX11Enabled = jest.fn<any>().mockResolvedValue(undefined);
-const mockSetVMX11KeyboardConfig = jest
-  .fn<any>()
-  .mockResolvedValue({
-    virtualKeyboard: "",
-    showToggleButton: "",
-    showToolbar: "",
-    layout: "",
-  });
+const mockSetVMX11KeyboardConfig = jest.fn<any>().mockResolvedValue({
+  virtualKeyboard: "",
+  showToggleButton: "",
+  showToolbar: "",
+  layout: "",
+});
 const mockSetVMX11Transport = jest.fn<any>().mockResolvedValue(undefined);
 const mockToggleVMX11Keyboard = jest.fn<any>(() => ({
   handled: true,
@@ -94,6 +95,7 @@ jest.unstable_mockModule(
     setVMEngine: mockSetVMEngine,
     setVMNetworkRelayURL: mockSetVMNetworkRelayURL,
     setVMUnkernelAssetBaseUrl: mockSetVMUnkernelAssetBaseUrl,
+    setVMUnkernelImage: mockSetVMUnkernelImage,
     setVMUnkernelNetMode: mockSetVMUnkernelNetMode,
     setVMUnkernelWispUrl: mockSetVMUnkernelWispUrl,
     setVMUnkernelGatewayUrl: mockSetVMUnkernelGatewayUrl,
@@ -911,6 +913,21 @@ describe("shadow-claw-webvm", () => {
       "(9p, gateway, persistent) — Running",
     );
 
+    el.updateStatusSummary({
+      ready: true,
+      booting: false,
+      bootAttempted: true,
+      engine: "unkernel",
+      mode: "9p",
+      netMode: "gateway",
+      diskMode: "persistent",
+      distro: "debian",
+      error: null,
+    });
+    expect(statusSummary.textContent).toContain(
+      "(9p, gateway, persistent, debian) — Running",
+    );
+
     memorySelect.value = "1024";
     el.shadowRoot
       ?.querySelector('[data-action="save-vm-unkernel-memory-mib"]')
@@ -974,7 +991,7 @@ describe("shadow-claw-webvm", () => {
     expect(x11Toggle).not.toBeNull();
     expect(x11Toggle.checked).toBe(true);
     expect(el.shadowRoot?.textContent?.replace(/\s+/g, " ")).toContain(
-      "Enable Internet Access once in Settings → Networking, open the Alpine Console, and run xeyes, xclock, or xcalc.",
+      "Enable Internet Access once in Settings → Networking, open the WebVM Console, and run xeyes, xclock, or xcalc.",
     );
 
     const x11TransportSelect = el.shadowRoot?.querySelector(
@@ -1300,5 +1317,312 @@ describe("shadow-claw-webvm", () => {
 
     document.body.removeChild(el);
     (getConfig as any).mockResolvedValue(undefined);
+  });
+
+  it("discovers published unkernels, filters distros per selected kernel, and saves kernel & distro", async () => {
+    const { getConfig } = await import("../../../db/get-config.js");
+    const { showSuccess } = await import("../../../ui/toast.js");
+    const orch = createOrchestratorStub();
+    (orchestratorStore as any).orchestrator = orch;
+    (orchestratorStore as any).ready = true;
+    delete (orchestratorStore as any).webvmConfig;
+    (getConfig as any).mockImplementation((_db: any, key: string) => {
+      if (key === "vm_boot_mode") return Promise.resolve("auto");
+      return Promise.resolve(undefined);
+    });
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/contents/assets?")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            { type: "dir", name: "v0.3.0-261130-3ef745b" },
+            { type: "dir", name: "v0.3.0-261211-8c60aa6" },
+          ],
+        } as unknown as Response;
+      }
+      if (url.includes("/contents/assets/v0.3.0-261211-8c60aa6?")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            { type: "file", name: "alpine.erofs" },
+            { type: "file", name: "debian.erofs" },
+          ],
+        } as unknown as Response;
+      }
+      if (url.includes("/contents/assets/v0.3.0-261130-3ef745b?")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [{ type: "file", name: "alpine.erofs" }],
+        } as unknown as Response;
+      }
+      return { ok: false, status: 404 } as unknown as Response;
+    }) as any;
+
+    const el = new ShadowClawWebvm();
+    document.body.appendChild(el);
+    try {
+      await el.connectedCallback();
+      el.db = {} as any;
+      el.orchestrator = orch as any;
+      await el.render();
+      await new Promise((r) => setTimeout(r, 25));
+
+      const radios = Array.from(
+        el.shadowRoot?.querySelectorAll<HTMLInputElement>(
+          'input[name="vm-unkernel-release"]',
+        ) ?? [],
+      );
+      expect(radios.map((r) => r.value)).toEqual([
+        "v0.3.0-261211-8c60aa6",
+        "v0.3.0-261130-3ef745b",
+      ]);
+
+      const distroSelect = el.shadowRoot?.querySelector(
+        '[data-setting="vm-unkernel-distro-select"]',
+      ) as HTMLSelectElement;
+      expect(Array.from(distroSelect.options).map((o) => o.value)).toEqual([
+        "alpine",
+        "debian",
+      ]);
+      expect(distroSelect.value).toBe("alpine");
+
+      // Select Debian and save
+      distroSelect.value = "debian";
+      distroSelect.dispatchEvent(new Event("change"));
+      const saveBtn = el.shadowRoot?.querySelector(
+        '[data-action="save-vm-unkernel-image"]',
+      ) as HTMLButtonElement;
+      saveBtn.click();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(mockSetVMUnkernelImage).toHaveBeenCalledWith(orch, el.db, {
+        releaseTag: "v0.3.0-261211-8c60aa6",
+        distro: "debian",
+      });
+      expect(showSuccess).toHaveBeenCalledWith(
+        expect.stringContaining("debian"),
+        3000,
+      );
+
+      // Switch to older kernel that only has alpine -> distro select resets to alpine only
+      const oldRadio = radios.find((r) => r.value === "v0.3.0-261130-3ef745b")!;
+      oldRadio.checked = true;
+      oldRadio.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 25));
+      expect(Array.from(distroSelect.options).map((o) => o.value)).toEqual([
+        "alpine",
+      ]);
+      expect(distroSelect.value).toBe("alpine");
+    } finally {
+      globalThis.fetch = originalFetch;
+      document.body.removeChild(el);
+      (getConfig as any).mockResolvedValue(undefined);
+    }
+  });
+
+  it("disables kernel and distro controls and blocks mutation in kiosk mode", async () => {
+    const { getConfig } = await import("../../../db/get-config.js");
+    const orch = createOrchestratorStub();
+    (orchestratorStore as any).orchestrator = orch;
+    (orchestratorStore as any).ready = true;
+    (orchestratorStore as any).webvmConfig = {
+      enabled: true,
+      mode: "kiosk",
+      recipes: [
+        {
+          id: "kiosk-app",
+          name: "Kiosk App",
+          target: { os: "linux", distro: "alpine", arch: ["aarch64"] },
+        },
+      ],
+    };
+    (getConfig as any).mockImplementation((_db: any, key: string) => {
+      if (key === "vm_boot_mode") return Promise.resolve("auto");
+      if (key === "vm_unkernel_distro") return Promise.resolve("debian");
+      return Promise.resolve(undefined);
+    });
+
+    const el = new ShadowClawWebvm();
+    document.body.appendChild(el);
+    try {
+      await el.connectedCallback();
+      el.db = {} as any;
+      el.orchestrator = orch as any;
+      await el.render();
+      await new Promise((r) => setTimeout(r, 20));
+
+      const fieldset = el.shadowRoot?.querySelector(
+        '[data-role="vm-unkernel-image-settings"]',
+      ) as HTMLFieldSetElement;
+      const distroSelect = el.shadowRoot?.querySelector(
+        '[data-setting="vm-unkernel-distro-select"]',
+      ) as HTMLSelectElement;
+      const saveBtn = el.shadowRoot?.querySelector(
+        '[data-action="save-vm-unkernel-image"]',
+      ) as HTMLButtonElement;
+      const refreshBtn = el.shadowRoot?.querySelector(
+        '[data-action="refresh-vm-unkernel-releases"]',
+      ) as HTMLButtonElement;
+      const lockNote = el.shadowRoot?.querySelector(
+        '[data-role="vm-unkernel-kiosk-lock-note"]',
+      ) as HTMLElement;
+
+      expect(fieldset.disabled).toBe(true);
+      expect(distroSelect.disabled).toBe(true);
+      expect(distroSelect.value).toBe("alpine");
+      expect(saveBtn.disabled).toBe(true);
+      expect(refreshBtn.disabled).toBe(true);
+      expect(lockNote.hidden).toBe(false);
+
+      saveBtn.click();
+      await (el as any).saveVMUnkernelImage();
+      expect(mockSetVMUnkernelImage).not.toHaveBeenCalled();
+    } finally {
+      delete (orchestratorStore as any).webvmConfig;
+      document.body.removeChild(el);
+      (getConfig as any).mockResolvedValue(undefined);
+    }
+  });
+
+  it("preserves saved kernel and debian distro across offline reload", async () => {
+    const { getConfig } = await import("../../../db/get-config.js");
+    const orch = createOrchestratorStub();
+    (orchestratorStore as any).orchestrator = orch;
+    (orchestratorStore as any).ready = true;
+    delete (orchestratorStore as any).webvmConfig;
+    (getConfig as any).mockImplementation((_db: any, key: string) => {
+      if (key === "vm_boot_mode") return Promise.resolve("auto");
+      if (key === "vm_unkernel_release_tag") {
+        return Promise.resolve("v0.3.0-261211-8c60aa6");
+      }
+      if (key === "vm_unkernel_distro") return Promise.resolve("debian");
+      return Promise.resolve(undefined);
+    });
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = jest.fn(async () => {
+      throw new Error("Network offline");
+    }) as any;
+
+    const el = new ShadowClawWebvm();
+    document.body.appendChild(el);
+    try {
+      await el.connectedCallback();
+      el.db = {} as any;
+      el.orchestrator = orch as any;
+      await el.render();
+      await new Promise((r) => setTimeout(r, 25));
+
+      const checkedRadio = el.shadowRoot?.querySelector(
+        'input[name="vm-unkernel-release"]:checked',
+      ) as HTMLInputElement | null;
+      const distroSelect = el.shadowRoot?.querySelector(
+        '[data-setting="vm-unkernel-distro-select"]',
+      ) as HTMLSelectElement;
+
+      expect(checkedRadio?.value).toBe("v0.3.0-261211-8c60aa6");
+      expect(distroSelect.value).toBe("debian");
+      expect(Array.from(distroSelect.options).map((o) => o.value)).toEqual([
+        "alpine",
+        "debian",
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
+      document.body.removeChild(el);
+      (getConfig as any).mockResolvedValue(undefined);
+    }
+  });
+
+  it("skips published kernel fetches while v86 is active and loads them when switching to unkernel", async () => {
+    const { getConfig } = await import("../../../db/get-config.js");
+    const orch = createOrchestratorStub();
+    (orchestratorStore as any).orchestrator = orch;
+    (orchestratorStore as any).ready = true;
+    delete (orchestratorStore as any).webvmConfig;
+    (getConfig as any).mockImplementation((_db: any, key: string) => {
+      if (key === "vm_boot_mode") return Promise.resolve("auto");
+      if (key === "vm_engine") return Promise.resolve("v86");
+      return Promise.resolve(undefined);
+    });
+
+    const originalFetch = globalThis.fetch;
+    const fetchSpy = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/contents/assets?")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            { type: "dir", name: "v0.3.0-261130-3ef745b" },
+            { type: "dir", name: "v0.3.0-261211-8c60aa6" },
+          ],
+        } as unknown as Response;
+      }
+      if (url.includes("/contents/assets/v0.3.0-261211-8c60aa6?")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            { type: "file", name: "alpine.erofs" },
+            { type: "file", name: "debian.erofs" },
+          ],
+        } as unknown as Response;
+      }
+      return { ok: false, status: 404 } as unknown as Response;
+    });
+    globalThis.fetch = fetchSpy as any;
+
+    const el = new ShadowClawWebvm();
+    document.body.appendChild(el);
+    try {
+      await el.connectedCallback();
+      el.db = {} as any;
+      el.orchestrator = orch as any;
+      await el.render();
+      await new Promise((r) => setTimeout(r, 25));
+
+      const unkernelGroup = el.shadowRoot?.querySelector(
+        '[data-engine-group="unkernel"]',
+      );
+      expect(unkernelGroup?.classList.contains("hidden")).toBe(true);
+      expect(fetchSpy).toHaveBeenCalledTimes(0);
+
+      const engineSelect = el.shadowRoot?.querySelector(
+        '[data-setting="vm-engine-select"]',
+      ) as HTMLSelectElement;
+      engineSelect.value = "unkernel";
+      engineSelect.dispatchEvent(new Event("change"));
+      await new Promise((r) => setTimeout(r, 25));
+
+      expect(unkernelGroup?.classList.contains("hidden")).toBe(false);
+      expect(fetchSpy).toHaveBeenCalled();
+
+      const radios = Array.from(
+        el.shadowRoot?.querySelectorAll<HTMLInputElement>(
+          'input[name="vm-unkernel-release"]',
+        ) ?? [],
+      );
+      expect(radios.map((r) => r.value)).toEqual([
+        "v0.3.0-261211-8c60aa6",
+        "v0.3.0-261130-3ef745b",
+      ]);
+
+      const distroSelect = el.shadowRoot?.querySelector(
+        '[data-setting="vm-unkernel-distro-select"]',
+      ) as HTMLSelectElement;
+      expect(Array.from(distroSelect.options).map((o) => o.value)).toEqual([
+        "alpine",
+        "debian",
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
+      document.body.removeChild(el);
+      (getConfig as any).mockResolvedValue(undefined);
+    }
   });
 });

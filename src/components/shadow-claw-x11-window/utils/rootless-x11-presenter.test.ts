@@ -1853,4 +1853,179 @@ describe("RootlessX11Presenter", () => {
       delete (globalThis as any).setImmediate;
     }
   });
+
+  it("publishes _NET_SUPPORTING_WM_CHECK, uses monotonic millisecond timestamps, resolves top-level EWMH focus for child windows, and syncs cursor changes", async () => {
+    const origSetImmediate = (globalThis as any).setImmediate;
+    if (typeof origSetImmediate !== "function") {
+      (globalThis as any).setImmediate = (
+        fn: (...args: any[]) => void,
+        ...args: any[]
+      ) => setTimeout(fn, 0, ...args);
+    }
+
+    const server = new XServer({ width: 800, height: 600 });
+    const [clientStream, serverStream] = createStreamPair();
+    server.addClientStream(serverStream);
+
+    const cursorEvents: Array<{ windowId: number; cssCursor: string }> = [];
+    const opened: number[] = [];
+    const presenter = new RootlessX11Presenter(server, {
+      onWindowOpen: (info) => opened.push(info.id),
+      onWindowUpdate: jest.fn(),
+      onWindowClose: jest.fn(),
+      getCanvasContext: () => null,
+      onCursorChange: (windowId, cssCursor) => {
+        cursorEvents.push({ windowId, cssCursor });
+      },
+    });
+
+    const receivedChunks: Buffer[] = [];
+    clientStream.on("data", (d: Buffer) => receivedChunks.push(d));
+
+    const setup = Buffer.alloc(12);
+    setup[0] = 0x6c;
+    setup.writeUInt16LE(11, 2);
+    clientStream.write(setup);
+
+    const deadline = Date.now() + 500;
+    while (Buffer.concat(receivedChunks).length < 40 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const setupReply = Buffer.concat(receivedChunks);
+    receivedChunks.length = 0;
+    const vendorLen = setupReply.readUInt16LE(24);
+    const numFormats = setupReply[29];
+    const screenOff = 40 + ((vendorLen + 3) & ~3) + numFormats * 8;
+    const rootId = setupReply.readUInt32LE(screenOff);
+    const baseId = setupReply.readUInt32LE(12);
+
+    const sendReq = (opcode: number, detail: number, bodyWords: number[]) => {
+      const b = Buffer.alloc(4 + bodyWords.length * 4);
+      b[0] = opcode;
+      b[1] = detail;
+      b.writeUInt16LE(1 + bodyWords.length, 2);
+      bodyWords.forEach((w, i) => b.writeUInt32LE(w >>> 0, 4 + i * 4));
+      clientStream.write(b);
+    };
+
+    const readAtomList = (wid: number, atomName: string): number[] => {
+      const atomId = server.atomsByName.get(atomName);
+      if (!atomId) return [];
+      const winObj = server.getWindow(wid);
+      const prop = winObj.properties.get(atomId);
+      if (!prop || prop.data.byteLength < 4) return [];
+      const dv = new DataView(
+        prop.data.buffer,
+        prop.data.byteOffset,
+        prop.data.byteLength,
+      );
+      const out: number[] = [];
+      for (let i = 0; i + 4 <= prop.data.byteLength; i += 4) {
+        out.push(dv.getUint32(i, true));
+      }
+      return out;
+    };
+
+    // 1. _NET_SUPPORTING_WM_CHECK is published on root and check window, without opening a DOM dialog
+    const wmCheckAtom = server.atomsByName.get("_NET_SUPPORTING_WM_CHECK")!;
+    const netWmNameAtom = server.atomsByName.get("_NET_WM_NAME")!;
+    expect(wmCheckAtom).toBeGreaterThan(0);
+    expect(readAtomList(rootId, "_NET_SUPPORTED")).toContain(wmCheckAtom);
+    const rootCheckIds = readAtomList(rootId, "_NET_SUPPORTING_WM_CHECK");
+    expect(rootCheckIds).toHaveLength(1);
+    const wmCheckWid = rootCheckIds[0]!;
+    expect(readAtomList(wmCheckWid, "_NET_SUPPORTING_WM_CHECK")).toEqual([
+      wmCheckWid,
+    ]);
+    const wmNameProp = server
+      .getWindow(wmCheckWid)
+      .properties.get(netWmNameAtom);
+    expect(Buffer.from(wmNameProp.data).toString("utf8")).toBe("ShadowClaw");
+    presenter.syncNow();
+    expect(opened).not.toContain(wmCheckWid);
+
+    // 2. Monotonic millisecond timestamps on server.now()
+    const t1 = server.now();
+    await new Promise((r) => setTimeout(r, 15));
+    const t2 = server.now();
+    expect(t1).toBeGreaterThan(0);
+    expect(t2 - t1).toBeGreaterThanOrEqual(10);
+
+    // 3. Child window SetInputFocus preserves EWMH _NET_ACTIVE_WINDOW & _NET_WM_STATE_FOCUSED on top-level window
+    const topWin = baseId + 1;
+    const childWin = baseId + 2;
+    const cursorText = baseId + 3;
+    const cursorPointer = baseId + 4;
+    const FOCUS_CHANGE_MASK = 1 << 21;
+    const CW_EVENT_MASK = 0x00000800;
+    const CW_CURSOR = 0x00004000;
+
+    sendReq(1, 24, [
+      topWin,
+      rootId,
+      0,
+      (300 << 16) | 400,
+      0,
+      0,
+      CW_EVENT_MASK,
+      FOCUS_CHANGE_MASK,
+    ]);
+    sendReq(1, 24, [
+      childWin,
+      topWin,
+      (20 << 16) | 20,
+      (120 << 16) | 120,
+      0,
+      0,
+      CW_EVENT_MASK,
+      FOCUS_CHANGE_MASK,
+    ]);
+    sendReq(8, 0, [topWin]);
+    sendReq(8, 0, [childWin]);
+    await new Promise((r) => setTimeout(r, 25));
+    presenter.syncNow();
+
+    expect(presenter.focusWindow(topWin)).toBe(true);
+    expect(readAtomList(rootId, "_NET_ACTIVE_WINDOW")).toEqual([topWin]);
+
+    sendReq(42, 1, [childWin, 0]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(server.focus.wid).toBe(childWin);
+    expect(readAtomList(rootId, "_NET_ACTIVE_WINDOW")).toEqual([topWin]);
+    const netWmStateFocused = server.atomsByName.get("_NET_WM_STATE_FOCUSED")!;
+    expect(readAtomList(topWin, "_NET_WM_STATE")).toContain(netWmStateFocused);
+
+    // 4. Cursor resolution propagates across pointer move and CWCursor updates without duplicate callbacks
+    server.resources.set(cursorText, {
+      type: "cursor",
+      id: cursorText,
+      sourceChar: 152, // XC_xterm -> "text"
+    });
+    server.resources.set(cursorPointer, {
+      type: "cursor",
+      id: cursorPointer,
+      sourceChar: 58, // XC_hand1 -> "pointer"
+    });
+
+    sendReq(2, 0, [topWin, CW_CURSOR, cursorPointer]);
+    sendReq(2, 0, [childWin, CW_CURSOR, cursorText]);
+    await new Promise((r) => setTimeout(r, 20));
+
+    cursorEvents.length = 0;
+    presenter.handlePointerMove(topWin, 50, 50); // inside childWin
+    presenter.handlePointerMove(topWin, 55, 55); // still inside childWin -> deduplicated
+    expect(cursorEvents).toEqual([{ windowId: topWin, cssCursor: "text" }]);
+
+    presenter.handlePointerMove(topWin, 10, 10); // outside childWin, over topWin
+    expect(cursorEvents).toEqual([
+      { windowId: topWin, cssCursor: "text" },
+      { windowId: topWin, cssCursor: "pointer" },
+    ]);
+
+    presenter.dispose();
+    clientStream.end();
+    if (origSetImmediate === undefined) {
+      delete (globalThis as any).setImmediate;
+    }
+  });
 });

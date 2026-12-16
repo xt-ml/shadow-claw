@@ -408,4 +408,52 @@ describe("unkernel-asset-cache", () => {
     expect(clearedStatus.cachedCount).toBe(0);
     expect(clearedStatus.totalBytes).toBe(0);
   });
+
+  it("supports custom releaseTag and distro when precaching and pruning against the selected release tag", async () => {
+    const cacheStorage = createFakeCacheStorage();
+    const baseUrl = "https://xt-ml.github.io/unkernel/";
+    const selectedTag = "v0.3.0-261211-8c60aa6";
+    const releaseBase = `${baseUrl}assets/${selectedTag}/`;
+
+    const fetchImpl = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === `${releaseBase}web.mjs`) {
+        return createFakeResponse("export const Kernel = class {};", {
+          headers: { "content-length": "31" },
+        });
+      }
+      if (url === `${releaseBase}unkernel.wasm`) {
+        return createFakeResponse(new Uint8Array(64), {
+          headers: { "content-length": "64" },
+        });
+      }
+      if (url === `${releaseBase}debian.erofs`) {
+        return createFakeResponse(new Uint8Array(128), {
+          headers: { "content-length": "128" },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const status = await precacheUnkernelAssets(baseUrl, {
+      cacheStorage,
+      fetchImpl: fetchImpl as any,
+      releaseTag: selectedTag,
+      distro: "debian",
+    });
+
+    expect(status).toEqual({
+      supported: true,
+      cached: true,
+      cachedCount: 3,
+      totalCount: 3,
+      totalBytes: 223,
+      releaseTag: selectedTag,
+    });
+    expect(
+      cacheStorage.buckets
+        .get(UNKERNEL_ASSET_CACHE_NAME)
+        ?.has(`${releaseBase}debian.erofs`),
+    ).toBe(true);
+  });
 });

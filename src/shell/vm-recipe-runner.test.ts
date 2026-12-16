@@ -56,6 +56,7 @@ function makeFakeDeps(
   const executed: Array<{ cmd: string; netOverride: any }> = [];
   const bootCalls: Array<any> = [];
   let currentNetOverride: any = null;
+  const distroOverrides: Array<string | null> = [];
   let stored = new Map<string, string>();
   if (typeof options.storedState === "string") {
     stored.set(CONFIG_KEYS.VM_RECIPE_STATE, options.storedState);
@@ -68,6 +69,9 @@ function makeFakeDeps(
     getBootMode: () => bootMode,
     setBootMode: (m) => {
       bootMode = m;
+    },
+    setDistroOverride: (d) => {
+      distroOverrides.push(d);
     },
     setProvisionNetworkOverride: (ov) => {
       currentNetOverride = ov ? { ...ov } : null;
@@ -134,7 +138,7 @@ function makeFakeDeps(
     computeRecipeHash: async () => "recipe-hash-v1",
   };
 
-  return { deps, executed, bootCalls, stored };
+  return { deps, executed, bootCalls, stored, distroOverrides };
 }
 
 describe("vm-recipe-runner", () => {
@@ -714,5 +718,70 @@ describe("vm-recipe-runner", () => {
     // Non-key file should only be staged once (not duplicated by Pass 1 + Pass 2)
     expect(nonKeyFinalizes).toHaveLength(1);
     expect(nonKeyFinalizes[0]!).toBeGreaterThan(apkAddIdx);
+  });
+
+  it("enforces recipe target.distro (debian or alpine) and defaults to alpine when omitted", async () => {
+    const debianConfig = makeKioskConfig({
+      recipes: [
+        {
+          id: "debian-app",
+          name: "Debian App",
+          target: { os: "linux", distro: "debian", arch: ["aarch64"] },
+          packages: { apt: ["x11-apps"] },
+          check: "command -v xeyes >/dev/null 2>&1",
+          entrypoint: ["xeyes"],
+        },
+      ],
+    });
+    const debFake = makeFakeDeps({ checkPasses: () => false });
+    const origDebExec = debFake.deps.execute;
+    let aptInstalled = false;
+    debFake.deps.execute = jest.fn(async (cmd, t, s) => {
+      if (cmd.includes("apt-get install")) {
+        aptInstalled = true;
+      }
+      if (cmd.includes("command -v xeyes")) {
+        return {
+          stdout: "",
+          stderr: aptInstalled ? "" : "missing",
+          exitCode: aptInstalled ? 0 : 1,
+          timedOut: false,
+        };
+      }
+      return origDebExec(cmd, t, s);
+    });
+    const debRes = await runWebVMKioskPipeline({
+      config: debianConfig,
+      deps: debFake.deps,
+    });
+    expect(debRes.ok).toBe(true);
+    expect(debFake.distroOverrides[0]).toBe("debian");
+    expect(
+      debFake.executed.some((e) =>
+        e.cmd.includes("apt-get install -y --no-install-recommends x11-apps"),
+      ),
+    ).toBe(true);
+    expect(
+      debFake.executed.some((e) => e.cmd.includes("/etc/apk/repositories")),
+    ).toBe(false);
+
+    const omittedConfig = makeKioskConfig({
+      recipes: [
+        {
+          id: "default-distro-app",
+          name: "Default Distro App",
+          packages: { apk: ["xeyes"] },
+          check: "command -v xeyes >/dev/null 2>&1",
+          entrypoint: ["xeyes"],
+        },
+      ],
+    });
+    const alpFake = makeFakeDeps();
+    const alpRes = await runWebVMKioskPipeline({
+      config: omittedConfig,
+      deps: alpFake.deps,
+    });
+    expect(alpRes.ok).toBe(true);
+    expect(alpFake.distroOverrides[0]).toBe("alpine");
   });
 });

@@ -19,6 +19,7 @@ import {
   setVMUnkernelDataDiskMode,
   setVMUnkernelDataDiskSizeGiB,
   setVMUnkernelGatewayUrl,
+  setVMUnkernelImage,
   setVMUnkernelMemoryMiB,
   setVMUnkernelNetMode,
   setVMUnkernelWispUrl,
@@ -33,7 +34,18 @@ import {
 import { setVMBashTimeout } from "../../../core/orchestrator/utils/settings.js";
 import { getDb } from "../../../db/db.js";
 import { getConfig } from "../../../db/get-config.js";
-import { DEFAULT_UNKERNEL_ASSET_BASE_URL } from "../../../shell/unkernel-assets.js";
+import {
+  DEFAULT_UNKERNEL_ASSET_BASE_URL,
+  DEFAULT_UNKERNEL_DISTRO,
+  UNKERNEL_RELEASE_TAG,
+  compareUnkernelReleaseTags,
+  fetchAvailableDistrosForKernel,
+  fetchPublishedUnkernelReleases,
+  normalizeUnkernelDistro,
+  normalizeUnkernelReleaseTag,
+  type PublishedUnkernelRelease,
+  type UnkernelDistro,
+} from "../../../shell/unkernel-assets.js";
 import {
   clearUnkernelAssetCache,
   getUnkernelAssetCacheStatus,
@@ -52,6 +64,7 @@ import { normalizeX11Transport } from "../../../shell/x11-guest-helper.js";
 import { orchestratorStore } from "../../../stores/orchestrator.js";
 import { showError, showSuccess, showWarning } from "../../../ui/toast.js";
 import { parseBooleanConfig } from "../../../utils/parse-boolean-config.js";
+import { resolveWebVMRecipesDistro } from "../../../utils/webvm-config.js";
 
 import type { Orchestrator } from "../../../core/orchestrator/orchestrator.js";
 import type { ShadowClawDatabase } from "../../../db/types.js";
@@ -67,6 +80,10 @@ function normalizeEngine(value: unknown): VMEngine {
   return value === "v86" ? "v86" : DEFAULT_VM_ENGINE;
 }
 
+function formatDistroLabel(distro: UnkernelDistro): string {
+  return distro === "debian" ? "Debian Linux" : "Alpine Linux (Default)";
+}
+
 /**
  * Settings sub-component for WebVM configuration:
  * backend engine, boot mode, bash timeout, asset hosts, network relay URL.
@@ -79,6 +96,17 @@ export class ShadowClawWebvm extends ShadowClawElement {
   orchestrator: Orchestrator | null = null;
   statusListenerCleanup: (() => void) | null = null;
   domListenersAbortController: AbortController | null = null;
+  selectedUnkernelReleaseTag: string = UNKERNEL_RELEASE_TAG;
+  selectedUnkernelDistro: UnkernelDistro = DEFAULT_UNKERNEL_DISTRO;
+  savedUnkernelReleaseTag: string = UNKERNEL_RELEASE_TAG;
+  savedUnkernelDistro: UnkernelDistro = DEFAULT_UNKERNEL_DISTRO;
+  publishedUnkernelReleases: PublishedUnkernelRelease[] = [
+    { tag: UNKERNEL_RELEASE_TAG },
+  ];
+  kernelDistrosCache = new Map<string, UnkernelDistro[]>();
+  distroRequestSeq = 0;
+  activeEngine: VMEngine = DEFAULT_VM_ENGINE;
+  hasLoadedPublishedUnkernelReleases = false;
 
   constructor() {
     super();
@@ -120,7 +148,11 @@ export class ShadowClawWebvm extends ShadowClawElement {
       "change",
       (event) => {
         const target = event.target as HTMLSelectElement | null;
-        this.updateEngineVisibility(normalizeEngine(target?.value));
+        const engine = normalizeEngine(target?.value);
+        this.updateEngineVisibility(engine);
+        if (engine === "unkernel" && !this.hasLoadedPublishedUnkernelReleases) {
+          void this.refreshPublishedUnkernelReleases();
+        }
       },
       { signal },
     );
@@ -153,6 +185,56 @@ export class ShadowClawWebvm extends ShadowClawElement {
       ?.addEventListener("click", () => this.saveVMUnkernelAssetBaseUrl(), {
         signal,
       });
+
+    root
+      .querySelector('[data-action="refresh-vm-unkernel-releases"]')
+      ?.addEventListener(
+        "click",
+        () => {
+          if (this.isKioskModeLocked()) {
+            return;
+          }
+          void this.refreshPublishedUnkernelReleases({ forceRefresh: true });
+        },
+        { signal },
+      );
+
+    root
+      .querySelector('[data-role="vm-unkernel-kernel-list"]')
+      ?.addEventListener(
+        "change",
+        (event) => {
+          if (this.isKioskModeLocked()) {
+            return;
+          }
+          const target = event.target as HTMLInputElement | null;
+          if (
+            target instanceof HTMLInputElement &&
+            target.name === "vm-unkernel-release"
+          ) {
+            void this.handleKernelSelectionChange(target.value);
+          }
+        },
+        { signal },
+      );
+
+    root
+      .querySelector('[data-setting="vm-unkernel-distro-select"]')
+      ?.addEventListener(
+        "change",
+        (event) => {
+          if (this.isKioskModeLocked()) {
+            return;
+          }
+          const target = event.target as HTMLSelectElement | null;
+          this.selectedUnkernelDistro = normalizeUnkernelDistro(target?.value);
+        },
+        { signal },
+      );
+
+    root
+      .querySelector('[data-action="save-vm-unkernel-image"]')
+      ?.addEventListener("click", () => this.saveVMUnkernelImage(), { signal });
 
     root
       .querySelector('[data-action="cache-vm-unkernel-assets"]')
@@ -329,7 +411,16 @@ export class ShadowClawWebvm extends ShadowClawElement {
     };
   }
 
+  isUnkernelEngineSelected(): boolean {
+    const select = this.shadowRoot?.querySelector(
+      '[data-setting="vm-engine-select"]',
+    ) as HTMLSelectElement | null;
+    const engine = select ? normalizeEngine(select.value) : this.activeEngine;
+    return engine === "unkernel";
+  }
+
   updateEngineVisibility(engine: VMEngine) {
+    this.activeEngine = engine;
     const root = this.shadowRoot;
     if (!root) {
       return;
@@ -344,6 +435,296 @@ export class ShadowClawWebvm extends ShadowClawElement {
 
     if (v86Group) {
       v86Group.classList.toggle("hidden", engine !== "v86");
+    }
+  }
+
+  isKioskModeLocked(): boolean {
+    return orchestratorStore.webvmConfig?.mode === "kiosk";
+  }
+
+  getEffectiveUiDistro(): UnkernelDistro {
+    if (this.isKioskModeLocked()) {
+      const recipes = orchestratorStore.webvmConfig?.recipes ?? [];
+      try {
+        return resolveWebVMRecipesDistro(recipes);
+      } catch {
+        return DEFAULT_UNKERNEL_DISTRO;
+      }
+    }
+    return this.selectedUnkernelDistro;
+  }
+
+  updateKioskImageControlsLock() {
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+    const locked = this.isKioskModeLocked();
+    const fieldset = root.querySelector(
+      '[data-role="vm-unkernel-image-settings"]',
+    ) as HTMLFieldSetElement | null;
+    if (fieldset) {
+      fieldset.disabled = locked;
+    }
+
+    const lockNote = root.querySelector(
+      '[data-role="vm-unkernel-kiosk-lock-note"]',
+    ) as HTMLElement | null;
+    if (lockNote) {
+      lockNote.hidden = !locked;
+    }
+
+    const distroSelect = root.querySelector(
+      '[data-setting="vm-unkernel-distro-select"]',
+    ) as HTMLSelectElement | null;
+    if (distroSelect) {
+      distroSelect.disabled = locked;
+      if (locked) {
+        distroSelect.setAttribute("aria-disabled", "true");
+      } else {
+        distroSelect.removeAttribute("aria-disabled");
+      }
+    }
+
+    for (const selector of [
+      '[data-action="refresh-vm-unkernel-releases"]',
+      '[data-action="save-vm-unkernel-image"]',
+    ]) {
+      const btn = root.querySelector(selector) as HTMLButtonElement | null;
+      if (btn) {
+        btn.disabled = locked;
+        if (locked) {
+          btn.setAttribute("aria-disabled", "true");
+        } else {
+          btn.removeAttribute("aria-disabled");
+        }
+      }
+    }
+
+    const radios = root.querySelectorAll<HTMLInputElement>(
+      'input[name="vm-unkernel-release"]',
+    );
+    radios.forEach((radio) => {
+      radio.disabled = locked;
+    });
+  }
+
+  renderKernelReleaseList() {
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+    const listEl = root.querySelector(
+      '[data-role="vm-unkernel-kernel-list"]',
+    ) as HTMLElement | null;
+    if (!listEl) {
+      return;
+    }
+
+    const locked = this.isKioskModeLocked();
+    const tags = new Set<string>(
+      this.publishedUnkernelReleases.map((r) => r.tag),
+    );
+    tags.add(this.selectedUnkernelReleaseTag);
+    const sortedTags = Array.from(tags).sort((a, b) =>
+      compareUnkernelReleaseTags(b, a),
+    );
+
+    listEl.replaceChildren();
+    sortedTags.forEach((tag, index) => {
+      const label = document.createElement("label");
+      label.className = "vm-kernel-option";
+
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "vm-unkernel-release";
+      radio.value = tag;
+      radio.checked = tag === this.selectedUnkernelReleaseTag;
+      radio.disabled = locked;
+
+      const tagSpan = document.createElement("span");
+      tagSpan.className = "vm-kernel-tag";
+      tagSpan.textContent = tag;
+
+      label.append(radio, tagSpan);
+
+      if (index === 0) {
+        const latestBadge = document.createElement("span");
+        latestBadge.className = "vm-kernel-badge";
+        latestBadge.textContent = "Latest";
+        label.appendChild(latestBadge);
+      }
+
+      if (tag === UNKERNEL_RELEASE_TAG) {
+        const defaultBadge = document.createElement("span");
+        defaultBadge.className = "vm-kernel-badge";
+        defaultBadge.textContent = "Default";
+        label.appendChild(defaultBadge);
+      }
+
+      listEl.appendChild(label);
+    });
+  }
+
+  renderDistroOptions(distros: readonly UnkernelDistro[]) {
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+    const select = root.querySelector(
+      '[data-setting="vm-unkernel-distro-select"]',
+    ) as HTMLSelectElement | null;
+    if (!select) {
+      return;
+    }
+
+    const available: UnkernelDistro[] =
+      distros.length > 0 ? [...distros] : [DEFAULT_UNKERNEL_DISTRO];
+    const targetDistro = this.isKioskModeLocked()
+      ? this.getEffectiveUiDistro()
+      : available.includes(this.selectedUnkernelDistro)
+        ? this.selectedUnkernelDistro
+        : available[0]!;
+
+    if (!this.isKioskModeLocked()) {
+      this.selectedUnkernelDistro = targetDistro;
+    }
+    if (!available.includes(targetDistro)) {
+      available.push(targetDistro);
+    }
+
+    select.replaceChildren();
+    for (const distro of available) {
+      const opt = document.createElement("option");
+      opt.value = distro;
+      opt.textContent = formatDistroLabel(distro);
+      select.appendChild(opt);
+    }
+    select.value = targetDistro;
+    this.updateKioskImageControlsLock();
+  }
+
+  getOfflineFallbackDistrosForTag(tag: string): UnkernelDistro[] {
+    const normalizedTag = normalizeUnkernelReleaseTag(tag);
+    if (
+      normalizedTag === this.savedUnkernelReleaseTag &&
+      this.savedUnkernelDistro !== DEFAULT_UNKERNEL_DISTRO
+    ) {
+      return [DEFAULT_UNKERNEL_DISTRO, this.savedUnkernelDistro];
+    }
+    return [DEFAULT_UNKERNEL_DISTRO];
+  }
+
+  async loadDistrosForSelectedKernel(tag: string) {
+    if (!this.isUnkernelEngineSelected()) {
+      return;
+    }
+    const normalizedTag = normalizeUnkernelReleaseTag(tag);
+    const cached = this.kernelDistrosCache.get(normalizedTag);
+    if (cached) {
+      this.renderDistroOptions(cached);
+      return;
+    }
+
+    const fallbackDistros = this.getOfflineFallbackDistrosForTag(normalizedTag);
+    const reqId = ++this.distroRequestSeq;
+    const statusEl = this.shadowRoot?.querySelector(
+      '[data-role="vm-unkernel-releases-status"]',
+    ) as HTMLElement | null;
+    if (statusEl && !this.isKioskModeLocked()) {
+      statusEl.textContent = `Checking distributions for ${normalizedTag}…`;
+    }
+
+    try {
+      const distros = await fetchAvailableDistrosForKernel(normalizedTag, {
+        assetBaseUrl: this.resolveActiveUnkernelAssetBaseUrl(),
+        fallbackDistros,
+      });
+      if (reqId !== this.distroRequestSeq) {
+        return;
+      }
+      this.kernelDistrosCache.set(normalizedTag, distros);
+      this.renderDistroOptions(distros);
+      if (statusEl && !this.isKioskModeLocked()) {
+        statusEl.textContent = `${this.publishedUnkernelReleases.length} published kernel(s) — ${distros.join(", ")} available`;
+      }
+    } catch {
+      if (reqId !== this.distroRequestSeq) {
+        return;
+      }
+      this.renderDistroOptions(fallbackDistros);
+    }
+  }
+
+  async handleKernelSelectionChange(rawTag: string) {
+    if (this.isKioskModeLocked()) {
+      return;
+    }
+    const nextTag = normalizeUnkernelReleaseTag(rawTag);
+    this.selectedUnkernelReleaseTag = nextTag;
+    await this.loadDistrosForSelectedKernel(nextTag);
+  }
+
+  async refreshPublishedUnkernelReleases(
+    options: { forceRefresh?: boolean } = {},
+  ) {
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+    if (!this.isUnkernelEngineSelected()) {
+      return;
+    }
+    this.hasLoadedPublishedUnkernelReleases = true;
+    if (options.forceRefresh) {
+      this.kernelDistrosCache.clear();
+    }
+    const statusEl = root.querySelector(
+      '[data-role="vm-unkernel-releases-status"]',
+    ) as HTMLElement | null;
+    const refreshBtn = root.querySelector(
+      '[data-action="refresh-vm-unkernel-releases"]',
+    ) as HTMLButtonElement | null;
+
+    if (refreshBtn && !this.isKioskModeLocked()) {
+      refreshBtn.disabled = true;
+    }
+    if (statusEl) {
+      statusEl.textContent = this.isKioskModeLocked()
+        ? "Locked by kiosk recipe"
+        : "Discovering published kernels…";
+    }
+
+    try {
+      const releases = await fetchPublishedUnkernelReleases({
+        assetBaseUrl: this.resolveActiveUnkernelAssetBaseUrl(),
+      });
+      if (releases.length > 0) {
+        this.publishedUnkernelReleases = releases;
+        if (statusEl && !this.isKioskModeLocked()) {
+          statusEl.textContent = `${releases.length} published kernel(s) discovered`;
+        }
+      }
+    } catch {
+      const fallbackTags = Array.from(
+        new Set([this.selectedUnkernelReleaseTag, UNKERNEL_RELEASE_TAG]),
+      ).sort((a, b) => compareUnkernelReleaseTags(b, a));
+      this.publishedUnkernelReleases = fallbackTags.map((tag) => ({ tag }));
+      if (statusEl && !this.isKioskModeLocked()) {
+        statusEl.textContent =
+          "Showing default kernel (live discovery unavailable)";
+      }
+    } finally {
+      if (refreshBtn) {
+        refreshBtn.disabled = this.isKioskModeLocked();
+      }
+    }
+
+    this.renderKernelReleaseList();
+    if (this.isKioskModeLocked()) {
+      this.renderDistroOptions([this.getEffectiveUiDistro()]);
+    } else {
+      await this.loadDistrosForSelectedKernel(this.selectedUnkernelReleaseTag);
     }
   }
 
@@ -405,6 +786,9 @@ export class ShadowClawWebvm extends ShadowClawElement {
       }
       if (vmStatus.diskMode) {
         modeParts.push(vmStatus.diskMode);
+      }
+      if (vmStatus.distro) {
+        modeParts.push(vmStatus.distro);
       }
       const modeSuffix =
         modeParts.length > 0 ? ` (${modeParts.join(", ")})` : "";
@@ -490,6 +874,31 @@ export class ShadowClawWebvm extends ShadowClawElement {
           typeof vmUnkernelAssetRaw === "string"
             ? vmUnkernelAssetRaw.trim()
             : DEFAULT_UNKERNEL_ASSET_BASE_URL;
+      }
+
+      // Unkernel published release tag & distro
+      const [vmUnkernelReleaseTagRaw, vmUnkernelDistroRaw] = await Promise.all([
+        CONFIG_KEYS.VM_UNKERNEL_RELEASE_TAG
+          ? getConfig(this.db, CONFIG_KEYS.VM_UNKERNEL_RELEASE_TAG)
+          : Promise.resolve(undefined),
+        CONFIG_KEYS.VM_UNKERNEL_DISTRO
+          ? getConfig(this.db, CONFIG_KEYS.VM_UNKERNEL_DISTRO)
+          : Promise.resolve(undefined),
+      ]);
+      this.selectedUnkernelReleaseTag = normalizeUnkernelReleaseTag(
+        vmUnkernelReleaseTagRaw,
+      );
+      this.selectedUnkernelDistro =
+        normalizeUnkernelDistro(vmUnkernelDistroRaw);
+      this.savedUnkernelReleaseTag = this.selectedUnkernelReleaseTag;
+      this.savedUnkernelDistro = this.selectedUnkernelDistro;
+      this.updateKioskImageControlsLock();
+      this.renderKernelReleaseList();
+      this.renderDistroOptions([this.getEffectiveUiDistro()]);
+      if (normalizedVMEngine === "unkernel") {
+        void this.refreshPublishedUnkernelReleases();
+      } else {
+        this.hasLoadedPublishedUnkernelReleases = false;
       }
 
       // Unkernel network mode
@@ -723,6 +1132,9 @@ export class ShadowClawWebvm extends ShadowClawElement {
     ) as HTMLSelectElement | null;
     const engine = normalizeEngine(select?.value);
     this.updateEngineVisibility(engine);
+    if (engine === "unkernel" && !this.hasLoadedPublishedUnkernelReleases) {
+      void this.refreshPublishedUnkernelReleases();
+    }
 
     try {
       await setVMEngine(this.orchestrator, this.db, engine);
@@ -808,11 +1220,64 @@ export class ShadowClawWebvm extends ShadowClawElement {
 
     try {
       await setVMUnkernelAssetBaseUrl(this.orchestrator, this.db, value);
+      this.kernelDistrosCache.clear();
+      this.hasLoadedPublishedUnkernelReleases = false;
+      if (!this.isKioskModeLocked()) {
+        await this.refreshPublishedUnkernelReleases();
+      }
       await this.refreshUnkernelOfflineCacheStatus();
       showSuccess("Unkernel asset URL saved", 3000);
     } catch (err) {
       const errorMsg = err instanceof Error ? err.message : String(err);
       showError("Error saving Unkernel asset URL: " + errorMsg, 6000);
+    }
+  }
+
+  /**
+   * Save selected Unkernel release tag and distribution.
+   */
+  async saveVMUnkernelImage() {
+    if (this.isKioskModeLocked() || !this.orchestrator || !this.db) {
+      return;
+    }
+
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+
+    const checkedRadio = root.querySelector(
+      'input[name="vm-unkernel-release"]:checked',
+    ) as HTMLInputElement | null;
+    const distroSelect = root.querySelector(
+      '[data-setting="vm-unkernel-distro-select"]',
+    ) as HTMLSelectElement | null;
+
+    const releaseTag = normalizeUnkernelReleaseTag(
+      checkedRadio?.value ?? this.selectedUnkernelReleaseTag,
+    );
+    const distro = normalizeUnkernelDistro(
+      distroSelect?.value ?? this.selectedUnkernelDistro,
+    );
+
+    this.selectedUnkernelReleaseTag = releaseTag;
+    this.selectedUnkernelDistro = distro;
+
+    try {
+      await setVMUnkernelImage(this.orchestrator, this.db, {
+        releaseTag,
+        distro,
+      });
+      this.savedUnkernelReleaseTag = releaseTag;
+      this.savedUnkernelDistro = distro;
+      await this.refreshUnkernelOfflineCacheStatus();
+      showSuccess(
+        `Unkernel kernel (${releaseTag}) and distro (${distro}) saved`,
+        3000,
+      );
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error saving Unkernel kernel & distro: " + errorMsg, 6000);
     }
   }
 
@@ -1355,6 +1820,10 @@ export class ShadowClawWebvm extends ShadowClawElement {
     try {
       const status = await getUnkernelAssetCacheStatus(
         this.resolveActiveUnkernelAssetBaseUrl(),
+        {
+          releaseTag: this.selectedUnkernelReleaseTag,
+          distro: this.getEffectiveUiDistro(),
+        },
       );
       this.applyUnkernelOfflineCacheStatus(status);
     } catch {
@@ -1377,6 +1846,10 @@ export class ShadowClawWebvm extends ShadowClawElement {
     try {
       const status = await precacheUnkernelAssets(
         this.resolveActiveUnkernelAssetBaseUrl(),
+        {
+          releaseTag: this.selectedUnkernelReleaseTag,
+          distro: this.getEffectiveUiDistro(),
+        },
       );
       this.applyUnkernelOfflineCacheStatus(status);
       showSuccess("Unkernel runtime cached for offline use", 3000);

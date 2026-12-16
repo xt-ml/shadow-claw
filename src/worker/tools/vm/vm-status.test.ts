@@ -15,6 +15,7 @@ const mockGetVMStatus = jest.fn<any>(() => ({
   diskMode: null,
   error: null,
 }));
+const mockGetEffectiveVMUnkernelDistro = jest.fn(() => "alpine");
 const mockGetVMUnkernelDataDiskModePreference = jest.fn(() => "persistent");
 const mockGetVMUnkernelNetModePreference = jest.fn(() => "auto");
 const mockGetVMSoundEnabledPreference = jest.fn(() => true);
@@ -32,6 +33,7 @@ jest.unstable_mockModule("../utils/get-allow-full-internet-access.js", () => ({
 
 jest.unstable_mockModule("../../../shell/vm.js", () => ({
   bootVM: mockBootVM,
+  getEffectiveVMUnkernelDistro: mockGetEffectiveVMUnkernelDistro,
   getVMBootModePreference: mockGetVMBootModePreference,
   getVMEnginePreference: mockGetVMEnginePreference,
   getVMStatus: mockGetVMStatus,
@@ -74,6 +76,7 @@ describe("executeVmStatus", () => {
       diskMode: null,
       error: null,
     });
+    mockGetEffectiveVMUnkernelDistro.mockReturnValue("alpine");
     mockGetVMUnkernelDataDiskModePreference.mockReturnValue("persistent");
     mockGetVMUnkernelNetModePreference.mockReturnValue("auto");
     mockGetVMSoundEnabledPreference.mockReturnValue(true);

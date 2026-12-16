@@ -17,9 +17,9 @@
       </select>
       <div class="form-helper">
         JavaScript Bash Emulator is the default. Auto lazy-boots WebVM on demand
-        (Unkernel boots Alpine over 9p; v86 prefers 9p with ext2 fallback).
-        Selecting 9p or ext2 forces that v86 image mode. Select and save an
-        enabled mode to use WebVM.
+        (Unkernel boots Alpine/Debian over 9p; v86 prefers 9p with ext2
+        fallback). Selecting 9p or ext2 forces that v86 image mode. Select and
+        save an enabled mode to use WebVM.
       </div>
       <button class="save-btn save-btn--inline" data-action="save-vm-boot-mode">
         💾 Save WebVM Mode
@@ -107,8 +107,8 @@
           />
           <div class="form-helper">
             Unkernel only. Leave empty to use this app's deployed host. Expects
-            files under /assets/v0.3.0-261130-3ef745b/ (web.mjs, unkernel.wasm,
-            alpine.erofs).
+            files under /assets/&lt;release&gt;/ (web.mjs, unkernel.wasm,
+            &lt;distro&gt;.erofs).
           </div>
           <button
             class="save-btn save-btn--inline"
@@ -118,6 +118,75 @@
           </button>
         </div>
 
+        <fieldset
+          class="form-group vm-unkernel-image-settings"
+          data-role="vm-unkernel-image-settings"
+        >
+          <legend class="form-label">Kernel &amp; Distro (Unkernel)</legend>
+          <div class="vm-kernel-toolbar">
+            <div
+              aria-live="polite"
+              class="form-helper vm-kernel-status"
+              data-role="vm-unkernel-releases-status"
+              role="status"
+            >
+              Loading published kernels…
+            </div>
+            <button
+              class="vm-secondary-btn"
+              data-action="refresh-vm-unkernel-releases"
+              type="button"
+            >
+              ↻ Refresh
+            </button>
+          </div>
+          <span
+            class="form-label vm-sub-label"
+            id="vm-unkernel-kernel-list-label"
+          >
+            Published Kernels
+          </span>
+          <div
+            aria-labelledby="vm-unkernel-kernel-list-label"
+            class="vm-kernel-list"
+            data-role="vm-unkernel-kernel-list"
+            role="radiogroup"
+          ></div>
+
+          <label
+            class="form-label vm-sub-label"
+            for="vm-unkernel-distro-select"
+          >
+            Distribution
+          </label>
+          <select
+            class="form-select"
+            data-setting="vm-unkernel-distro-select"
+            id="vm-unkernel-distro-select"
+          >
+            <option value="alpine">Alpine Linux (Default)</option>
+          </select>
+          <div class="form-helper">
+            Default is Alpine Linux. Select a published kernel above to view its
+            available distributions.
+          </div>
+          <div
+            class="form-helper vm-kiosk-lock-note"
+            data-role="vm-unkernel-kiosk-lock-note"
+            hidden
+          >
+            Kernel and distribution selection is disabled in kiosk mode; the
+            distro is controlled by the site&apos;s recipe configuration.
+          </div>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="save-vm-unkernel-image"
+            type="button"
+          >
+            💾 Save Kernel &amp; Distro
+          </button>
+        </fieldset>
+
         <div class="form-group">
           <label class="form-label">Offline Runtime Cache (Unkernel)</label>
           <div class="form-helper" data-role="vm-unkernel-offline-cache-status">
@@ -126,7 +195,7 @@
           <div class="form-helper">
             Caches Unkernel&apos;s version-pinned runtime assets (
             <code>web.mjs</code>, <code>_chunks/core.mjs</code>,
-            <code>unkernel.wasm</code>, <code>alpine.erofs</code>) in
+            <code>unkernel.wasm</code>, <code>&lt;distro&gt;.erofs</code>) in
             CacheStorage so WebVM boots offline alongside OPFS workspaces and
             the persistent <code>kwdata</code> data disk.
           </div>
@@ -321,8 +390,8 @@
           </div>
           <div class="form-helper">
             Forwards X11 GUI apps over vsock into browser dialog canvases.
-            Enable Internet Access once in Settings → Networking, open the
-            Alpine Console, and run <code>xeyes</code>, <code>xclock</code>, or
+            Enable Internet Access once in Settings → Networking, open the WebVM
+            Console, and run <code>xeyes</code>, <code>xclock</code>, or
             <code>xcalc</code>.
           </div>
         </div>

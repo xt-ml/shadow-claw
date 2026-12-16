@@ -6,6 +6,7 @@ import {
   normalizeSiteConfigWebVM,
   normalizeWebVMRecipe,
   resolveEffectiveX11KeyboardConfig,
+  resolveWebVMRecipesDistro,
   validateWebVMRecipe,
 } from "./webvm-config.js";
 
@@ -222,6 +223,39 @@ describe("webvm-config", () => {
           exit: false,
         },
       });
+
+      const handleNotch = normalizeSiteConfigWebVM({
+        webvm: {
+          enabled: true,
+          mode: "kiosk",
+          kiosk: {
+            titlebar: {
+              mode: "hidden",
+              handle: "floating",
+              handleEdge: "bottom",
+              buttons: ["keyboard", "fullscreen", "exit"],
+            },
+          },
+        },
+      });
+      expect(handleNotch?.kiosk.titlebar.handle).toBe("floating");
+      expect(handleNotch?.kiosk.titlebar.handleEdge).toBe("bottom");
+
+      const invalidHandle = normalizeSiteConfigWebVM({
+        webvm: {
+          enabled: true,
+          mode: "kiosk",
+          kiosk: {
+            titlebar: {
+              mode: "hidden",
+              handle: "bogus" as any,
+              handleEdge: "middle" as any,
+            },
+          },
+        },
+      });
+      expect(invalidHandle?.kiosk.titlebar.handle).toBeUndefined();
+      expect(invalidHandle?.kiosk.titlebar.handleEdge).toBeUndefined();
     });
   });
 
@@ -557,6 +591,38 @@ describe("webvm-config", () => {
         captureShortcuts: true,
         layout: "en",
       });
+    });
+
+    it("resolveWebVMRecipesDistro returns explicit recipe distro, defaults to alpine, and rejects conflicts", () => {
+      expect(resolveWebVMRecipesDistro([])).toBe("alpine");
+      expect(
+        resolveWebVMRecipesDistro([
+          normalizeWebVMRecipe({ name: "Defaulted", entrypoint: "sh" }),
+        ]),
+      ).toBe("alpine");
+      expect(
+        resolveWebVMRecipesDistro([
+          normalizeWebVMRecipe({
+            name: "Deb",
+            target: { distro: "debian" },
+            entrypoint: "bash",
+          }),
+        ]),
+      ).toBe("debian");
+      expect(() =>
+        resolveWebVMRecipesDistro([
+          normalizeWebVMRecipe({
+            name: "Alp",
+            target: { distro: "alpine" },
+            entrypoint: "sh",
+          }),
+          normalizeWebVMRecipe({
+            name: "Deb",
+            target: { distro: "debian" },
+            entrypoint: "bash",
+          }),
+        ]),
+      ).toThrow(/Conflicting recipe target distros/);
     });
   });
 });

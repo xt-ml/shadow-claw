@@ -1527,4 +1527,80 @@ describe("shadow-claw-terminal", () => {
 
     document.body.removeChild(element);
   });
+
+  it("reflects active distro in terminal title and connected status while preserving custom kiosk titles", () => {
+    const element = document.createElement("shadow-claw-terminal") as any;
+    document.body.appendChild(element);
+    element.render();
+
+    const titleEl = element.shadowRoot?.querySelector(
+      "#terminal-window-title",
+    ) as HTMLElement;
+    const statusEl = element.shadowRoot?.querySelector(
+      '[data-role="status"]',
+    ) as HTMLElement;
+
+    element.connectedToWorkerTerminal = true;
+    element.vmStatus = {
+      ready: true,
+      booting: false,
+      bootAttempted: true,
+      engine: "unkernel",
+      distro: "debian",
+      error: null,
+    };
+    element.updateStatus(element.vmStatus);
+    expect(titleEl.textContent).toBe("Debian Console");
+    expect(statusEl.textContent).toBe("Connected to Debian WebVM (Unkernel)");
+
+    // Kiosk with custom title keeps override
+    element.setKioskMode(true, {
+      titlebar: {
+        mode: "visible",
+        title: "My Debian App",
+        buttons: {
+          audio: true,
+          minimize: false,
+          maximize: false,
+          fullscreen: true,
+          close: false,
+          exit: true,
+        },
+      },
+    });
+    element.updateStatus(element.vmStatus);
+    expect(titleEl.textContent).toBe("My Debian App");
+
+    // Exiting kiosk restores distro-specific console title
+    element.setKioskMode(false);
+    expect(titleEl.textContent).toBe("Debian Console");
+
+    // v86 stays Alpine even if a stale distro field is present
+    element.vmStatus = {
+      ready: true,
+      booting: false,
+      bootAttempted: true,
+      engine: "v86",
+      distro: "debian",
+      error: null,
+    };
+    element.updateStatus(element.vmStatus);
+    expect(titleEl.textContent).toBe("Alpine Console");
+    expect(statusEl.textContent).toBe("Connected to Alpine WebVM (v86)");
+
+    // Switching Unkernel back to Alpine updates title and status
+    element.vmStatus = {
+      ready: true,
+      booting: false,
+      bootAttempted: true,
+      engine: "unkernel",
+      distro: "alpine",
+      error: null,
+    };
+    element.updateStatus(element.vmStatus);
+    expect(titleEl.textContent).toBe("Alpine Console");
+    expect(statusEl.textContent).toBe("Connected to Alpine WebVM (Unkernel)");
+
+    document.body.removeChild(element);
+  });
 });

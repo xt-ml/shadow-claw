@@ -3,7 +3,11 @@
 
 import { getGroupDir } from "../storage/get-group-dir.js";
 import { createUnkernelGatewayBackend } from "./unkernel-gateway-backend.js";
-import { resolveUnkernelAssetUrls } from "./unkernel-assets.js";
+import {
+  normalizeUnkernelDistro,
+  resolveUnkernelAssetUrls,
+  type UnkernelDistro,
+} from "./unkernel-assets.js";
 import {
   fetchCachedUnkernelResponse,
   isUnkernelAssetCacheAvailable,
@@ -233,6 +237,8 @@ export interface UnkernelNetCapabilities {
 
 export interface UnkernelAdapterOptions {
   assetBaseUrl?: string | null;
+  releaseTag?: string | null;
+  distro?: UnkernelDistro | string | null;
   serverBaseUrl?: string | null;
   allowFullInternetAccess?: boolean;
   netMode?: UnkernelNetMode;
@@ -725,10 +731,15 @@ export async function resolveUnkernelDataDiskSpec(options: {
 export async function resetUnkernelDataDisk(
   options: {
     assetBaseUrl?: string | null;
+    releaseTag?: string | null;
+    distro?: UnkernelDistro | string | null;
     loadSdk?: (url: string) => Promise<UnkernelWebSdk>;
   } = {},
 ): Promise<void> {
-  const urls = resolveUnkernelAssetUrls(options.assetBaseUrl || undefined);
+  const urls = resolveUnkernelAssetUrls(options.assetBaseUrl || undefined, {
+    releaseTag: options.releaseTag,
+    distro: options.distro,
+  });
   const loadSdk = options.loadSdk ?? defaultLoadSdk;
   const sdk = await loadSdk(urls.sdk);
   if (typeof sdk?.resetDataDisk !== "function") {
@@ -2135,7 +2146,11 @@ export async function createUnkernelVM(
     throw new Error(runtimeSupport.reason || UNKERNEL_JSPI_UNSUPPORTED_MESSAGE);
   }
 
-  const urls = resolveUnkernelAssetUrls(options.assetBaseUrl || undefined);
+  const resolvedDistro = normalizeUnkernelDistro(options.distro);
+  const urls = resolveUnkernelAssetUrls(options.assetBaseUrl || undefined, {
+    releaseTag: options.releaseTag,
+    distro: resolvedDistro,
+  });
   const loadSdk = options.loadSdk ?? defaultLoadSdk;
 
   let sdk: UnkernelWebSdk;
@@ -2328,7 +2343,7 @@ export async function createUnkernelVM(
         }
       }
 
-      if (resolvedNet.needsAlpineHttpRepos) {
+      if (resolvedNet.needsAlpineHttpRepos && resolvedDistro === "alpine") {
         try {
           const rewrite = await kernel.exec(
             "/bin/sh",
@@ -2681,8 +2696,10 @@ export async function createUnkernelVM(
       }
     };
 
+    const interactiveShell =
+      resolvedDistro === "debian" ? "/bin/bash" : "/bin/sh";
     void kernel
-      .spawn("/bin/sh", ["-l"], {
+      .spawn(interactiveShell, ["-l"], {
         cwd: WORKSPACE_MOUNT_PATH,
         env: { ...guestEnv, TERM: DEFAULT_TERM },
         cols: DEFAULT_PTY_COLS,

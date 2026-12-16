@@ -7,7 +7,11 @@ import {
 import { getConfig } from "../db/get-config.js";
 import { openDatabase } from "../db/open-database.js";
 import { parseBooleanConfig } from "../utils/parse-boolean-config.js";
-import { DEFAULT_UNKERNEL_ASSET_BASE_URL } from "../shell/unkernel-assets.js";
+import {
+  DEFAULT_UNKERNEL_ASSET_BASE_URL,
+  DEFAULT_UNKERNEL_DISTRO,
+  UNKERNEL_RELEASE_TAG,
+} from "../shell/unkernel-assets.js";
 
 import {
   bootVM,
@@ -24,9 +28,11 @@ import {
   setVMUnkernelDataDiskModePreference,
   setVMUnkernelDataDiskSizeGiBPreference,
   setVMUnkernelDiskNamespacePreference,
+  setVMUnkernelDistroPreference,
   setVMUnkernelGatewayUrlPreference,
   setVMUnkernelMemoryMiBPreference,
   setVMUnkernelNetModePreference,
+  setVMUnkernelReleaseTagPreference,
   setVMUnkernelWispUrlPreference,
   setVMSoundEnabledPreference,
   setVMX11EnabledPreference,
@@ -100,6 +106,8 @@ const vmConfigReady: Promise<VMBootMode | null> = (async () => {
       stored,
       storedEngine,
       unkernelAssetBaseUrlRaw,
+      unkernelReleaseTagRaw,
+      unkernelDistroRaw,
       bootHostRaw,
       networkRelayUrl,
       allowInternetRaw,
@@ -117,6 +125,12 @@ const vmConfigReady: Promise<VMBootMode | null> = (async () => {
       getConfig(db, CONFIG_KEYS.VM_BOOT_MODE),
       getConfig(db, CONFIG_KEYS.VM_ENGINE),
       getConfig(db, CONFIG_KEYS.VM_UNKERNEL_ASSET_BASE_URL),
+      CONFIG_KEYS.VM_UNKERNEL_RELEASE_TAG
+        ? getConfig(db, CONFIG_KEYS.VM_UNKERNEL_RELEASE_TAG)
+        : Promise.resolve(undefined),
+      CONFIG_KEYS.VM_UNKERNEL_DISTRO
+        ? getConfig(db, CONFIG_KEYS.VM_UNKERNEL_DISTRO)
+        : Promise.resolve(undefined),
       getConfig(db, CONFIG_KEYS.VM_BOOT_HOST),
       getConfig(db, CONFIG_KEYS.VM_NETWORK_RELAY_URL),
       getConfig(db, CONFIG_KEYS.VM_BASH_FULL_INTERNET_ACCESS),
@@ -167,6 +181,16 @@ const vmConfigReady: Promise<VMBootMode | null> = (async () => {
         ? unkernelAssetBaseUrlRaw
         : DEFAULT_UNKERNEL_ASSET_BASE_URL;
 
+    const unkernelReleaseTag =
+      typeof unkernelReleaseTagRaw === "string" && unkernelReleaseTagRaw.trim()
+        ? unkernelReleaseTagRaw
+        : UNKERNEL_RELEASE_TAG;
+
+    const unkernelDistro =
+      typeof unkernelDistroRaw === "string" && unkernelDistroRaw.trim()
+        ? unkernelDistroRaw
+        : DEFAULT_UNKERNEL_DISTRO;
+
     const bootHost =
       typeof bootHostRaw === "string" ? bootHostRaw : DEFAULT_VM_BOOT_HOST;
 
@@ -185,6 +209,12 @@ const vmConfigReady: Promise<VMBootMode | null> = (async () => {
     }
     if (!explicitSetVmModeKeys.has("unkernelAssetBaseUrl")) {
       setVMUnkernelAssetBaseUrlPreference(unkernelAssetBaseUrl);
+    }
+    if (!explicitSetVmModeKeys.has("unkernelReleaseTag")) {
+      setVMUnkernelReleaseTagPreference?.(unkernelReleaseTag);
+    }
+    if (!explicitSetVmModeKeys.has("unkernelDistro")) {
+      setVMUnkernelDistroPreference?.(unkernelDistro);
     }
     if (!explicitSetVmModeKeys.has("bootHost")) {
       setVMBootHostPreference(bootHost);
@@ -237,7 +267,11 @@ const vmConfigReady: Promise<VMBootMode | null> = (async () => {
         (!explicitSetVmModeKeys.has("unkernelDataDiskMode") &&
           typeof unkernelDataDiskMode === "string") ||
         (!explicitSetVmModeKeys.has("unkernelAssetBaseUrl") &&
-          typeof unkernelAssetBaseUrlRaw === "string");
+          typeof unkernelAssetBaseUrlRaw === "string") ||
+        (!explicitSetVmModeKeys.has("unkernelReleaseTag") &&
+          typeof unkernelReleaseTagRaw === "string") ||
+        (!explicitSetVmModeKeys.has("unkernelDistro") &&
+          typeof unkernelDistroRaw === "string");
       if (hydratedNeedsReboot) {
         const currentStatus = getVMStatus?.();
         if (

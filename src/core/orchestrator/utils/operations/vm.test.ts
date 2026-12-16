@@ -23,9 +23,12 @@ const {
   setVMUnkernelAssetBaseUrl,
   setVMUnkernelDataDiskMode,
   setVMUnkernelDataDiskSizeGiB,
+  setVMUnkernelDistro,
   setVMUnkernelGatewayUrl,
+  setVMUnkernelImage,
   setVMUnkernelMemoryMiB,
   setVMUnkernelNetMode,
+  setVMUnkernelReleaseTag,
   setVMUnkernelWispUrl,
   setVMSoundEnabled,
   setVMX11Backdrop,
@@ -267,6 +270,57 @@ describe("vm operations", () => {
       payload: { unkernelAssetBaseUrl: "https://cdn.example.com/unkernel/" },
       type: "set-vm-mode",
     });
+  });
+
+  it("setVMUnkernelImage, setVMUnkernelReleaseTag, and setVMUnkernelDistro persist and notify worker", async () => {
+    const state = makeState();
+    const mockSetConfig = jest.fn().mockResolvedValue(undefined as never);
+
+    const saved = await setVMUnkernelImage(
+      state,
+      {} as any,
+      { releaseTag: "v0.3.0-261211-8c60aa6", distro: "debian" },
+      mockSetConfig as any,
+    );
+    expect(saved).toEqual({
+      releaseTag: "v0.3.0-261211-8c60aa6",
+      distro: "debian",
+    });
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      {},
+      "vm_unkernel_release_tag",
+      "v0.3.0-261211-8c60aa6",
+    );
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      {},
+      "vm_unkernel_distro",
+      "debian",
+    );
+    expect(state.agentWorker?.postMessage).toHaveBeenCalledWith({
+      payload: {
+        unkernelReleaseTag: "v0.3.0-261211-8c60aa6",
+        unkernelDistro: "debian",
+      },
+      type: "set-vm-mode",
+    });
+
+    await setVMUnkernelReleaseTag(
+      state,
+      {} as any,
+      "v0.3.0-261130-3ef745b",
+      mockSetConfig as any,
+    );
+    await setVMUnkernelDistro(state, {} as any, "alpine", mockSetConfig as any);
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      {},
+      "vm_unkernel_release_tag",
+      "v0.3.0-261130-3ef745b",
+    );
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      {},
+      "vm_unkernel_distro",
+      "alpine",
+    );
   });
 
   it("setVMUnkernelNetMode, setVMUnkernelWispUrl, and setVMUnkernelGatewayUrl persist and notify worker", async () => {

@@ -1084,12 +1084,12 @@ describe("unkernel-vm", () => {
       });
 
       expect(loadDistro).toHaveBeenCalledWith(
-        "https://xt-ml.github.io/unkernel/assets/v0.3.0-261130-3ef745b/alpine.erofs",
+        "https://xt-ml.github.io/unkernel/assets/v0.3.0-261211-8c60aa6/alpine.erofs",
       );
       expect(createKernel).toHaveBeenCalledWith(
         expect.objectContaining({
           kernel:
-            "https://xt-ml.github.io/unkernel/assets/v0.3.0-261130-3ef745b/unkernel.wasm",
+            "https://xt-ml.github.io/unkernel/assets/v0.3.0-261211-8c60aa6/unkernel.wasm",
           distro: expect.objectContaining({
             size: 64,
             readOnly: true,
@@ -2708,6 +2708,116 @@ describe("unkernel-vm", () => {
       expect(
         new TextDecoder().decode(memFs.readFile("/drops/diagram.svg")),
       ).toBe("<svg/>");
+    });
+  });
+
+  describe("releaseTag and distro options", () => {
+    it("resolves debian.erofs for selected releaseTag and skips Alpine apk repo rewrite", async () => {
+      const exec = jest.fn<any>(async () => ({
+        stdout: "",
+        stderr: "",
+        exitCode: 0,
+        signal: null,
+      }));
+      const loadDistro = jest.fn(async () => new Uint8Array(64));
+      const createKernel = jest.fn<any>(async () => ({
+        exited: new Promise(() => {}),
+        distro: { name: "debian" },
+        exec,
+        spawn: jest.fn(),
+        stop: jest.fn(),
+      }));
+
+      const vm = await createUnkernelVM({
+        assetBaseUrl: "https://xt-ml.github.io/unkernel/",
+        releaseTag: "v0.3.0-261211-8c60aa6",
+        distro: "debian",
+        allowFullInternetAccess: true,
+        netMode: "packages",
+        loadDistro,
+        loadSdk: async () => ({
+          MemoryFs: FakeMemoryFs as any,
+          fetchRoutes: jest.fn((_inner: any, routes: any) => routes),
+          createKernel,
+        }),
+      });
+
+      expect(loadDistro).toHaveBeenCalledWith(
+        "https://xt-ml.github.io/unkernel/assets/v0.3.0-261211-8c60aa6/debian.erofs",
+      );
+      expect(createKernel).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kernel:
+            "https://xt-ml.github.io/unkernel/assets/v0.3.0-261211-8c60aa6/unkernel.wasm",
+        }),
+      );
+      const ranApkRewrite = exec.mock.calls.some((call) =>
+        String(call[1]?.[1] ?? "").includes("/etc/apk/repositories"),
+      );
+      expect(ranApkRewrite).toBe(false);
+      await vm.destroy();
+    });
+
+    it("spawns /bin/bash -l for Debian interactive terminals and /bin/sh -l for Alpine", async () => {
+      const makeVm = async (distro: "alpine" | "debian") => {
+        const spawn = jest.fn<any>(async () => ({
+          output: new ReadableStream({
+            start(controller) {
+              controller.close();
+            },
+          }),
+          write: jest.fn(async () => {}),
+          resize: jest.fn(),
+          close: jest.fn(async () => {}),
+        }));
+        const vm = await createUnkernelVM({
+          distro,
+          loadDistro: async () => new Uint8Array(64),
+          loadSdk: async () => ({
+            MemoryFs: FakeMemoryFs as any,
+            createKernel: async () => ({
+              exited: new Promise(() => {}),
+              exec: async () => ({
+                stdout: "",
+                stderr: "",
+                exitCode: 0,
+                signal: null,
+              }),
+              spawn,
+              stop: jest.fn(),
+            }),
+          }),
+        });
+        return { vm, spawn };
+      };
+
+      const debian = await makeVm("debian");
+      const debianSession = debian.vm.createTerminalSession!(
+        jest.fn(),
+        jest.fn(),
+      );
+      await new Promise((r) => setTimeout(r, 10));
+      expect(debian.spawn).toHaveBeenCalledWith(
+        "/bin/bash",
+        ["-l"],
+        expect.any(Object),
+      );
+      debianSession.close();
+      await debian.vm.destroy();
+
+      const alpine = await makeVm("alpine");
+      const alpineSession = alpine.vm.createTerminalSession!(
+        jest.fn(),
+        jest.fn(),
+      );
+      await new Promise((r) => setTimeout(r, 10));
+      expect(alpine.spawn).toHaveBeenCalledWith(
+        "/bin/sh",
+        ["-l"],
+        expect.any(Object),
+      );
+      alpineSession.close();
+      await alpine.vm.destroy();
     });
   });
 });

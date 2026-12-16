@@ -868,7 +868,21 @@ export function installX11XInput2Extension(server: XServerLike): void {
             return;
           }
 
-          case XI_CHANGE_CURSOR:
+          case XI_CHANGE_CURSOR: {
+            if (body.length >= 8) {
+              const wid = dv.getUint32(0, true);
+              const cursor = dv.getUint32(4, true);
+              const win = s.resources?.get(wid) as XI2WindowLike | undefined;
+              if (win && win.type === "window") {
+                win.cursor = cursor;
+                (
+                  s as { emit?: (event: string, ...args: unknown[]) => void }
+                ).emit?.("cursorChange", win);
+              }
+            }
+            return;
+          }
+
           case XI_ALLOW_EVENTS:
           case XI_PASSIVE_UNGRAB_DEVICE:
           case XI_CHANGE_PROPERTY:

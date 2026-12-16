@@ -2178,6 +2178,7 @@ describe("shadow-claw-x11-window", () => {
             autoHideDelayMs: 1200,
             revealOn: "click",
             revealOnEdge: false,
+            handle: "pill",
             buttons: {
               audio: false,
               minimize: false,
@@ -3103,6 +3104,349 @@ describe("shadow-claw-x11-window", () => {
       } else {
         delete (window as any).visualViewport;
       }
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("renders default frameless notch handle + labeled popover with drag-to-snap, pull-inward, canvas tap dismissal, and floating mode", async () => {
+    sessionStorage.clear();
+    const el = document.createElement("shadow-claw-x11-window") as any;
+    document.body.appendChild(el);
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    try {
+      const server = createFakeServer();
+      el.attachServer(server as any);
+      server.emitEvent("MapWindow", { id: 101 });
+      await new Promise((r) => setTimeout(r, 20));
+
+      const dialog = el.shadowRoot?.querySelector(
+        'dialog[data-x11-window-id="101"]',
+      ) as HTMLElement;
+      const stage = dialog.querySelector(".x11-dialog__stage") as HTMLElement;
+      const body = dialog.querySelector(".x11-dialog__body") as HTMLElement;
+      expect(stage).toBeTruthy();
+      Object.defineProperty(stage, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({
+          left: 0,
+          top: 0,
+          right: 1000,
+          bottom: 800,
+          width: 1000,
+          height: 800,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }),
+      });
+      const canvas = dialog.querySelector(
+        ".x11-dialog__canvas",
+      ) as HTMLCanvasElement;
+      const handleBtn = dialog.querySelector(
+        ".x11-kiosk-handle",
+      ) as HTMLButtonElement;
+      const popover = dialog.querySelector(".x11-kiosk-pill") as HTMLElement;
+      expect(handleBtn.parentElement).toBe(stage);
+      expect(popover.parentElement).toBe(stage);
+      expect(body.contains(handleBtn)).toBe(false);
+      expect(body.contains(popover)).toBe(false);
+      const statusEl = el.shadowRoot?.querySelector(
+        '[data-role="a11y-status"]',
+      ) as HTMLElement;
+      const pillMaxBtn = popover.querySelector(
+        '[data-action="kiosk-maximize"]',
+      ) as HTMLButtonElement;
+      const pillExitBtn = popover.querySelector(
+        '[data-action="kiosk-exit"]',
+      ) as HTMLButtonElement;
+      const pillKbdBtn = popover.querySelector(
+        '[data-action="kiosk-keyboard"]',
+      ) as HTMLButtonElement;
+
+      jest.useFakeTimers();
+      try {
+        el.setKioskConfig({
+          enabled: true,
+          titlebar: {
+            mode: "hidden",
+            autoHide: false,
+            autoHideDelayMs: 3000,
+            revealOn: "click",
+            revealOnEdge: false,
+            buttons: {
+              audio: false,
+              minimize: false,
+              maximize: false,
+              fullscreen: true,
+              close: false,
+              exit: true,
+              keyboard: true,
+            },
+          },
+        });
+
+        expect(handleBtn.hidden).toBe(false);
+        expect(handleBtn.getAttribute("aria-expanded")).toBe("false");
+        expect(handleBtn.getAttribute("aria-controls")).toBe(popover.id);
+        expect(handleBtn.dataset.handleStyle).toBe("notch");
+        expect(handleBtn.dataset.edge).toBe("top");
+        expect(popover.hidden).toBe(false);
+        expect(popover.dataset.open).toBe("false");
+        expect(popover.hasAttribute("inert")).toBe(true);
+        expect(pillMaxBtn.dataset.icon).toBe("restore");
+        expect(pillExitBtn.dataset.icon).toBe("kiosk-exit");
+        expect(
+          pillKbdBtn.querySelector(".x11-kiosk-pill__label")?.textContent,
+        ).toBe("Keyboard");
+        expect(
+          pillExitBtn.querySelector(".x11-kiosk-pill__label")?.textContent,
+        ).toBe("Open ShadowClaw");
+
+        // Click opens labeled popover and keeps it open past 3s
+        handleBtn.click();
+        expect(handleBtn.getAttribute("aria-expanded")).toBe("true");
+        expect(popover.dataset.open).toBe("true");
+        expect(popover.hasAttribute("inert")).toBe(false);
+        jest.advanceTimersByTime(5000);
+        expect(popover.dataset.open).toBe("true");
+
+        // Tapping canvas while popover is open dismisses popover WITHOUT forwarding click to X11
+        (server.injectButton as jest.Mock).mockClear();
+        canvas.dispatchEvent(
+          new MouseEvent("pointerdown", {
+            clientX: 200,
+            clientY: 200,
+            button: 0,
+            bubbles: true,
+            cancelable: true,
+          }) as any,
+        );
+        expect(popover.dataset.open).toBe("false");
+        expect(server.injectButton).not.toHaveBeenCalled();
+
+        // Pull-inward swipe from top edge opens popover cleanly
+        handleBtn.dispatchEvent(
+          new MouseEvent("pointerdown", {
+            clientX: 500,
+            clientY: 10,
+            button: 0,
+          }) as any,
+        );
+        handleBtn.dispatchEvent(
+          new MouseEvent("pointermove", { clientX: 500, clientY: 38 }) as any,
+        );
+        handleBtn.dispatchEvent(
+          new MouseEvent("pointerup", { clientX: 500, clientY: 38 }) as any,
+        );
+        expect(popover.dataset.open).toBe("true");
+
+        // Escape closes popover and restores focus to handle
+        popover.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+        );
+        expect(popover.dataset.open).toBe("false");
+        expect(el.shadowRoot?.activeElement).toBe(handleBtn);
+
+        // Dragging handle across to bottom edge snaps and announces
+        handleBtn.dispatchEvent(
+          new MouseEvent("pointerdown", {
+            clientX: 500,
+            clientY: 10,
+            button: 0,
+          }) as any,
+        );
+        handleBtn.dispatchEvent(
+          new MouseEvent("pointermove", { clientX: 400, clientY: 790 }) as any,
+        );
+        handleBtn.dispatchEvent(
+          new MouseEvent("pointerup", { clientX: 400, clientY: 790 }) as any,
+        );
+        expect(handleBtn.dataset.edge).toBe("bottom");
+        expect(statusEl.textContent).toBe(
+          "Window controls moved to bottom edge",
+        );
+
+        // Alt+ArrowLeft moves handle to left edge
+        handleBtn.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "ArrowLeft",
+            altKey: true,
+            bubbles: true,
+          }),
+        );
+        expect(handleBtn.dataset.edge).toBe("left");
+
+        // Switch to floating style with buttons: [] hides handle & popover
+        el.setKioskConfig({
+          enabled: true,
+          titlebar: {
+            mode: "hidden",
+            autoHide: false,
+            autoHideDelayMs: 3000,
+            revealOn: "click",
+            revealOnEdge: false,
+            handle: "floating",
+            handleEdge: "right",
+            buttons: {
+              audio: false,
+              minimize: false,
+              maximize: false,
+              fullscreen: false,
+              close: false,
+              exit: false,
+            },
+          },
+        });
+        expect(handleBtn.hidden).toBe(true);
+        expect(popover.hidden).toBe(true);
+      } finally {
+        jest.useRealTimers();
+      }
+    } finally {
+      sessionStorage.clear();
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("isolates kiosk handle in a non-scrolling stage and keeps ::after hit targets inward-only per edge", async () => {
+    const css = await readFile(
+      path.resolve(
+        process.cwd(),
+        "src/components/shadow-claw-x11-window/shadow-claw-x11-window.css",
+      ),
+      "utf8",
+    );
+
+    expect(css).toMatch(
+      /\.x11-dialog__stage\s*\{[^}]*overflow:\s*hidden;[^}]*overflow:\s*clip;[^}]*position:\s*relative;/,
+    );
+    expect(css).toMatch(
+      /\.x11-dialog--minimized\s+\.x11-dialog__stage[\s\S]*?display:\s*none;/,
+    );
+    expect(css).toMatch(
+      /\.x11-kiosk-handle\[data-handle-style\]\[data-edge="top"\]::after\s*\{[^}]*inset:\s*0\s+-0\.5rem\s+-1\.5rem\s+-0\.5rem;/,
+    );
+    expect(css).toMatch(
+      /\.x11-kiosk-handle\[data-handle-style\]\[data-edge="bottom"\]::after\s*\{[^}]*inset:\s*-1\.5rem\s+-0\.5rem\s+0\s+-0\.5rem;/,
+    );
+    expect(css).toMatch(
+      /\.x11-kiosk-handle\[data-handle-style\]\[data-edge="left"\]::after\s*\{[^}]*inset:\s*-0\.5rem\s+-1\.5rem\s+-0\.5rem\s+0;/,
+    );
+    expect(css).toMatch(
+      /\.x11-kiosk-handle\[data-handle-style\]\[data-edge="right"\]::after\s*\{[^}]*inset:\s*-0\.5rem\s+0\s+-0\.5rem\s+-1\.5rem;/,
+    );
+    expect(css).toMatch(
+      /\.x11-kiosk-handle\[data-handle-style="floating"\]\[data-edge\]::after\s*\{[^}]*inset:\s*0;/,
+    );
+  });
+
+  it("applies resolved X11 window cursor to canvas.style.cursor", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as any;
+    document.body.appendChild(el);
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    try {
+      const server = createFakeServer() as any;
+      server.resources = new Map([
+        [101, server.win],
+        [0x200010, { type: "cursor", id: 0x200010, sourceChar: 152 }],
+      ]);
+      server.win.cursor = 0x200010;
+      server.pointerWindow = () => server.win;
+
+      el.attachServer(server);
+      server.emitEvent("MapWindow", { id: 101 });
+      await new Promise((r) => setTimeout(r, 20));
+
+      const canvas = el.shadowRoot?.querySelector(
+        'dialog[data-x11-window-id="101"] .x11-dialog__canvas',
+      ) as HTMLCanvasElement;
+      canvas.dispatchEvent(
+        new MouseEvent("pointermove", { clientX: 50, clientY: 50 }) as any,
+      );
+      expect(canvas.style.cursor).toBe("text");
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("focuses kiosk canvas programmatically without showing a focus-visible ring, while restoring focus-visible eligibility on blur", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as any;
+    document.body.appendChild(el);
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    try {
+      const server = createFakeServer();
+      el.setKioskConfig({
+        enabled: true,
+        titlebar: {
+          mode: "hidden",
+          autoHide: false,
+          autoHideDelayMs: 3000,
+          revealOn: "click",
+          revealOnEdge: false,
+          buttons: {
+            audio: false,
+            minimize: false,
+            maximize: false,
+            fullscreen: true,
+            close: false,
+            exit: true,
+            keyboard: true,
+          },
+        },
+      });
+      el.attachServer(server as any);
+      server.emitEvent("MapWindow", { id: 101 });
+      await new Promise((r) => setTimeout(r, 20));
+
+      const canvas = el.shadowRoot?.querySelector(
+        'dialog[data-x11-window-id="101"] .x11-dialog__canvas',
+      ) as HTMLCanvasElement;
+      const focusSpy = jest.spyOn(canvas, "focus");
+
+      el.focusKioskWindow();
+      expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+      expect(
+        canvas.classList.contains("x11-dialog__canvas--pointer-focused"),
+      ).toBe(true);
+
+      canvas.dispatchEvent(new FocusEvent("blur"));
+      expect(
+        canvas.classList.contains("x11-dialog__canvas--pointer-focused"),
+      ).toBe(false);
+    } finally {
       HTMLCanvasElement.prototype.getContext = origGetContext;
       el.remove();
     }

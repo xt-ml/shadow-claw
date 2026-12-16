@@ -86,8 +86,8 @@ describe("static-files-middleware", () => {
     );
 
     const releaseUnkernelReq = {
-      originalUrl: "/assets/v0.3.0-261130-3ef745b/unkernel.wasm",
-      url: "/assets/v0.3.0-261130-3ef745b/unkernel.wasm",
+      originalUrl: "/assets/v0.3.0-261211-8c60aa6/unkernel.wasm",
+      url: "/assets/v0.3.0-261211-8c60aa6/unkernel.wasm",
     };
     const releaseUnkernelRes = { setHeader: jest.fn(), sendFile: jest.fn() };
     middleware(releaseUnkernelReq, releaseUnkernelRes, next);

@@ -27,9 +27,13 @@ import { getGroupDir } from "../storage/get-group-dir.js";
 import { getStorageRoot, getStorageStatus } from "../storage/storage.js";
 import {
   DEFAULT_UNKERNEL_ASSET_BASE_URL,
-  UNKERNEL_ASSETS_SUBPATH,
+  DEFAULT_UNKERNEL_DISTRO,
+  UNKERNEL_RELEASE_TAG,
+  normalizeUnkernelDistro,
+  normalizeUnkernelReleaseTag,
   resolveUnkernelAssetUrls,
   type UnkernelAssetUrls,
+  type UnkernelDistro,
 } from "./unkernel-assets.js";
 import { hasCachedUnkernelAssets } from "./unkernel-asset-cache.js";
 import {
@@ -153,6 +157,8 @@ export interface VMStatus {
   mode?: "ext2" | "9p" | null;
   netMode?: string | null;
   diskMode?: string | null;
+  distro?: string | null;
+  releaseTag?: string | null;
 }
 
 export interface VMTerminalSession {
@@ -230,6 +236,9 @@ let preferredEngine: VMEngine = DEFAULT_VM_ENGINE;
 let preferredNetworkRelayURL: string = DEFAULT_VM_NETWORK_RELAY_URL;
 let preferredUnkernelAssetBaseUrl: string | null =
   DEFAULT_UNKERNEL_ASSET_BASE_URL;
+let preferredUnkernelReleaseTag: string = UNKERNEL_RELEASE_TAG;
+let preferredUnkernelDistro: UnkernelDistro = DEFAULT_UNKERNEL_DISTRO;
+let provisionDistroOverride: UnkernelDistro | null = null;
 let preferredAllowFullInternetAccess = false;
 let preferredUnkernelNetMode: UnkernelNetMode =
   normalizeUnkernelNetMode("auto");
@@ -664,14 +673,23 @@ export function sendToActiveTerminalSession(data: string): boolean {
 }
 
 export function getVMStatus(): VMStatus {
+  const effectiveEngine = activeEngine ?? preferredEngine;
   return {
     ready: instance?.isReady() ?? false,
     booting,
     bootAttempted,
-    engine: activeEngine ?? preferredEngine,
+    engine: effectiveEngine,
     mode: activeMode,
     netMode: instance?.getNetworkMode?.() ?? null,
     diskMode: instance?.getDiskMode?.() ?? null,
+    distro:
+      effectiveEngine === "unkernel"
+        ? getEffectiveVMUnkernelDistro()
+        : effectiveEngine === "v86"
+          ? "alpine"
+          : null,
+    releaseTag:
+      effectiveEngine === "unkernel" ? preferredUnkernelReleaseTag : null,
     error:
       preferredBootMode === "disabled" ? WEBVM_DISABLED_MESSAGE : lastBootError,
   };
@@ -700,6 +718,44 @@ export function setVMUnkernelAssetBaseUrlPreference(
 
 export function getVMUnkernelAssetBaseUrlPreference(): string | null {
   return preferredUnkernelAssetBaseUrl;
+}
+
+export function setVMUnkernelReleaseTagPreference(
+  releaseTag: string | null | undefined,
+): void {
+  preferredUnkernelReleaseTag = normalizeUnkernelReleaseTag(releaseTag);
+}
+
+export function getVMUnkernelReleaseTagPreference(): string {
+  return preferredUnkernelReleaseTag;
+}
+
+export function setVMUnkernelDistroPreference(
+  distro: UnkernelDistro | string | null | undefined,
+): void {
+  preferredUnkernelDistro = normalizeUnkernelDistro(distro);
+}
+
+export function getVMUnkernelDistroPreference(): UnkernelDistro {
+  return preferredUnkernelDistro;
+}
+
+export function setVMProvisionDistroOverride(
+  distro: UnkernelDistro | string | null | undefined,
+): void {
+  if (distro === null || distro === undefined || distro === "") {
+    provisionDistroOverride = null;
+    return;
+  }
+  provisionDistroOverride = normalizeUnkernelDistro(distro);
+}
+
+export function getVMProvisionDistroOverride(): UnkernelDistro | null {
+  return provisionDistroOverride;
+}
+
+export function getEffectiveVMUnkernelDistro(): UnkernelDistro {
+  return provisionDistroOverride ?? preferredUnkernelDistro;
 }
 
 export function setVMAllowFullInternetAccessPreference(enabled: boolean): void {
@@ -892,7 +948,11 @@ export async function resetUnkernelVMDataDisk(): Promise<void> {
       ? fallbackHost
       : DEFAULT_UNKERNEL_ASSET_BASE_URL);
   const resetter = unkernelResetterOverride ?? resetUnkernelDataDisk;
-  await resetter({ assetBaseUrl: unkernelHost });
+  await resetter({
+    assetBaseUrl: unkernelHost,
+    releaseTag: preferredUnkernelReleaseTag,
+    distro: getEffectiveVMUnkernelDistro(),
+  });
 }
 
 export function setVMBootModePreference(mode: VMBootMode) {
@@ -1721,7 +1781,12 @@ async function bootUnkernelVM(bootToken: number): Promise<void> {
       return;
     }
 
-    console.log(`${getVMLogPrefix()} Booting Unkernel Alpine WebVM...`);
+    const effectiveReleaseTag = preferredUnkernelReleaseTag;
+    const effectiveDistro = getEffectiveVMUnkernelDistro();
+
+    console.log(
+      `${getVMLogPrefix()} Booting Unkernel (${effectiveDistro}, ${effectiveReleaseTag}) WebVM...`,
+    );
 
     const fallbackHost = getDefaultBootHost();
     const unkernelHost =
@@ -1731,7 +1796,10 @@ async function bootUnkernelVM(bootToken: number): Promise<void> {
         : DEFAULT_UNKERNEL_ASSET_BASE_URL);
 
     if (!unkernelLoaderOverride) {
-      const urls = resolveUnkernelAssetUrls(unkernelHost);
+      const urls = resolveUnkernelAssetUrls(unkernelHost, {
+        releaseTag: effectiveReleaseTag,
+        distro: effectiveDistro,
+      });
       const ok = await checkUnkernelAssetsAvailable(urls);
       if (!isCurrentBoot(bootToken)) {
         return;
@@ -1742,7 +1810,7 @@ async function bootUnkernelVM(bootToken: number): Promise<void> {
           typeof navigator !== "undefined" && navigator.onLine === false;
         const msg = isOffline
           ? "Offline: Unkernel WebVM assets are not cached for offline use yet. Connect once to boot or download WebVM assets in Settings."
-          : `Assets not found. Checked for files at ${UNKERNEL_ASSETS_SUBPATH}.`;
+          : `Assets not found. Checked for files at /assets/${effectiveReleaseTag}/.`;
         console.warn(
           `${getVMLogPrefix()} ${msg} Bash tool execution is unavailable.`,
         );
@@ -1761,6 +1829,8 @@ async function bootUnkernelVM(bootToken: number): Promise<void> {
     const loader = unkernelLoaderOverride ?? createUnkernelVM;
     unkernelInstance = await loader({
       assetBaseUrl: unkernelHost,
+      releaseTag: effectiveReleaseTag,
+      distro: effectiveDistro,
       serverBaseUrl: getRuntimeServerOrigin(),
       allowFullInternetAccess: effectiveAllowFullInternetAccess,
       netMode: effectiveNetMode,

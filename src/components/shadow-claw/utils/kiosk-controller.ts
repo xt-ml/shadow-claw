@@ -497,6 +497,7 @@ export function setupKioskController(
       if (webvmConfig.kiosk.readyWhen === "x11-window") {
         const x11Host = shadowRoot.querySelector("shadow-claw-x11-window") as {
           listWindows?: () => X11WindowSnapshot[];
+          focusKioskWindow?: () => void;
         } | null;
         const windows =
           typeof x11Host?.listWindows === "function"
@@ -507,6 +508,7 @@ export function setupKioskController(
           : false;
         if (hasTopLevel) {
           dismissOverlay();
+          x11Host?.focusKioskWindow?.();
         }
       }
     }
@@ -547,6 +549,7 @@ export function setupKioskController(
       : false;
     if (hasTopLevel && webvmConfig.kiosk.readyWhen === "x11-window") {
       dismissOverlay();
+      x11Host?.focusKioskWindow?.();
     }
   };
 

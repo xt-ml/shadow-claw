@@ -4,6 +4,7 @@
 import {
   DEFAULT_UNKERNEL_ASSET_BASE_URL,
   UNKERNEL_RELEASE_TAG,
+  normalizeUnkernelReleaseTag,
   resolveUnkernelAssetUrls,
   type UnkernelAssetUrls,
 } from "./unkernel-assets.js";
@@ -22,6 +23,8 @@ export interface UnkernelAssetCacheStatus {
 export interface UnkernelAssetCacheOptions {
   cacheStorage?: CacheStorage | null;
   fetchImpl?: typeof fetch;
+  releaseTag?: string | null;
+  distro?: string | null;
 }
 
 export interface LoadCachedUnkernelSdkOptions extends UnkernelAssetCacheOptions {
@@ -171,7 +174,9 @@ export async function fetchCachedUnkernelResponse(
   if (cache) {
     try {
       await cache.put(url, res.clone());
-      await pruneStaleUnkernelReleaseEntries(cache, UNKERNEL_RELEASE_TAG);
+      const activeReleaseTag =
+        RELEASE_TAG_PATH_RE.exec(url)?.[1] ?? UNKERNEL_RELEASE_TAG;
+      await pruneStaleUnkernelReleaseEntries(cache, activeReleaseTag);
     } catch {
       /* ignore quota/cache-write failures; network response remains usable */
     }
@@ -370,9 +375,16 @@ async function readCachedResponseByteLength(res: Response): Promise<number> {
 
 export async function getUnkernelAssetCacheStatus(
   assetBaseUrl: string = DEFAULT_UNKERNEL_ASSET_BASE_URL,
-  options: Pick<UnkernelAssetCacheOptions, "cacheStorage"> = {},
+  options: Pick<
+    UnkernelAssetCacheOptions,
+    "cacheStorage" | "releaseTag" | "distro"
+  > = {},
 ): Promise<UnkernelAssetCacheStatus> {
-  const urls = resolveUnkernelAssetUrls(assetBaseUrl);
+  const releaseTag = normalizeUnkernelReleaseTag(options.releaseTag);
+  const urls = resolveUnkernelAssetUrls(assetBaseUrl, {
+    releaseTag: options.releaseTag,
+    distro: options.distro,
+  });
   const storage = resolveCacheStorage(options.cacheStorage);
   if (!storage) {
     return {
@@ -381,7 +393,7 @@ export async function getUnkernelAssetCacheStatus(
       cachedCount: 0,
       totalCount: 3,
       totalBytes: 0,
-      releaseTag: UNKERNEL_RELEASE_TAG,
+      releaseTag,
     };
   }
 
@@ -409,7 +421,7 @@ export async function getUnkernelAssetCacheStatus(
       cachedCount,
       totalCount: allUrls.length,
       totalBytes,
-      releaseTag: UNKERNEL_RELEASE_TAG,
+      releaseTag,
     };
   } catch {
     return {
@@ -418,7 +430,7 @@ export async function getUnkernelAssetCacheStatus(
       cachedCount: 0,
       totalCount: 3,
       totalBytes: 0,
-      releaseTag: UNKERNEL_RELEASE_TAG,
+      releaseTag,
     };
   }
 }
@@ -427,7 +439,10 @@ export async function precacheUnkernelAssets(
   assetBaseUrl: string = DEFAULT_UNKERNEL_ASSET_BASE_URL,
   options: UnkernelAssetCacheOptions = {},
 ): Promise<UnkernelAssetCacheStatus> {
-  const urls = resolveUnkernelAssetUrls(assetBaseUrl);
+  const urls = resolveUnkernelAssetUrls(assetBaseUrl, {
+    releaseTag: options.releaseTag,
+    distro: options.distro,
+  });
   const visited = new Set<string>();
 
   const cacheSdkGraph = async (moduleUrl: string): Promise<void> => {

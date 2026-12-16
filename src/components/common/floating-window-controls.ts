@@ -17,7 +17,8 @@ export type ControlIconName =
   | "audio-muted"
   | "audio-waiting"
   | "keyboard"
-  | "import";
+  | "import"
+  | "kiosk-exit";
 
 export const RESIZE_DIRECTIONS: readonly ResizeDirection[] = [
   "n",
@@ -139,9 +140,23 @@ export function setFloatingWindowControlIcon(
     case "import":
       addPath("M7 2.5V8.5 M4.5 6L7 8.5L9.5 6 M2.5 9.5V11.5H11.5V9.5");
       break;
+    case "kiosk-exit":
+      addPath("M5.5 2.5H3.5a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2");
+      addPath("M8.5 4.5L11.5 7L8.5 9.5");
+      addPath("M5.5 7H11.5");
+      break;
   }
 
-  btn.replaceChildren(svg);
+  const existingSvg = Array.from(btn.children).find(
+    (child) => child.tagName?.toLowerCase() === "svg",
+  );
+  if (existingSvg) {
+    existingSvg.replaceWith(svg);
+  } else if (btn.childElementCount > 0) {
+    btn.prepend(svg);
+  } else {
+    btn.replaceChildren(svg);
+  }
 }
 
 export function openNonModalPopoverDialog(dialog: HTMLElement): void {

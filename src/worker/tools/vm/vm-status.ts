@@ -1,6 +1,7 @@
 import { isHeadlessMode } from "../../../config/headless.js";
 import type { ShadowClawDatabase } from "../../../db/types.js";
 import {
+  getEffectiveVMUnkernelDistro,
   getVMBootModePreference,
   getVMEnginePreference,
   getVMSoundEnabledPreference,
@@ -153,7 +154,11 @@ export async function executeVmStatus(db: ShadowClawDatabase): Promise<string> {
   const result: VMStatusToolResult = {
     runtime: "unkernel",
     arch: "aarch64",
-    distro: "alpine",
+    distro:
+      status.distro ??
+      (typeof getEffectiveVMUnkernelDistro === "function"
+        ? getEffectiveVMUnkernelDistro()
+        : "alpine"),
     bootMode,
     engine: "unkernel",
     ready: Boolean(status.ready),

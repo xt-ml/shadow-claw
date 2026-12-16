@@ -6,6 +6,11 @@ import {
 import { setConfig as _defaultSetConfig } from "../../../../db/set-config.js";
 
 import {
+  normalizeUnkernelDistro,
+  normalizeUnkernelReleaseTag,
+  type UnkernelDistro,
+} from "../../../../shell/unkernel-assets.js";
+import {
   normalizeUnkernelDataDiskMode,
   normalizeUnkernelDataDiskSizeGiB,
   normalizeUnkernelMemoryMiB,
@@ -233,6 +238,76 @@ export async function setVMUnkernelAssetBaseUrl(
     payload: { unkernelAssetBaseUrl: normalized },
     type: "set-vm-mode",
   });
+}
+
+export async function setVMUnkernelReleaseTag(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+  db: ShadowClawDatabase,
+  releaseTag: string,
+  _setConfig: SetConfigFn = _defaultSetConfig,
+): Promise<string> {
+  const normalized = normalizeUnkernelReleaseTag(releaseTag);
+  await _setConfig(db, CONFIG_KEYS.VM_UNKERNEL_RELEASE_TAG, normalized);
+
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+
+  state.agentWorker?.postMessage({
+    payload: { unkernelReleaseTag: normalized },
+    type: "set-vm-mode",
+  });
+  return normalized;
+}
+
+export async function setVMUnkernelDistro(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+  db: ShadowClawDatabase,
+  distro: UnkernelDistro | string,
+  _setConfig: SetConfigFn = _defaultSetConfig,
+): Promise<UnkernelDistro> {
+  const normalized = normalizeUnkernelDistro(distro);
+  await _setConfig(db, CONFIG_KEYS.VM_UNKERNEL_DISTRO, normalized);
+
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+
+  state.agentWorker?.postMessage({
+    payload: { unkernelDistro: normalized },
+    type: "set-vm-mode",
+  });
+  return normalized;
+}
+
+export async function setVMUnkernelImage(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+  db: ShadowClawDatabase,
+  options: {
+    releaseTag?: string | null;
+    distro?: UnkernelDistro | string | null;
+  },
+  _setConfig: SetConfigFn = _defaultSetConfig,
+): Promise<{ releaseTag: string; distro: UnkernelDistro }> {
+  const releaseTag = normalizeUnkernelReleaseTag(options.releaseTag);
+  const distro = normalizeUnkernelDistro(options.distro);
+
+  await _setConfig(db, CONFIG_KEYS.VM_UNKERNEL_RELEASE_TAG, releaseTag);
+  await _setConfig(db, CONFIG_KEYS.VM_UNKERNEL_DISTRO, distro);
+
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+
+  state.agentWorker?.postMessage({
+    payload: {
+      unkernelReleaseTag: releaseTag,
+      unkernelDistro: distro,
+    },
+    type: "set-vm-mode",
+  });
+
+  return { releaseTag, distro };
 }
 
 export async function setVMUnkernelNetMode(

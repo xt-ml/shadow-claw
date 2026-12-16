@@ -1838,7 +1838,7 @@ describe("vm wrapper", () => {
         expect(status.ready).toBe(false);
         expect(status.engine).toBe("unkernel");
         expect(status.error).toBe(
-          "Assets not found. Checked for files at /assets/v0.3.0-261130-3ef745b/.",
+          "Assets not found. Checked for files at /assets/v0.3.0-261211-8c60aa6/.",
         );
       } finally {
         globalThis.fetch = originalFetch;
@@ -1956,6 +1956,8 @@ describe("vm wrapper", () => {
         expect(mockDestroy).toHaveBeenCalledTimes(1);
         expect(mockResetter).toHaveBeenCalledWith({
           assetBaseUrl: "http://localhost:8888",
+          distro: "alpine",
+          releaseTag: "v0.3.0-261211-8c60aa6",
         });
       } finally {
         setVMUnkernelMemoryMiBPreference("auto");
@@ -2430,6 +2432,56 @@ describe("vm wrapper", () => {
         (WebAssembly as any).promising = originalPromising;
         setVMProvisionNetworkOverride(null);
         setVMUnkernelDiskNamespacePreference(null);
+        __setUnkernelLoaderForTests(null);
+        await shutdownVM();
+      }
+    });
+
+    it("forwards releaseTag and distro preferences and lets provisionDistroOverride supersede user distro", async () => {
+      await shutdownVM();
+      const originalSuspending = (WebAssembly as any).Suspending;
+      const originalPromising = (WebAssembly as any).promising;
+      (WebAssembly as any).Suspending = function () {};
+      (WebAssembly as any).promising = function () {};
+
+      const vmModule = (await import("./vm.js")) as any;
+      const capturedBootOpts: any[] = [];
+      __setUnkernelLoaderForTests(async (opts: any) => {
+        capturedBootOpts.push(opts);
+        return {
+          isReady: () => true,
+          execute: jest.fn<any>(),
+          getEmulator: () => null,
+          getEngine: () => "unkernel",
+          getMode: () => "9p",
+          getNetworkMode: () => "off",
+          destroy: jest.fn<any>(),
+        };
+      });
+
+      try {
+        setVMEnginePreference("unkernel");
+        vmModule.setVMUnkernelReleaseTagPreference("v0.3.0-261211-8c60aa6");
+        vmModule.setVMUnkernelDistroPreference("debian");
+        vmModule.setVMProvisionDistroOverride(null);
+        setVMBootModePreference("auto");
+
+        await bootVM();
+        expect(capturedBootOpts[0]?.releaseTag).toBe("v0.3.0-261211-8c60aa6");
+        expect(capturedBootOpts[0]?.distro).toBe("debian");
+        expect(getVMStatus().distro).toBe("debian");
+
+        vmModule.setVMProvisionDistroOverride("alpine");
+        await shutdownVM();
+        await bootVM();
+        expect(capturedBootOpts[1]?.distro).toBe("alpine");
+        expect(vmModule.getVMUnkernelDistroPreference()).toBe("debian");
+        expect(getVMStatus().distro).toBe("alpine");
+      } finally {
+        (WebAssembly as any).Suspending = originalSuspending;
+        (WebAssembly as any).promising = originalPromising;
+        vmModule.setVMProvisionDistroOverride(null);
+        vmModule.setVMUnkernelDistroPreference("alpine");
         __setUnkernelLoaderForTests(null);
         await shutdownVM();
       }

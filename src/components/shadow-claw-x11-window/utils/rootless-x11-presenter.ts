@@ -7,6 +7,12 @@ import {
   parseKeyComboSpec,
   textToKeysymSequence,
 } from "./x11-key-spec.js";
+import {
+  installX11CursorPatch,
+  resolveEffectiveWindowCursorId,
+  resolveX11CursorCss,
+  type X11CursorCacheEntry,
+} from "./x11-cursor.js";
 
 const { keyboardEventToKeysym } = domkeys as {
   keyboardEventToKeysym: (ev: KeyboardEvent) => number;
@@ -82,6 +88,7 @@ export interface X11WindowLike {
   bitGravity?: number;
   overrideRedirect?: boolean;
   mapped: boolean;
+  cursor?: number;
   raster?: {
     width: number;
     height: number;
@@ -115,6 +122,10 @@ export interface XServerLike {
   clients?: Set<X11ClientLike>;
   pressedKeys?: Uint8Array;
   focus?: { wid: number; revertTo: number };
+  grabs?: {
+    pointer?: { cursor?: number } | null;
+    keyboard?: unknown;
+  };
   allocResourceBase?: () => number;
   keymap?: {
     minKeycode?: number;
@@ -130,6 +141,8 @@ export interface XServerLike {
   on(event: string, listener: (...args: any[]) => void): void;
   off?(event: string, listener: (...args: any[]) => void): void;
   removeListener?(event: string, listener: (...args: any[]) => void): void;
+  emit?(event: string, ...args: any[]): void;
+  pointerWindow?: () => X11WindowLike | undefined;
   getWindow?(wid: number): X11WindowLike;
   damageWindow?(win: X11WindowLike): void;
   injectPointerMove(x: number, y: number): void;
@@ -154,6 +167,7 @@ export interface RootlessX11PresenterCallbacks {
   onWindowUpdate: (info: X11WindowInfo) => void;
   onWindowClose: (windowId: number) => void;
   getCanvasContext: (windowId: number) => CanvasRenderingContext2D | null;
+  onCursorChange?: (windowId: number, cssCursor: string) => void;
 }
 
 interface TrackedWindow {
@@ -356,24 +370,129 @@ function writeAtomListProperty(
   deliverPropertyNotify(win, propAtom, server, 0);
 }
 
+function writeUtf8Property(
+  server: XServerLike,
+  win: X11WindowLike,
+  propAtom: number,
+  typeAtom: number,
+  value: string,
+): void {
+  const rawBytes = new TextEncoder().encode(value);
+  const changeProp = server.handlers?.[18];
+  if (typeof changeProp === "function") {
+    const body = new Uint8Array(20 + rawBytes.byteLength);
+    const dv = new DataView(body.buffer);
+    dv.setUint32(0, win.id >>> 0, true);
+    dv.setUint32(4, propAtom >>> 0, true);
+    dv.setUint32(8, typeAtom >>> 0, true);
+    body[12] = 8;
+    dv.setUint32(16, rawBytes.byteLength >>> 0, true);
+    body.set(rawBytes, 20);
+    changeProp(null, 0, makeX11BodyBuffer(body));
+    return;
+  }
+
+  if (!win.properties) {
+    win.properties = new Map();
+  }
+  win.properties.set(propAtom, { type: typeAtom, format: 8, data: rawBytes });
+  deliverPropertyNotify(win, propAtom, server, 0);
+}
+
+function allocateSupportingWmCheckWindow(
+  server: XServerLike,
+): X11WindowLike | null {
+  if (!server.resources) {
+    return null;
+  }
+  let wid = 0x00100001;
+  while (server.resources.has(wid) && wid < 0x001fffff) {
+    wid++;
+  }
+  if (server.resources.has(wid)) {
+    return null;
+  }
+  const win: X11WindowLike = {
+    id: wid,
+    type: "window",
+    x: -1,
+    y: -1,
+    width: 1,
+    height: 1,
+    borderWidth: 0,
+    overrideRedirect: true,
+    mapped: false,
+    parent: server.root,
+    children: [],
+    properties: new Map(),
+    eventMasks: new Map(),
+    isViewable: () => false,
+  };
+  server.resources.set(wid, win);
+  return win;
+}
+
 function ensureEwmhSupported(server: XServerLike): void {
   if (!server.root?.properties || !server.atomsByName) {
     return;
   }
   const netSupported = internServerAtom(server, "_NET_SUPPORTED");
+  const netSupportingWmCheck = internServerAtom(
+    server,
+    "_NET_SUPPORTING_WM_CHECK",
+  );
+  const netWmName = internServerAtom(server, "_NET_WM_NAME");
+  const utf8String = internServerAtom(server, "UTF8_STRING");
   const netActive = internServerAtom(server, "_NET_ACTIVE_WINDOW");
   const netWmState = internServerAtom(server, "_NET_WM_STATE");
   const netWmStateFocused = internServerAtom(server, "_NET_WM_STATE_FOCUSED");
   if (
     netSupported === undefined ||
+    netSupportingWmCheck === undefined ||
+    netWmName === undefined ||
+    utf8String === undefined ||
     netActive === undefined ||
     netWmState === undefined ||
     netWmStateFocused === undefined
   ) {
     return;
   }
+
+  const existingCheck = readAtomListProperty(server.root, netSupportingWmCheck);
+  if (existingCheck.length === 0) {
+    const wmCheckWin = allocateSupportingWmCheckWindow(server);
+    if (wmCheckWin) {
+      writeAtomListProperty(
+        server,
+        server.root,
+        netSupportingWmCheck,
+        ATOM_WINDOW,
+        [wmCheckWin.id],
+      );
+      writeAtomListProperty(
+        server,
+        wmCheckWin,
+        netSupportingWmCheck,
+        ATOM_WINDOW,
+        [wmCheckWin.id],
+      );
+      writeUtf8Property(
+        server,
+        wmCheckWin,
+        netWmName,
+        utf8String,
+        "ShadowClaw",
+      );
+    }
+  }
+
   const existing = readAtomListProperty(server.root, netSupported);
-  const needed = [netActive, netWmState, netWmStateFocused];
+  const needed = [
+    netSupportingWmCheck,
+    netActive,
+    netWmState,
+    netWmStateFocused,
+  ];
   const next = [...existing];
   let changed = false;
   for (const atom of needed) {
@@ -405,6 +524,21 @@ function lookupWindowSafe(
   }
 }
 
+function resolveTopLevelWindow(
+  server: XServerLike,
+  win: X11WindowLike | undefined,
+): X11WindowLike | undefined {
+  if (!win) {
+    return undefined;
+  }
+  for (let cur: X11WindowLike | null | undefined = win; cur; cur = cur.parent) {
+    if (cur.parent === server.root) {
+      return cur;
+    }
+  }
+  return win;
+}
+
 function syncEwmhFocusProperties(
   server: XServerLike,
   prevWid: number,
@@ -424,36 +558,41 @@ function syncEwmhFocusProperties(
     return;
   }
 
+  const prevWin =
+    prevWid > 1
+      ? resolveTopLevelWindow(server, lookupWindowSafe(server, prevWid))
+      : undefined;
+  const nextWin =
+    nextWid > 1
+      ? resolveTopLevelWindow(server, lookupWindowSafe(server, nextWid))
+      : undefined;
+  const prevTopWid = prevWin?.id ?? (prevWid > 1 ? prevWid : 0);
+  const nextTopWid = nextWin?.id ?? (nextWid > 1 ? nextWid : 0);
+
   writeAtomListProperty(server, server.root, netActive, ATOM_WINDOW, [
-    nextWid > 1 ? nextWid : 0,
+    nextTopWid,
   ]);
 
-  if (prevWid > 1 && prevWid !== nextWid) {
-    const prevWin = lookupWindowSafe(server, prevWid);
-    if (prevWin) {
-      const stateAtoms = readAtomListProperty(prevWin, netWmState);
-      if (stateAtoms.includes(netWmStateFocused)) {
-        writeAtomListProperty(
-          server,
-          prevWin,
-          netWmState,
-          ATOM_ATOM,
-          stateAtoms.filter((a) => a !== netWmStateFocused),
-        );
-      }
+  if (prevWin && prevTopWid > 1 && prevTopWid !== nextTopWid) {
+    const stateAtoms = readAtomListProperty(prevWin, netWmState);
+    if (stateAtoms.includes(netWmStateFocused)) {
+      writeAtomListProperty(
+        server,
+        prevWin,
+        netWmState,
+        ATOM_ATOM,
+        stateAtoms.filter((a) => a !== netWmStateFocused),
+      );
     }
   }
 
-  if (nextWid > 1) {
-    const nextWin = lookupWindowSafe(server, nextWid);
-    if (nextWin) {
-      const stateAtoms = readAtomListProperty(nextWin, netWmState);
-      if (!stateAtoms.includes(netWmStateFocused)) {
-        writeAtomListProperty(server, nextWin, netWmState, ATOM_ATOM, [
-          ...stateAtoms,
-          netWmStateFocused,
-        ]);
-      }
+  if (nextWin && nextTopWid > 1) {
+    const stateAtoms = readAtomListProperty(nextWin, netWmState);
+    if (!stateAtoms.includes(netWmStateFocused)) {
+      writeAtomListProperty(server, nextWin, netWmState, ATOM_ATOM, [
+        ...stateAtoms,
+        netWmStateFocused,
+      ]);
     }
   }
 }
@@ -503,13 +642,32 @@ function installFocusAndEwmhPatch(server: XServerLike): void {
   patchedFocusServers.add(server);
   ensureEwmhSupported(server);
 
+  if (typeof server.now === "function") {
+    const getMs = () =>
+      typeof performance !== "undefined" &&
+      typeof performance.now === "function"
+        ? performance.now()
+        : Date.now();
+    const startMs = getMs();
+    let lastTs = 0x1000;
+    server.now = () => {
+      const elapsed = Math.max(0, Math.floor(getMs() - startMs));
+      const candidate = (0x1000 + elapsed) >>> 0;
+      lastTs = candidate > lastTs ? candidate : (lastTs + 1) >>> 0;
+      if (lastTs === 0) {
+        lastTs = 1;
+      }
+      return lastTs;
+    };
+  }
+
   if (typeof server.handlers[42] === "function") {
     const origSetInputFocus = server.handlers[42];
     server.handlers[42] = (client: any, detail: number, body: any) => {
       const prevWid = server.focus?.wid ?? 1;
       origSetInputFocus(client, detail, body);
       const nextWid = server.focus?.wid ?? 1;
-      if (prevWid !== nextWid) {
+      if (prevWid !== nextWid || nextWid > 1) {
         syncEwmhFocusProperties(server, prevWid, nextWid);
       }
     };
@@ -646,6 +804,16 @@ function installDescendantExposePatch(server: XServerLike): void {
           : undefined;
       if (win?.mapped && (win.isViewable?.() ?? true)) {
         exposeMappedDescendants(win);
+        if (server.focus?.wid === win.id && win.eventMasks) {
+          for (const [c, mask] of win.eventMasks) {
+            if ((mask & FOCUS_CHANGE_MASK) !== 0) {
+              c.sendEvent?.(buildFocusPacket(9, NOTIFY_NONLINEAR, win.id, 0));
+              if ((mask & KEYMAP_STATE_MASK) !== 0) {
+                c.sendEvent?.(buildKeymapNotifyPacket(server.pressedKeys));
+              }
+            }
+          }
+        }
       }
     } catch {
       /* ignore lookup errors */
@@ -906,6 +1074,8 @@ export class RootlessX11Presenter {
   private readonly keycodeCache = new Map<number, number>();
   private readonly dynamicSlotToKeysym = new Map<number, number>();
   private readonly pressedKeycodes = new Set<number>();
+  private readonly cursorCache = new WeakMap<object, X11CursorCacheEntry>();
+  private readonly lastWindowCursor = new Map<number, string>();
   private dynamicKeycodeCursor = 0;
   private unicodeKeymapEnabled = true;
   private pendingFrame = 0;
@@ -914,6 +1084,10 @@ export class RootlessX11Presenter {
 
   private readonly onDamage = () => this.scheduleSync();
   private readonly onClientDisconnect = () => this.scheduleSync();
+  private readonly onCursorChangeEvent = (win?: X11WindowLike) => {
+    const top = resolveTopLevelWindow(this.server, win);
+    this.syncPointerCursor(top?.id);
+  };
 
   constructor(server: XServerLike, callbacks: RootlessX11PresenterCallbacks) {
     this.server = server;
@@ -922,8 +1096,14 @@ export class RootlessX11Presenter {
     installDescendantExposePatch(server);
     installForgetGravityResizePatch(server);
     installFocusAndEwmhPatch(server);
+    installX11CursorPatch(server, (wid) => {
+      const win = wid !== undefined ? lookupWindowSafe(server, wid) : undefined;
+      const top = resolveTopLevelWindow(server, win);
+      this.syncPointerCursor(top?.id);
+    });
     server.on("damage", this.onDamage);
     server.on("clientDisconnect", this.onClientDisconnect);
+    server.on("cursorChange", this.onCursorChangeEvent);
 
     this.scheduleSync();
   }
@@ -942,6 +1122,30 @@ export class RootlessX11Presenter {
     );
   }
 
+  private syncPointerCursor(hintTopWindowId?: number): void {
+    if (this.disposed || !this.callbacks.onCursorChange) {
+      return;
+    }
+    const pointerWin = this.server.pointerWindow?.();
+    const targetWin =
+      pointerWin && pointerWin !== this.server.root
+        ? pointerWin
+        : hintTopWindowId !== undefined
+          ? this.findTopWindow(hintTopWindowId)
+          : undefined;
+    const topWin = resolveTopLevelWindow(this.server, targetWin);
+    const topWinId = topWin?.id ?? hintTopWindowId;
+    if (topWinId === undefined) {
+      return;
+    }
+    const cursorId = resolveEffectiveWindowCursorId(this.server, targetWin);
+    const css = resolveX11CursorCss(this.server, cursorId, this.cursorCache);
+    if (this.lastWindowCursor.get(topWinId) !== css) {
+      this.lastWindowCursor.set(topWinId, css);
+      this.callbacks.onCursorChange(topWinId, css);
+    }
+  }
+
   handlePointerMove(windowId: number, localX: number, localY: number): void {
     if (this.disposed) return;
     const win = this.findTopWindow(windowId);
@@ -951,6 +1155,7 @@ export class RootlessX11Presenter {
       Math.round(ox + localX),
       Math.round(oy + localY),
     );
+    this.syncPointerCursor(windowId);
   }
 
   handlePointerButton(
@@ -1430,6 +1635,7 @@ export class RootlessX11Presenter {
     for (const oldId of [...this.windows.keys()]) {
       if (!activeIds.has(oldId)) {
         this.windows.delete(oldId);
+        this.lastWindowCursor.delete(oldId);
         this.callbacks.onWindowClose(oldId);
       }
     }
@@ -1532,15 +1738,18 @@ export class RootlessX11Presenter {
     if (typeof this.server.off === "function") {
       this.server.off("damage", this.onDamage);
       this.server.off("clientDisconnect", this.onClientDisconnect);
+      this.server.off("cursorChange", this.onCursorChangeEvent);
     } else if (typeof this.server.removeListener === "function") {
       this.server.removeListener("damage", this.onDamage);
       this.server.removeListener("clientDisconnect", this.onClientDisconnect);
+      this.server.removeListener("cursorChange", this.onCursorChangeEvent);
     }
 
     for (const id of [...this.windows.keys()]) {
       this.callbacks.onWindowClose(id);
     }
     this.windows.clear();
+    this.lastWindowCursor.clear();
     this.keycodeCache.clear();
     this.dynamicSlotToKeysym.clear();
     this.pressedKeycodes.clear();

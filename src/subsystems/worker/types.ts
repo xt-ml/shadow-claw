@@ -326,10 +326,14 @@ export interface TypingPayload {
 export interface VMStatusPayload {
   bootAttempted: boolean;
   booting: boolean;
+  diskMode?: string | null;
+  distro?: string | null;
   engine?: VMEngine;
   error: string | null;
   mode?: "ext2" | "9p" | null;
+  netMode?: string | null;
   ready: boolean;
+  releaseTag?: string | null;
 }
 
 export interface VMTerminalErrorPayload {

@@ -223,6 +223,9 @@ export const DEFAULT_VM_NETWORK_RELAY_URL = "wss://relay.widgetry.org/";
 /** Default Unkernel network mode */
 export const DEFAULT_VM_UNKERNEL_NET_MODE = "auto" as const;
 
+/** Default Unkernel guest distribution */
+export const DEFAULT_VM_UNKERNEL_DISTRO = "alpine" as const;
+
 /** Default Unkernel Wisp server URL (unconfigured by default) */
 export const DEFAULT_VM_UNKERNEL_WISP_URL = "";
 
@@ -1209,9 +1212,11 @@ export const CONFIG_KEYS = {
   VM_UNKERNEL_DATA_DISK_MODE: "vm_unkernel_data_disk_mode",
   VM_UNKERNEL_DATA_DISK_SIZE_GIB: "vm_unkernel_data_disk_size_gib",
   VM_UNKERNEL_DISK_NAMESPACE: "vm_unkernel_disk_namespace",
+  VM_UNKERNEL_DISTRO: "vm_unkernel_distro",
   VM_UNKERNEL_GATEWAY_URL: "vm_unkernel_gateway_url",
   VM_UNKERNEL_MEMORY_MIB: "vm_unkernel_memory_mib",
   VM_UNKERNEL_NET_MODE: "vm_unkernel_net_mode",
+  VM_UNKERNEL_RELEASE_TAG: "vm_unkernel_release_tag",
   VM_UNKERNEL_WISP_URL: "vm_unkernel_wisp_url",
   VM_X11_BACKDROP: "vm_x11_backdrop",
   VM_X11_ENABLED: "vm_x11_enabled",

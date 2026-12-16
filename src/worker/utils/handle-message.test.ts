@@ -141,6 +141,8 @@ describe("handleMessage.js", () => {
         mockSetVMUnkernelDataDiskSizeGiBPreference,
       setVMUnkernelDiskNamespacePreference:
         mockSetVMUnkernelDiskNamespacePreference,
+      setVMUnkernelDistroPreference: jest.fn(),
+      setVMUnkernelReleaseTagPreference: jest.fn(),
       setVMSoundEnabledPreference: mockSetVMSoundEnabledPreference,
       setVMX11EnabledPreference: mockSetVMX11EnabledPreference,
       setVMX11TransportPreference: mockSetVMX11TransportPreference,

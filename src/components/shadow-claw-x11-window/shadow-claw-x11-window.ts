@@ -45,6 +45,10 @@ import {
   shouldPreventX11BrowserShortcut,
 } from "./utils/x11-input-proxy.js";
 import { X11OnScreenKeyboard } from "./utils/x11-osk.js";
+import {
+  attachKioskHandleController,
+  type KioskHandleController,
+} from "./utils/kiosk-handle-controller.js";
 import { installX11XInput2Extension } from "./utils/x11-xinput2-extension.js";
 import { installX11XkbExtension } from "./utils/x11-xkb-extension.js";
 import { getSharedAudioHost } from "../../utils/audio.js";
@@ -162,6 +166,7 @@ interface DialogEntry {
   dialog: HTMLElement;
   surface?: HTMLDivElement;
   header?: HTMLElement;
+  stage?: HTMLDivElement;
   body?: HTMLDivElement;
   titleEl?: HTMLHeadingElement;
   canvas: HTMLCanvasElement;
@@ -200,6 +205,7 @@ interface DialogEntry {
   autoHideCleanup?: (() => void) | null;
   pillAutoHideTimer?: ReturnType<typeof setTimeout> | null;
   pillAutoHideCleanup?: (() => void) | null;
+  kioskHandleController?: KioskHandleController | null;
   audioEffectCleanup?: (() => void) | null;
   mode: WindowEntryMode;
   restoreModeAfterMinimize: "normal" | "maximized";
@@ -328,13 +334,18 @@ export class ShadowClawX11Window extends ShadowClawElement {
     return true;
   }
 
+  private focusCanvasSilently(canvas: HTMLCanvasElement): void {
+    canvas.classList.add("x11-dialog__canvas--pointer-focused");
+    canvas.focus?.({ preventScroll: true });
+  }
+
   focusKioskWindow(): void {
     const entry = Array.from(this.dialogs.values()).find(
       (candidate) => candidate.isKioskPrimary && !candidate.isPopup,
     );
     if (entry) {
       this.bringToFront(entry.dialog, entry.windowId);
-      entry.canvas.focus({ preventScroll: true });
+      this.focusCanvasSilently(entry.canvas);
     }
   }
 
@@ -398,7 +409,12 @@ export class ShadowClawX11Window extends ShadowClawElement {
     }
     entry.pillAutoHideCleanup?.();
     entry.pillAutoHideCleanup = null;
+    entry.kioskHandleController?.dispose();
+    entry.kioskHandleController = null;
     entry.kioskPill?.classList.remove("x11-kiosk-pill--autohidden");
+    entry.kioskPill?.removeAttribute("data-handle-style");
+    entry.kioskPill?.removeAttribute("data-open");
+    entry.kioskPill?.removeAttribute("data-edge");
     if (entry.pillReveal) {
       entry.pillReveal.hidden = true;
     }
@@ -636,6 +652,16 @@ export class ShadowClawX11Window extends ShadowClawElement {
     scheduleHide();
   }
 
+  private setPillButtonLabel(
+    btn: HTMLButtonElement | undefined,
+    text: string,
+  ): void {
+    const label = btn?.querySelector(".x11-kiosk-pill__label");
+    if (label) {
+      label.textContent = text;
+    }
+  }
+
   private updateEntryAudioButton(entry: DialogEntry): void {
     const buttons = [entry.audioBtn, entry.pillAudioBtn].filter(
       (b): b is HTMLButtonElement => Boolean(b),
@@ -654,6 +680,9 @@ export class ShadowClawX11Window extends ShadowClawElement {
         btn.setAttribute("aria-label", "Enable WebVM audio (click to unlock)");
         btn.title = "Click to unlock WebVM audio";
         setFloatingWindowControlIcon(btn, "audio-waiting");
+        if (btn === entry.pillAudioBtn) {
+          this.setPillButtonLabel(btn, "Unlock audio");
+        }
         continue;
       }
       if (muted) {
@@ -662,6 +691,9 @@ export class ShadowClawX11Window extends ShadowClawElement {
         btn.setAttribute("aria-label", "Unmute WebVM audio");
         btn.title = "Unmute WebVM audio";
         setFloatingWindowControlIcon(btn, "audio-muted");
+        if (btn === entry.pillAudioBtn) {
+          this.setPillButtonLabel(btn, "Unmute audio");
+        }
         continue;
       }
       btn.dataset.audioState = "unmuted";
@@ -669,6 +701,9 @@ export class ShadowClawX11Window extends ShadowClawElement {
       btn.setAttribute("aria-label", "Mute WebVM audio");
       btn.title = "Mute WebVM audio";
       setFloatingWindowControlIcon(btn, "audio-on");
+      if (btn === entry.pillAudioBtn) {
+        this.setPillButtonLabel(btn, "Mute audio");
+      }
     }
   }
 
@@ -1214,8 +1249,41 @@ export class ShadowClawX11Window extends ShadowClawElement {
       }
       if (autoHideBar) {
         this.setupAutoHide(entry, tb.autoHideDelayMs, revealOnEdge);
-      } else if (frameless && anyButtonEnabled && tb.autoHide) {
-        this.setupPillAutoHide(entry, tb.autoHideDelayMs, revealOnEdge);
+      } else if (frameless && anyButtonEnabled) {
+        const handleStyle = tb.handle ?? "notch";
+        if (handleStyle === "pill") {
+          if (entry.kioskPill) {
+            entry.kioskPill.dataset.handleStyle = "pill";
+          }
+          if (tb.autoHide) {
+            this.setupPillAutoHide(entry, tb.autoHideDelayMs, revealOnEdge);
+          } else {
+            this.teardownAutoHide(entry);
+            if (entry.kioskPill) {
+              entry.kioskPill.dataset.handleStyle = "pill";
+            }
+          }
+        } else if (
+          entry.pillReveal &&
+          entry.kioskPill &&
+          (entry.stage || entry.body)
+        ) {
+          this.teardownAutoHide(entry);
+          entry.pillReveal.hidden = false;
+          entry.kioskPill.hidden = false;
+          entry.kioskHandleController = attachKioskHandleController({
+            handleBtn: entry.pillReveal,
+            popoverEl: entry.kioskPill,
+            containerEl: entry.stage ?? entry.body!,
+            style: handleStyle,
+            initialEdge: tb.handleEdge,
+            storageKey: "shadow-claw-kiosk-handle-pos",
+            onAnnounce: (msg) => this.announceStatus(msg),
+            onRestoreCanvasFocus: () => {
+              this.focusCanvasSilently(entry.canvas);
+            },
+          });
+        }
       } else {
         this.teardownAutoHide(entry);
       }
@@ -1308,6 +1376,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
       onWindowUpdate: (info) => this.handleWindowUpdate(info),
       onWindowClose: (windowId) => this.handleWindowClose(windowId),
       getCanvasContext: (windowId) => this.dialogs.get(windowId)?.ctx ?? null,
+      onCursorChange: (windowId, cssCursor) =>
+        this.handleWindowCursorChange(windowId, cssCursor),
     });
     this.presenter.setUnicodeKeymapEnabled(this.keyboardConfig.unicodeKeymap);
     this.xdndBridge = new X11XdndBridge(server);
@@ -1498,7 +1568,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       } else {
         this.bringToFront(entry.dialog, entry.windowId);
       }
-      entry.canvas.focus?.({ preventScroll: true });
+      this.focusCanvasSilently(entry.canvas);
     }
 
     const validatePoint = (): { x: number; y: number } => {
@@ -1702,10 +1772,17 @@ export class ShadowClawX11Window extends ShadowClawElement {
     return false;
   }
 
+  private handleWindowCursorChange(windowId: number, cssCursor: string): void {
+    const entry = this.dialogs.get(windowId);
+    if (entry && !entry.isPopup) {
+      entry.canvas.style.cursor = cssCursor;
+    }
+  }
+
   private isEventInsideX11Chrome(ev: Event): boolean {
     return this.isEventInsideSelector(
       ev,
-      ".x11-osk, .x11-dialog__keys, .x11-dialog__header, .x11-kiosk-pill, .x11-dialog__drop-notice",
+      ".x11-osk, .x11-dialog__keys, .x11-dialog__header, .x11-kiosk-pill, .x11-kiosk-handle, .x11-kiosk-pill-reveal, .x11-dialog__drop-notice",
     );
   }
 
@@ -2085,6 +2162,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     this.presenter?.resizeWindow(entry.windowId, targetW, targetH);
     this.syncWindowServerPosition(entry);
     this.syncCanvasDisplayScale(entry);
+    entry.kioskHandleController?.updateLayout();
   }
 
   private updateControlButtons(entry: DialogEntry): void {
@@ -2140,6 +2218,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
         entry.pillMinBtn,
         isMin ? "restore" : "minimize",
       );
+      this.setPillButtonLabel(entry.pillMinBtn, isMin ? "Restore" : "Minimize");
       entry.pillMinBtn.classList.toggle("x11-dialog__btn--active", isMin);
     }
 
@@ -2154,6 +2233,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
         entry.pillMaxBtn,
         isMax ? "restore" : "maximize",
       );
+      this.setPillButtonLabel(entry.pillMaxBtn, isMax ? "Restore" : "Maximize");
       entry.pillMaxBtn.classList.toggle("x11-dialog__btn--active", isMax);
     }
 
@@ -2167,6 +2247,10 @@ export class ShadowClawX11Window extends ShadowClawElement {
       setFloatingWindowControlIcon(
         entry.pillFsBtn,
         isFs ? "exit-fullscreen" : "fullscreen",
+      );
+      this.setPillButtonLabel(
+        entry.pillFsBtn,
+        isFs ? "Exit full screen" : "Full screen",
       );
       entry.pillFsBtn.classList.toggle("x11-dialog__btn--active", isFs);
     }
@@ -2285,6 +2369,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     onFocusRaise: () => void;
     onEscapeFullscreen?: () => boolean;
     shouldFocusCanvas?: () => boolean;
+    shouldInterceptPointerDown?: () => boolean;
   }): () => void {
     const {
       windowId,
@@ -2292,6 +2377,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       onFocusRaise,
       onEscapeFullscreen,
       shouldFocusCanvas,
+      shouldInterceptPointerDown,
     } = options;
     let activeCanvasPointer: { pointerId: number; button: number } | null =
       null;
@@ -2325,6 +2411,11 @@ export class ShadowClawX11Window extends ShadowClawElement {
         return;
       }
       if (!activeCanvasPointer && ev.isPrimary === false) {
+        return;
+      }
+      if (shouldInterceptPointerDown?.()) {
+        ev.preventDefault();
+        ev.stopPropagation();
         return;
       }
       ev.preventDefault();
@@ -2645,7 +2736,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     exitBtn.dataset.action = "kiosk-exit";
     exitBtn.setAttribute("aria-label", "Open ShadowClaw");
     exitBtn.title = "Open ShadowClaw";
-    setFloatingWindowControlIcon(exitBtn, "restore");
+    setFloatingWindowControlIcon(exitBtn, "kiosk-exit");
     exitBtn.hidden = true;
 
     controls.append(
@@ -2669,7 +2760,15 @@ export class ShadowClawX11Window extends ShadowClawElement {
 
     const kioskPill = document.createElement("div");
     kioskPill.className = "x11-kiosk-pill";
+    kioskPill.id = `x11-kiosk-controls-${info.id}`;
     kioskPill.hidden = true;
+
+    const addPillLabel = (btn: HTMLButtonElement, text: string) => {
+      const span = document.createElement("span");
+      span.className = "x11-kiosk-pill__label";
+      span.textContent = text;
+      btn.appendChild(span);
+    };
 
     const pillImportBtn = document.createElement("button");
     pillImportBtn.type = "button";
@@ -2678,6 +2777,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     pillImportBtn.setAttribute("aria-label", "Import file into X11 window");
     pillImportBtn.title = "Import file";
     setFloatingWindowControlIcon(pillImportBtn, "import");
+    addPillLabel(pillImportBtn, "Import file");
     pillImportBtn.hidden = true;
 
     const pillKeyboardBtn = document.createElement("button");
@@ -2688,12 +2788,14 @@ export class ShadowClawX11Window extends ShadowClawElement {
     pillKeyboardBtn.setAttribute("aria-pressed", "false");
     pillKeyboardBtn.title = "Virtual keyboard";
     setFloatingWindowControlIcon(pillKeyboardBtn, "keyboard");
+    addPillLabel(pillKeyboardBtn, "Keyboard");
     pillKeyboardBtn.hidden = true;
 
     const pillAudioBtn = document.createElement("button");
     pillAudioBtn.type = "button";
     pillAudioBtn.className = "x11-kiosk-pill__btn";
     pillAudioBtn.dataset.action = "kiosk-audio";
+    addPillLabel(pillAudioBtn, "Audio");
     pillAudioBtn.hidden = true;
 
     const pillMinBtn = document.createElement("button");
@@ -2704,6 +2806,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     pillMinBtn.setAttribute("aria-pressed", "false");
     pillMinBtn.title = "Minimize";
     setFloatingWindowControlIcon(pillMinBtn, "minimize");
+    addPillLabel(pillMinBtn, "Minimize");
     pillMinBtn.hidden = true;
 
     const pillMaxBtn = document.createElement("button");
@@ -2714,6 +2817,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     pillMaxBtn.setAttribute("aria-pressed", "true");
     pillMaxBtn.title = "Restore";
     setFloatingWindowControlIcon(pillMaxBtn, "restore");
+    addPillLabel(pillMaxBtn, "Restore");
     pillMaxBtn.hidden = true;
 
     const kioskFsBtn = document.createElement("button");
@@ -2724,6 +2828,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     kioskFsBtn.setAttribute("aria-pressed", "false");
     kioskFsBtn.title = "Full Screen";
     setFloatingWindowControlIcon(kioskFsBtn, "fullscreen");
+    addPillLabel(kioskFsBtn, "Full screen");
 
     const pillCloseBtn = document.createElement("button");
     pillCloseBtn.type = "button";
@@ -2732,6 +2837,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     pillCloseBtn.setAttribute("aria-label", "Close window");
     pillCloseBtn.title = "Close";
     setFloatingWindowControlIcon(pillCloseBtn, "close");
+    addPillLabel(pillCloseBtn, "Close");
     pillCloseBtn.hidden = true;
 
     const kioskExitBtn = document.createElement("button");
@@ -2740,13 +2846,38 @@ export class ShadowClawX11Window extends ShadowClawElement {
     kioskExitBtn.dataset.action = "kiosk-exit";
     kioskExitBtn.setAttribute("aria-label", "Open ShadowClaw");
     kioskExitBtn.title = "Open ShadowClaw";
-    setFloatingWindowControlIcon(kioskExitBtn, "restore");
+    setFloatingWindowControlIcon(kioskExitBtn, "kiosk-exit");
+    addPillLabel(kioskExitBtn, "Open ShadowClaw");
 
     const pillReveal = document.createElement("button");
     pillReveal.type = "button";
-    pillReveal.className = "x11-kiosk-pill-reveal";
+    pillReveal.className = "x11-kiosk-pill-reveal x11-kiosk-handle";
     pillReveal.setAttribute("aria-label", "Show window controls");
-    pillReveal.title = "Show window controls";
+    pillReveal.title = "Window controls (drag to move)";
+    const handleGrip = document.createElement("span");
+    handleGrip.className = "x11-kiosk-handle__grip";
+    handleGrip.setAttribute("aria-hidden", "true");
+    const handleChevron = document.createElementNS(
+      "http://www.w3.org/2000/svg",
+      "svg",
+    );
+    handleChevron.setAttribute("class", "x11-kiosk-handle__chevron");
+    handleChevron.setAttribute("viewBox", "0 0 12 12");
+    handleChevron.setAttribute("width", "12");
+    handleChevron.setAttribute("height", "12");
+    handleChevron.setAttribute("fill", "none");
+    handleChevron.setAttribute("stroke", "currentColor");
+    handleChevron.setAttribute("stroke-width", "1.6");
+    handleChevron.setAttribute("stroke-linecap", "round");
+    handleChevron.setAttribute("stroke-linejoin", "round");
+    handleChevron.setAttribute("aria-hidden", "true");
+    const chevronPath = document.createElementNS(
+      "http://www.w3.org/2000/svg",
+      "path",
+    );
+    chevronPath.setAttribute("d", "M2.5 4.5L6 8L9.5 4.5");
+    handleChevron.appendChild(chevronPath);
+    pillReveal.append(handleGrip, handleChevron);
     pillReveal.hidden = true;
 
     kioskPill.append(
@@ -2759,7 +2890,9 @@ export class ShadowClawX11Window extends ShadowClawElement {
       pillCloseBtn,
       kioskExitBtn,
     );
-    body.append(pillReveal, kioskPill);
+
+    const stage = document.createElement("div");
+    stage.className = "x11-dialog__stage";
 
     const dropOverlay = document.createElement("div");
     dropOverlay.className = "x11-dialog__drop-overlay";
@@ -2799,7 +2932,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
     surface.className = "x11-dialog__surface";
 
     body.append(canvas, dropOverlay, dropNotice, fileInput);
-    surface.append(revealZone, header, body);
+    stage.append(body, pillReveal, kioskPill);
+    surface.append(revealZone, header, stage);
     dialog.appendChild(surface);
 
     const resizeHandles: Array<{
@@ -2826,6 +2960,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       dialog,
       surface,
       header,
+      stage,
       body,
       titleEl,
       canvas,
@@ -2909,7 +3044,14 @@ export class ShadowClawX11Window extends ShadowClawElement {
     importBtn.hidden = !showImport;
     keyboardBtn.hidden = !showKeyboard;
 
-    const onDialogPointerDown = () => {
+    const onDialogPointerDown = (ev: PointerEvent) => {
+      if (
+        entry.kioskHandleController?.isOpen() &&
+        !this.isEventInsideX11Chrome(ev) &&
+        !this.isEventInsideX11Canvas(ev)
+      ) {
+        entry.kioskHandleController.close({ restoreFocus: "none" });
+      }
       this.bringToFront(dialog, info.id);
     };
 
@@ -3318,6 +3460,13 @@ export class ShadowClawX11Window extends ShadowClawElement {
       canvas,
       onFocusRaise: () => this.bringToFront(dialog, info.id),
       shouldFocusCanvas: () => !entry.oskArmed,
+      shouldInterceptPointerDown: () => {
+        if (entry.kioskHandleController?.isOpen()) {
+          entry.kioskHandleController.close({ restoreFocus: "canvas" });
+          return true;
+        }
+        return false;
+      },
       onEscapeFullscreen: () => {
         if (entry.mode === "fullscreen" && !entry.nativeFullscreenActive) {
           this.setWindowMode(entry, entry.restoreModeAfterFullscreen);
@@ -3366,6 +3515,33 @@ export class ShadowClawX11Window extends ShadowClawElement {
 
     const onKeyboardClick = () => {
       this.toggleEntryKeyboard(entry);
+    };
+
+    const onPillImportClick = () => {
+      onImportClick();
+      entry.kioskHandleController?.close({ restoreFocus: "none" });
+    };
+    const onPillKeyboardClick = () => {
+      const armed = this.toggleEntryKeyboard(entry);
+      if (armed) {
+        entry.kioskHandleController?.close({ restoreFocus: "none" });
+      }
+    };
+    const onPillMinClick = () => {
+      onMinClick();
+      entry.kioskHandleController?.close({ restoreFocus: "none" });
+    };
+    const onPillFsClick = () => {
+      onFsClick();
+      entry.kioskHandleController?.close({ restoreFocus: "none" });
+    };
+    const onPillCloseClick = () => {
+      onCloseClick();
+      entry.kioskHandleController?.close({ restoreFocus: "none" });
+    };
+    const onPillExitClick = () => {
+      onKioskExitClick();
+      entry.kioskHandleController?.close({ restoreFocus: "none" });
     };
 
     const onFileInputChange = () => {
@@ -3542,22 +3718,22 @@ export class ShadowClawX11Window extends ShadowClawElement {
     dialog.addEventListener("dragleave", onDragLeave as EventListener);
     dialog.addEventListener("drop", onDrop as EventListener);
     importBtn.addEventListener("click", onImportClick);
-    pillImportBtn.addEventListener("click", onImportClick);
+    pillImportBtn.addEventListener("click", onPillImportClick);
     keyboardBtn.addEventListener("click", onKeyboardClick);
-    pillKeyboardBtn.addEventListener("click", onKeyboardClick);
+    pillKeyboardBtn.addEventListener("click", onPillKeyboardClick);
     fileInput.addEventListener("change", onFileInputChange);
     audioBtn.addEventListener("click", onAudioClick);
     pillAudioBtn.addEventListener("click", onAudioClick);
     minBtn.addEventListener("click", onMinClick);
-    pillMinBtn.addEventListener("click", onMinClick);
+    pillMinBtn.addEventListener("click", onPillMinClick);
     maxBtn.addEventListener("click", onMaxClick);
     pillMaxBtn.addEventListener("click", onMaxClick);
     fsBtn.addEventListener("click", onFsClick);
-    kioskFsBtn.addEventListener("click", onFsClick);
+    kioskFsBtn.addEventListener("click", onPillFsClick);
     closeBtn.addEventListener("click", onCloseClick);
-    pillCloseBtn.addEventListener("click", onCloseClick);
+    pillCloseBtn.addEventListener("click", onPillCloseClick);
     exitBtn.addEventListener("click", onKioskExitClick);
-    kioskExitBtn.addEventListener("click", onKioskExitClick);
+    kioskExitBtn.addEventListener("click", onPillExitClick);
     header.addEventListener("pointerdown", onHeaderPointerDown);
     header.addEventListener("pointermove", onHeaderPointerMove);
     header.addEventListener("pointerup", onHeaderPointerUp);
@@ -3618,22 +3794,22 @@ export class ShadowClawX11Window extends ShadowClawElement {
       dialog.removeEventListener("dragleave", onDragLeave as EventListener);
       dialog.removeEventListener("drop", onDrop as EventListener);
       importBtn.removeEventListener("click", onImportClick);
-      pillImportBtn.removeEventListener("click", onImportClick);
+      pillImportBtn.removeEventListener("click", onPillImportClick);
       keyboardBtn.removeEventListener("click", onKeyboardClick);
-      pillKeyboardBtn.removeEventListener("click", onKeyboardClick);
+      pillKeyboardBtn.removeEventListener("click", onPillKeyboardClick);
       fileInput.removeEventListener("change", onFileInputChange);
       audioBtn.removeEventListener("click", onAudioClick);
       pillAudioBtn.removeEventListener("click", onAudioClick);
       minBtn.removeEventListener("click", onMinClick);
-      pillMinBtn.removeEventListener("click", onMinClick);
+      pillMinBtn.removeEventListener("click", onPillMinClick);
       maxBtn.removeEventListener("click", onMaxClick);
       pillMaxBtn.removeEventListener("click", onMaxClick);
       fsBtn.removeEventListener("click", onFsClick);
-      kioskFsBtn.removeEventListener("click", onFsClick);
+      kioskFsBtn.removeEventListener("click", onPillFsClick);
       closeBtn.removeEventListener("click", onCloseClick);
-      pillCloseBtn.removeEventListener("click", onCloseClick);
+      pillCloseBtn.removeEventListener("click", onPillCloseClick);
       exitBtn.removeEventListener("click", onKioskExitClick);
-      kioskExitBtn.removeEventListener("click", onKioskExitClick);
+      kioskExitBtn.removeEventListener("click", onPillExitClick);
       header.removeEventListener("pointerdown", onHeaderPointerDown);
       header.removeEventListener("pointermove", onHeaderPointerMove);
       header.removeEventListener("pointerup", onHeaderPointerUp);
@@ -3779,7 +3955,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
         if (nextEntry.oskArmed) {
           nextEntry.inputProxy?.focus();
         } else {
-          nextEntry.canvas.focus?.({ preventScroll: true });
+          this.focusCanvasSilently(nextEntry.canvas);
         }
       }
     } else if (!entry.isPopup) {

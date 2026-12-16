@@ -576,11 +576,15 @@ describe("config.js", () => {
       expect(CONFIG_KEYS.VM_UNKERNEL_DATA_DISK_SIZE_GIB).toBe(
         "vm_unkernel_data_disk_size_gib",
       );
+      expect(CONFIG_KEYS.VM_UNKERNEL_DISTRO).toBe("vm_unkernel_distro");
       expect(CONFIG_KEYS.VM_UNKERNEL_GATEWAY_URL).toBe(
         "vm_unkernel_gateway_url",
       );
       expect(CONFIG_KEYS.VM_UNKERNEL_MEMORY_MIB).toBe("vm_unkernel_memory_mib");
       expect(CONFIG_KEYS.VM_UNKERNEL_NET_MODE).toBe("vm_unkernel_net_mode");
+      expect(CONFIG_KEYS.VM_UNKERNEL_RELEASE_TAG).toBe(
+        "vm_unkernel_release_tag",
+      );
       expect(CONFIG_KEYS.VM_UNKERNEL_WISP_URL).toBe("vm_unkernel_wisp_url");
       expect(CONFIG_KEYS.VM_SOUND_ENABLED).toBe("vm_sound_enabled");
       expect(DEFAULT_VM_SOUND_ENABLED).toBe(true);

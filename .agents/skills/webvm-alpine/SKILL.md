@@ -14,17 +14,17 @@ Use this workflow whenever running non-trivial shell tasks, installing packages,
 
 Always call `vm_status` before assuming Linux binaries, `apk`, or X11 are available. Do **not** probe blindly with failing shell commands.
 
-- `runtime === "unkernel"` (`arch: "aarch64"`, `distro: "alpine"`): Full Alpine Linux v3.24 running on Unkernel Wasm. First `bash` call boots it on demand when `bootMode` is `"auto"`.
+- `runtime === "unkernel"` (`arch: "aarch64"`, `distro: "alpine"` by default or `"debian"` when selected/configured): Linux running on Unkernel Wasm. First `bash` call boots it on demand when `bootMode` is `"auto"`.
 - `runtime === "v86"` (`arch: "x86"`, `distro: "alpine"`): Compatibility x86 Alpine VM without Unkernel X11 forwarding (`x11.enabled: false`).
 - `runtime === "just-bash"` (`arch: "js-sandbox"`): Lightweight JS POSIX shell emulator (no `apk`, `python`, `node`, `git`, or X11). Check `vm_status.error` if WebVM failed to boot.
 - `runtime === "headless"` (`arch: "host"`): Host-native OS shell under `shadow-claw agent`.
 
-## 2. Package Management (`aarch64` / musl)
+## 2. Package Management (`aarch64`)
 
-Inside Unkernel Alpine Linux:
+Match commands to `vm_status.distro`:
 
-- Use `apk add --no-cache <pkg>` (never `apt` or `apt-get`).
-- Notice the architecture is **aarch64** with **musl libc** — prebuilt glibc x86_64 binaries will not run natively.
+- **`distro === "alpine"` (Default — `musl` libc):** Use `apk add --no-cache <pkg>` (never `apt` or `apt-get`). Note the architecture is **aarch64** with **musl libc** — prebuilt glibc binaries will not run natively.
+- **`distro === "debian"` (`glibc`):** Use `apt-get update && apt-get install -y <pkg>` (never `apk`). Requires a Wisp or Gateway network connection when fetching Debian apt packages.
 - Networking is **default-deny**: if `allowFullInternetAccess` is `false` (`netMode: "offline"`), `apk` and outbound network calls cannot reach the internet. Inform the user to enable **Settings -> Networking -> Allow full internet access** if packages are required.
 - In zero-server `packages` mode, `community` repository packages require enabling community repos first:
 

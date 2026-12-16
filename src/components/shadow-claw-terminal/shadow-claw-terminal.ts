@@ -921,6 +921,18 @@ export class ShadowClawTerminal extends ShadowClawElement {
     scheduleHide();
   }
 
+  resolveDistroLabel(status?: VMStatusPayload): string {
+    const effective = status ?? this.vmStatus;
+    if (effective?.engine === "v86") {
+      return "Alpine";
+    }
+    return effective?.distro === "debian" ? "Debian" : "Alpine";
+  }
+
+  getDefaultConsoleTitle(status?: VMStatusPayload): string {
+    return `${this.resolveDistroLabel(status)} Console`;
+  }
+
   setKioskMode(
     enabled: boolean,
     options: {
@@ -949,7 +961,7 @@ export class ShadowClawTerminal extends ShadowClawElement {
         this.removeAttribute("data-kiosk-frameless");
       }
       if (titleEl) {
-        titleEl.textContent = tb.title || "Alpine Console";
+        titleEl.textContent = tb.title || this.getDefaultConsoleTitle();
       }
       if (revealZone) {
         revealZone.hidden = tb.mode !== "auto-hide";
@@ -968,7 +980,7 @@ export class ShadowClawTerminal extends ShadowClawElement {
       this.removeAttribute("data-kiosk-frameless");
       this.removeAttribute("data-kiosk-titlebar");
       if (titleEl) {
-        titleEl.textContent = "Alpine Console";
+        titleEl.textContent = this.getDefaultConsoleTitle();
       }
       if (revealZone) {
         revealZone.hidden = true;
@@ -2183,13 +2195,21 @@ export class ShadowClawTerminal extends ShadowClawElement {
         : status.engine === "unkernel"
           ? "Unkernel"
           : "";
+    const distroLabel = this.resolveDistroLabel(status);
+    const titleEl = root.querySelector("#terminal-window-title");
+    const customKioskTitle = this.kioskModeEnabled
+      ? this.resolveEffectiveTitlebar().title
+      : "";
+    if (titleEl instanceof HTMLElement && !customKioskTitle) {
+      titleEl.textContent = this.getDefaultConsoleTitle(status);
+    }
 
     if (status.ready) {
       statusEl.dataset.state = "ready";
       statusEl.textContent = this.connectedToWorkerTerminal
         ? engineLabel
-          ? `Connected to Alpine WebVM (${engineLabel})`
-          : "Connected to Alpine WebVM"
+          ? `Connected to ${distroLabel} WebVM (${engineLabel})`
+          : `Connected to ${distroLabel} WebVM`
         : "WebVM ready. Connecting terminal...";
     } else if (status.error) {
       statusEl.dataset.state = "error";

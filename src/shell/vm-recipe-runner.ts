@@ -8,6 +8,7 @@ import {
   computeWebVMRecipeHash,
   hasCustomApkRepositories,
   normalizeWebVMRecipe,
+  resolveWebVMRecipesDistro,
   type NormalizedSiteConfigWebVM,
   type NormalizedWebVMRecipe,
   type WebVMNetMode,
@@ -15,6 +16,7 @@ import {
   type WebVMRecipeFile,
   type WebVMRecipeStateRecord,
 } from "../utils/webvm-config.js";
+import type { UnkernelDistro } from "./unkernel-assets.js";
 import { ALPINE_PACKAGES_HTTP_REWRITE_CMD } from "./unkernel-vm.js";
 import {
   bootVM as _defaultBootVM,
@@ -22,6 +24,7 @@ import {
   getVMBootModePreference as _defaultGetBootMode,
   getVMStatus as _defaultGetVMStatus,
   setVMBootModePreference as _defaultSetBootMode,
+  setVMProvisionDistroOverride as _defaultSetProvisionDistroOverride,
   setVMProvisionNetworkOverride as _defaultSetProvisionNetworkOverride,
   shutdownVM as _defaultShutdownVM,
   syncVMDataDisk as _defaultSyncVMDataDisk,
@@ -56,6 +59,7 @@ export interface VMKioskStagePayload {
 export interface WebVMKioskRunnerDeps {
   getBootMode: () => VMBootMode;
   setBootMode: (mode: VMBootMode) => void;
+  setDistroOverride?: (distro: UnkernelDistro | null) => void;
   setProvisionNetworkOverride: (
     override: {
       allowFullInternetAccess?: boolean;
@@ -360,6 +364,7 @@ function createDefaultDeps(db?: ShadowClawDatabase): WebVMKioskRunnerDeps {
   return {
     getBootMode: _defaultGetBootMode,
     setBootMode: _defaultSetBootMode,
+    setDistroOverride: (distro) => _defaultSetProvisionDistroOverride(distro),
     setProvisionNetworkOverride: (ov) =>
       _defaultSetProvisionNetworkOverride(ov),
     bootVM: _defaultBootVM,
@@ -524,6 +529,7 @@ async function provisionRecipes(
   timeoutSec: number,
   onStage: (event: VMKioskStagePayload) => void,
   signal?: AbortSignal,
+  recipeDistro: UnkernelDistro = "alpine",
 ): Promise<void> {
   let guestArch = "aarch64";
   try {
@@ -607,7 +613,10 @@ async function provisionRecipes(
     }
 
     const hasCustomRepos = hasCustomApkRepositories(recipe.repositories);
-    if (recipe.packages.apk.length > 0 || hasCustomRepos) {
+    if (
+      recipe.packages.apk.length > 0 ||
+      (recipeDistro === "alpine" && hasCustomRepos)
+    ) {
       const activeNetMode = deps.getVMStatus().netMode;
       const rewriteDlCdnToHttp = !activeNetMode || activeNetMode === "packages";
       const prepRepoCmd = buildConfigureApkRepositoriesCommand(
@@ -645,6 +654,26 @@ sc_run_root apk add --no-cache ${pkgList}`;
       if (apkRes.exitCode !== 0) {
         throw new Error(
           `Failed installing Alpine packages (${recipe.packages.apk.join(", ")}): ${apkRes.timedOut ? `command timed out after ${timeoutSec}s` : (apkRes.stderr || apkRes.stdout).trim() || `exit code ${apkRes.exitCode}`}`,
+        );
+      }
+    }
+
+    if (recipe.packages.apt.length > 0) {
+      onStage({
+        stage: "provisioning",
+        recipeId: recipe.id,
+        message: `Downloading and installing Debian packages for ${recipe.name}... This may take several minutes on first start.`,
+      });
+      const pkgList = recipe.packages.apt.map(shellQuote).join(" ");
+      const aptCmd = `${buildRootRunHelper()}
+DEBIAN_FRONTEND=noninteractive sc_run_root apt-get update && DEBIAN_FRONTEND=noninteractive sc_run_root apt-get install -y --no-install-recommends ${pkgList}`;
+      const aptRes = await executeWithLog(
+        aptCmd,
+        `apt-get update && apt-get install -y --no-install-recommends ${pkgList}`,
+      );
+      if (aptRes.exitCode !== 0) {
+        throw new Error(
+          `Failed installing Debian packages (${recipe.packages.apt.join(", ")}): ${aptRes.timedOut ? `command timed out after ${timeoutSec}s` : (aptRes.stderr || aptRes.stdout).trim() || `exit code ${aptRes.exitCode}`}`,
         );
       }
     }
@@ -764,6 +793,11 @@ export async function runWebVMKioskPipeline(
       deps,
       options.signal,
     );
+    const recipeDistro = resolveWebVMRecipesDistro(recipes);
+    const distroLabel =
+      recipeDistro === "debian" ? "Debian Linux" : "Alpine Linux";
+    deps.setDistroOverride?.(recipeDistro);
+
     const healthcheckTimeouts = recipes
       .map((recipe) => recipe.healthcheck?.timeoutMs)
       .filter(
@@ -792,7 +826,7 @@ export async function runWebVMKioskPipeline(
         deps.setProvisionNetworkOverride(null);
         emitStage({
           stage: "booting",
-          message: "Booting Alpine Linux WebVM...",
+          message: `Booting ${distroLabel} WebVM...`,
         });
         await deps.bootVM();
       }
@@ -828,14 +862,19 @@ export async function runWebVMKioskPipeline(
     );
     const hasProvisionWork = recipes.some(
       (r) =>
-        r.packages.apk.length > 0 || r.files.length > 0 || r.setup.length > 0,
+        r.packages.apk.length > 0 ||
+        r.packages.apt.length > 0 ||
+        r.files.length > 0 ||
+        r.setup.length > 0,
     );
     const needsInitialProvision =
       Boolean(options.forceReprovision) ||
       (hasProvisionWork &&
         (!storedState ||
           storedState.hash !== recipeHash ||
-          storedState.engine !== options.config.runtime.engine));
+          storedState.engine !== options.config.runtime.engine ||
+          (storedState.distro !== undefined &&
+            storedState.distro !== recipeDistro)));
 
     const bootWithNetwork = async (useProvisionNet: boolean, label: string) => {
       if (useProvisionNet) {
@@ -873,8 +912,8 @@ export async function runWebVMKioskPipeline(
     let status = await bootWithNetwork(
       needsInitialProvision,
       needsInitialProvision
-        ? "Booting Alpine Linux for initial provisioning..."
-        : "Booting Alpine Linux WebVM...",
+        ? `Booting ${distroLabel} for initial provisioning...`
+        : `Booting ${distroLabel} WebVM...`,
     );
 
     if (needsInitialProvision) {
@@ -884,6 +923,7 @@ export async function runWebVMKioskPipeline(
         timeoutSec,
         emitStage,
         options.signal,
+        recipeDistro,
       );
       provisioned = true;
 
@@ -906,6 +946,7 @@ export async function runWebVMKioskPipeline(
           appliedAt: new Date().toISOString(),
           recipeIds: recipes.map((r) => r.id),
           engine: options.config.runtime.engine,
+          distro: recipeDistro,
           ...(options.config.storage.diskNamespace
             ? { diskNamespace: options.config.storage.diskNamespace }
             : {}),
@@ -947,6 +988,7 @@ export async function runWebVMKioskPipeline(
           timeoutSec,
           emitStage,
           options.signal,
+          recipeDistro,
         );
         provisioned = true;
 
@@ -974,6 +1016,7 @@ export async function runWebVMKioskPipeline(
             appliedAt: new Date().toISOString(),
             recipeIds: recipes.map((r) => r.id),
             engine: options.config.runtime.engine,
+            distro: recipeDistro,
             ...(options.config.storage.diskNamespace
               ? { diskNamespace: options.config.storage.diskNamespace }
               : {}),

@@ -20,9 +20,11 @@ import {
   setVMUnkernelDataDiskModePreference,
   setVMUnkernelDataDiskSizeGiBPreference,
   setVMUnkernelDiskNamespacePreference,
+  setVMUnkernelDistroPreference,
   setVMUnkernelGatewayUrlPreference,
   setVMUnkernelMemoryMiBPreference,
   setVMUnkernelNetModePreference,
+  setVMUnkernelReleaseTagPreference,
   setVMUnkernelWispUrlPreference,
   setVMSoundEnabledPreference,
   setVMX11EnabledPreference,
@@ -413,6 +415,16 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
     "unkernelAssetBaseUrl",
   );
 
+  const hasUnkernelReleaseTag = Object.prototype.hasOwnProperty.call(
+    payload || {},
+    "unkernelReleaseTag",
+  );
+
+  const hasUnkernelDistro = Object.prototype.hasOwnProperty.call(
+    payload || {},
+    "unkernelDistro",
+  );
+
   const hasAllowFullInternetAccess = Object.prototype.hasOwnProperty.call(
     payload || {},
     "allowFullInternetAccess",
@@ -474,6 +486,8 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
     hasBootHost ||
     hasNetworkRelayUrl ||
     hasUnkernelAssetBaseUrl ||
+    hasUnkernelReleaseTag ||
+    hasUnkernelDistro ||
     hasAllowFullInternetAccess ||
     hasUnkernelNetMode ||
     hasUnkernelWispUrl ||
@@ -496,6 +510,14 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
 
     if (hasUnkernelAssetBaseUrl) {
       setVMUnkernelAssetBaseUrlPreference(payload?.unkernelAssetBaseUrl);
+    }
+
+    if (hasUnkernelReleaseTag) {
+      setVMUnkernelReleaseTagPreference?.(payload?.unkernelReleaseTag);
+    }
+
+    if (hasUnkernelDistro) {
+      setVMUnkernelDistroPreference?.(payload?.unkernelDistro);
     }
 
     if (hasBootHost) {

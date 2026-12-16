@@ -73,7 +73,7 @@ module.exports = {
         if (
           url.pathname.startsWith("/assets/v86.9pfs/") ||
           url.pathname.startsWith("/assets/unkernel/") ||
-          url.pathname.startsWith("/assets/v0.3.0-261130-3ef745b/") ||
+          /^\/assets\/v\d+\.\d+\.\d+[^/]*\//.test(url.pathname) ||
           url.pathname.startsWith("/unkernel/assets/")
         ) {
           return false;
@@ -192,7 +192,7 @@ module.exports = {
         if (
           url.pathname.startsWith("/assets/v86.9pfs/") ||
           url.pathname.startsWith("/assets/unkernel/") ||
-          url.pathname.startsWith("/assets/v0.3.0-261130-3ef745b/") ||
+          /^\/assets\/v\d+\.\d+\.\d+[^/]*\//.test(url.pathname) ||
           url.pathname.startsWith("/unkernel/assets/")
           //   || url.pathname.startsWith("/assets/v86.ext2/")
         ) {

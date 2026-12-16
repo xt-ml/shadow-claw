@@ -275,6 +275,7 @@ describe("kiosk-controller", () => {
     x11Host.listWindows = () => [
       { windowId: 1, title: "xeyes", mode: "maximized" },
     ];
+    x11Host.focusKioskWindow = jest.fn();
     shadow.appendChild(x11Host);
     x11Host.dispatchEvent(
       new CustomEvent("shadow-claw-x11-windows-change", {
@@ -284,6 +285,49 @@ describe("kiosk-controller", () => {
     );
 
     expect(overlay.hidden).toBe(true);
+    expect(x11Host.focusKioskWindow).toHaveBeenCalledTimes(1);
+    cleanup();
+  });
+
+  it("focuses the kiosk X11 window when ready stage arrives after window already mapped", () => {
+    const { host, shadow } = buildShadowDom();
+    const events = createEventBus();
+    const webvmConfig = normalizeSiteConfigWebVM({
+      webvm: {
+        enabled: true,
+        mode: "kiosk",
+        kiosk: { readyWhen: "x11-window", allowExit: true },
+      },
+    })!;
+    const x11Host = document.createElement("shadow-claw-x11-window") as any;
+    x11Host.listWindows = () => [
+      { windowId: 1, title: "LibreOffice", mode: "maximized" },
+    ];
+    x11Host.focusKioskWindow = jest.fn();
+    shadow.appendChild(x11Host);
+
+    const cleanup = setupKioskController({
+      host,
+      shadowRoot: shadow,
+      orchestrator: { events },
+      orchestratorStore: {
+        kioskActive: true,
+        webvmConfig,
+        startWebVMKiosk: jest.fn(async () => {}),
+        relaunchWebVMKiosk: jest.fn(async () => {}),
+        setKioskActive: jest.fn(),
+      },
+    });
+
+    events.emit("vm-kiosk-stage", {
+      stage: "ready",
+      message: "Ready",
+    });
+
+    expect(
+      (shadow.querySelector(".kiosk-boot-overlay") as HTMLElement).hidden,
+    ).toBe(true);
+    expect(x11Host.focusKioskWindow).toHaveBeenCalledTimes(1);
     cleanup();
   });
 

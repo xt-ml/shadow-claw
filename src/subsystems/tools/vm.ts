@@ -4,7 +4,7 @@ export const vm_status: ToolDefinition = {
   name: "vm_status",
   description:
     "Inspect the current shell and WebVM execution environment without booting the VM or mutating state. " +
-    "Reports whether bash currently executes in Unkernel (Alpine Linux aarch64), v86 (Alpine Linux x86), " +
+    "Reports whether bash currently executes in Unkernel (Alpine or Debian Linux aarch64), v86 (Alpine Linux x86), " +
     "the JavaScript shell emulator (just-bash), or host-native headless mode, along with VM readiness, " +
     "workspace path, network/internet access, disk persistence, and X11 GUI forwarding configuration.",
   input_schema: {

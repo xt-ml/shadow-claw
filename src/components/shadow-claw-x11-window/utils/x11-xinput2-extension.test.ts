@@ -582,4 +582,37 @@ describe("x11-xinput2-extension", () => {
 
     client.close();
   });
+
+  it("updates window cursor and emits cursorChange on XI_CHANGE_CURSOR", async () => {
+    const server = new XServer({ width: 800, height: 600 });
+    installX11XInput2Extension(server);
+
+    const client = createX11TestClient(server);
+    const { rootId, baseId } = await client.connect();
+    const xi = await client.queryExtension("XInputExtension");
+
+    const winId = baseId + 1;
+    const cursorId = baseId + 2;
+    client.sendReq(1, 24, [winId, rootId, 0, (100 << 16) | 100, 0, 0, 0]);
+    await new Promise((r) => setTimeout(r, 20));
+
+    const cursorChanges: any[] = [];
+    server.on("cursorChange", (w: any) => cursorChanges.push(w));
+
+    // xXIChangeCursorReq: win(4) + cursor(4) + deviceid(2) + pad(2)
+    const body = new Uint8Array(12);
+    const dv = new DataView(body.buffer);
+    dv.setUint32(0, winId, true);
+    dv.setUint32(4, cursorId, true);
+    dv.setUint16(8, 2, true);
+    client.sendReqBytes(xi.majorOpcode, 42, body);
+    await new Promise((r) => setTimeout(r, 20));
+
+    const win = server.resources.get(winId);
+    expect(win.cursor).toBe(cursorId);
+    expect(cursorChanges).toHaveLength(1);
+    expect(cursorChanges[0]).toBe(win);
+
+    client.close();
+  });
 });

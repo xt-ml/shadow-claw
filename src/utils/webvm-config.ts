@@ -11,6 +11,8 @@ export type WebVMKioskSurface = "x11" | "terminal" | "web";
 export type WebVMKioskChrome = "window" | "frameless";
 export type WebVMKioskTitlebarMode = "visible" | "hidden" | "auto-hide";
 export type WebVMKioskTitlebarRevealMode = "edge" | "click";
+export type WebVMKioskHandleStyle = "notch" | "floating" | "pill";
+export type WebVMKioskHandleEdge = "top" | "bottom" | "left" | "right";
 export type WebVMKioskTitlebarButton =
   | "audio"
   | "minimize"
@@ -142,6 +144,8 @@ export interface SiteConfigWebVMKioskTitlebar {
   autoHideDelayMs?: number;
   revealOn?: WebVMKioskTitlebarRevealMode;
   revealOnEdge?: boolean;
+  handle?: WebVMKioskHandleStyle;
+  handleEdge?: WebVMKioskHandleEdge;
   title?: string;
   buttons?: WebVMKioskTitlebarButton[] | WebVMKioskTitlebarButtonsConfig;
 }
@@ -163,6 +167,8 @@ export interface NormalizedWebVMKioskTitlebar {
   autoHideDelayMs: number;
   revealOn: WebVMKioskTitlebarRevealMode;
   revealOnEdge: boolean;
+  handle?: WebVMKioskHandleStyle;
+  handleEdge?: WebVMKioskHandleEdge;
   title?: string;
   buttons: NormalizedWebVMKioskTitlebarButtons;
 }
@@ -402,7 +408,35 @@ export interface WebVMRecipeStateRecord {
   appliedAt: string;
   recipeIds: string[];
   engine: "unkernel" | "v86";
+  distro?: "alpine" | "debian";
   diskNamespace?: string;
+}
+
+/**
+ * Resolve the effective Unkernel distro (`"alpine"` | `"debian"`) required by a
+ * normalized recipe list. Recipes without an explicit `debian` target distro
+ * default to ShadowClaw's default (`"alpine"`). Conflicting explicit distros
+ * across recipes in the same site throw an error.
+ */
+export function resolveWebVMRecipesDistro(
+  recipes: ReadonlyArray<NormalizedWebVMRecipe>,
+): "alpine" | "debian" {
+  let resolved: "alpine" | "debian" | null = null;
+  for (const recipe of recipes) {
+    const raw = recipe.target?.distro;
+    const candidate: "alpine" | "debian" | null =
+      raw === "debian" ? "debian" : raw === "alpine" ? "alpine" : null;
+    if (!candidate) {
+      continue;
+    }
+    if (resolved && resolved !== candidate) {
+      throw new Error(
+        `Conflicting recipe target distros: "${resolved}" and "${candidate}".`,
+      );
+    }
+    resolved = candidate;
+  }
+  return resolved ?? "alpine";
 }
 
 const VALID_ARCHES = new Set(["aarch64", "arm64", "x86_64", "amd64", "x86"]);
@@ -1091,6 +1125,19 @@ function normalizeKioskTitlebar(options: {
     typeof rawObj?.title === "string" && rawObj.title.trim()
       ? rawObj.title.trim()
       : undefined;
+  const handle: WebVMKioskHandleStyle | undefined =
+    rawObj?.handle === "notch" ||
+    rawObj?.handle === "floating" ||
+    rawObj?.handle === "pill"
+      ? rawObj.handle
+      : undefined;
+  const handleEdge: WebVMKioskHandleEdge | undefined =
+    rawObj?.handleEdge === "top" ||
+    rawObj?.handleEdge === "bottom" ||
+    rawObj?.handleEdge === "left" ||
+    rawObj?.handleEdge === "right"
+      ? rawObj.handleEdge
+      : undefined;
 
   let buttons: NormalizedWebVMKioskTitlebarButtons;
   let explicitFullscreenTrue = false;
@@ -1165,6 +1212,8 @@ function normalizeKioskTitlebar(options: {
     autoHideDelayMs,
     revealOn,
     revealOnEdge,
+    ...(handle ? { handle } : {}),
+    ...(handleEdge ? { handleEdge } : {}),
     ...(title ? { title } : {}),
     buttons,
   };
@@ -1332,7 +1381,9 @@ export function normalizeSiteConfigWebVM(
     });
   }
 
-  const anyRecipeUsesApk = recipes.some((r) => r.packages.apk.length > 0);
+  const anyRecipeUsesApk = recipes.some(
+    (r) => r.packages.apk.length > 0 || r.packages.apt.length > 0,
+  );
   const anyRecipeRequestsNetProvision = recipes.some(
     (r) => r.requires.network.provision !== "none",
   );

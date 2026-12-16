@@ -132,7 +132,7 @@ export function registerStaticFilesMiddleware(app: Express, rootPath: string) {
       requestPath.startsWith("/assets/v86.9pfs/") ||
       requestPath.startsWith("/assets/v86.ext2/") ||
       requestPath.startsWith("/assets/unkernel/") ||
-      requestPath.startsWith("/assets/v0.3.0-261130-3ef745b/");
+      /^\/assets\/v\d+\.\d+\.\d+[^/]*\//.test(requestPath);
 
     if (isWebVMAsset) {
       res.setHeader("Cache-Control", "public, max-age=31536000, immutable");

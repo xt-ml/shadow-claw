@@ -1565,4 +1565,292 @@ describe("RootlessX11Presenter", () => {
       delete (globalThis as any).setImmediate;
     }
   });
+
+  it("reverts focus on UnmapWindow/UnmapSubwindows, delivers FocusIn on late FocusChange selection, and updates EWMH active/focused properties", async () => {
+    const origSetImmediate = (globalThis as any).setImmediate;
+    if (typeof origSetImmediate !== "function") {
+      (globalThis as any).setImmediate = (
+        fn: (...args: any[]) => void,
+        ...args: any[]
+      ) => setTimeout(fn, 0, ...args);
+    }
+
+    const server = new XServer({ width: 800, height: 600 });
+    const [clientStream, serverStream] = createStreamPair();
+    server.addClientStream(serverStream);
+
+    const presenter = new RootlessX11Presenter(server, {
+      onWindowOpen: jest.fn(),
+      onWindowUpdate: jest.fn(),
+      onWindowClose: jest.fn(),
+      getCanvasContext: () => null,
+    });
+
+    const receivedChunks: Buffer[] = [];
+    clientStream.on("data", (d: Buffer) => receivedChunks.push(d));
+
+    const setup = Buffer.alloc(12);
+    setup[0] = 0x6c;
+    setup.writeUInt16LE(11, 2);
+    clientStream.write(setup);
+
+    const deadline = Date.now() + 500;
+    while (Buffer.concat(receivedChunks).length < 40 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const setupReply = Buffer.concat(receivedChunks);
+    receivedChunks.length = 0;
+    const vendorLen = setupReply.readUInt16LE(24);
+    const numFormats = setupReply[29];
+    const screenOff = 40 + ((vendorLen + 3) & ~3) + numFormats * 8;
+    const rootId = setupReply.readUInt32LE(screenOff);
+    const baseId = setupReply.readUInt32LE(12);
+    const win1 = baseId + 1;
+    const win2 = baseId + 2;
+    const winLate = baseId + 3;
+    const parentBox = baseId + 4;
+    const childWin = baseId + 5;
+
+    const sendReq = (opcode: number, detail: number, bodyWords: number[]) => {
+      const b = Buffer.alloc(4 + bodyWords.length * 4);
+      b[0] = opcode;
+      b[1] = detail;
+      b.writeUInt16LE(1 + bodyWords.length, 2);
+      bodyWords.forEach((w, i) => b.writeUInt32LE(w >>> 0, 4 + i * 4));
+      clientStream.write(b);
+    };
+
+    const internAtom = (name: string): number => {
+      const existing = server.atomsByName.get(name);
+      if (existing !== undefined) return existing;
+      const id = server.nextAtomId++;
+      server.atomsByName.set(name, id);
+      server.atomsById.set(id, name);
+      return id;
+    };
+
+    const readAtomList = (wid: number, atomName: string): number[] => {
+      const atomId = server.atomsByName.get(atomName);
+      if (!atomId) return [];
+      const winObj = server.getWindow(wid);
+      const prop = winObj.properties.get(atomId);
+      if (!prop || prop.data.byteLength < 4) return [];
+      const dv = new DataView(
+        prop.data.buffer,
+        prop.data.byteOffset,
+        prop.data.byteLength,
+      );
+      const out: number[] = [];
+      for (let i = 0; i + 4 <= prop.data.byteLength; i += 4) {
+        out.push(dv.getUint32(i, true));
+      }
+      return out;
+    };
+
+    const FOCUS_CHANGE_MASK = 1 << 21;
+    const KEYMAP_STATE_MASK = 1 << 14;
+    const PROPERTY_CHANGE_MASK = 1 << 22;
+    const CW_EVENT_MASK = 0x00000800;
+
+    // Select PropertyChange on root so we observe EWMH PropertyNotify events
+    sendReq(2, 0, [rootId, CW_EVENT_MASK, PROPERTY_CHANGE_MASK]);
+
+    // Check _NET_SUPPORTED on root includes _NET_ACTIVE_WINDOW, _NET_WM_STATE, _NET_WM_STATE_FOCUSED
+    const netActiveAtom = server.atomsByName.get("_NET_ACTIVE_WINDOW")!;
+    const netWmStateAtom = server.atomsByName.get("_NET_WM_STATE")!;
+    const netWmStateFocusedAtom = server.atomsByName.get(
+      "_NET_WM_STATE_FOCUSED",
+    )!;
+    const stickyAtom = internAtom("_NET_WM_STATE_STICKY");
+    expect(netActiveAtom).toBeGreaterThan(0);
+    expect(netWmStateAtom).toBeGreaterThan(0);
+    expect(netWmStateFocusedAtom).toBeGreaterThan(0);
+    const supported = readAtomList(rootId, "_NET_SUPPORTED");
+    expect(supported).toContain(netActiveAtom);
+    expect(supported).toContain(netWmStateAtom);
+    expect(supported).toContain(netWmStateFocusedAtom);
+
+    // Create win1, win2 with FocusChange | PropertyChange, and winLate with eventMask = 0
+    sendReq(1, 24, [
+      win1,
+      rootId,
+      0,
+      (120 << 16) | 200,
+      0,
+      0,
+      CW_EVENT_MASK,
+      FOCUS_CHANGE_MASK | PROPERTY_CHANGE_MASK,
+    ]);
+    sendReq(1, 24, [
+      win2,
+      rootId,
+      (10 << 16) | 220,
+      (120 << 16) | 200,
+      0,
+      0,
+      CW_EVENT_MASK,
+      FOCUS_CHANGE_MASK | PROPERTY_CHANGE_MASK,
+    ]);
+    sendReq(1, 24, [
+      winLate,
+      rootId,
+      (20 << 16) | 440,
+      (120 << 16) | 200,
+      0,
+      0,
+      0,
+    ]);
+    sendReq(1, 24, [parentBox, rootId, 0, (120 << 16) | 200, 0, 0, 0]);
+    sendReq(1, 24, [
+      childWin,
+      parentBox,
+      0,
+      (80 << 16) | 120,
+      0,
+      0,
+      CW_EVENT_MASK,
+      FOCUS_CHANGE_MASK,
+    ]);
+
+    for (const w of [win1, win2, winLate, parentBox, childWin]) {
+      sendReq(8, 0, [w]);
+    }
+    await new Promise((r) => setTimeout(r, 25));
+
+    // Give win1 an existing _NET_WM_STATE atom (_NET_WM_STATE_STICKY) to ensure it is preserved
+    const stickyBytes = new Uint8Array(4);
+    new DataView(stickyBytes.buffer).setUint32(0, stickyAtom, true);
+    server.getWindow(win1).properties.set(netWmStateAtom, {
+      type: 4,
+      format: 32,
+      data: Buffer.from(stickyBytes),
+    });
+
+    // 1. Focus win1 -> EWMH _NET_ACTIVE_WINDOW=win1, _NET_WM_STATE includes FOCUSED + STICKY, PropertyNotify fired
+    receivedChunks.length = 0;
+    expect(presenter.focusWindow(win1)).toBe(true);
+    await new Promise((r) => setTimeout(r, 25));
+    expect(readAtomList(rootId, "_NET_ACTIVE_WINDOW")).toEqual([win1]);
+    expect(readAtomList(win1, "_NET_WM_STATE")).toEqual([
+      stickyAtom,
+      netWmStateFocusedAtom,
+    ]);
+
+    const parseEvents = (buf: Buffer) => {
+      const out: Array<{
+        type: number;
+        detail: number;
+        wid: number;
+        atom?: number;
+      }> = [];
+      for (let off = 0; off + 32 <= buf.length; off += 32) {
+        const type = buf[off]! & 0x7f;
+        const detail = buf[off + 1]!;
+        const wid = buf.readUInt32LE(off + 4);
+        const atom = type === 28 ? buf.readUInt32LE(off + 8) : undefined;
+        out.push({ type, detail, wid, atom });
+      }
+      return out;
+    };
+
+    const evs1 = parseEvents(Buffer.concat(receivedChunks));
+    expect(evs1.some((e) => e.type === 9 && e.wid === win1)).toBe(true);
+    expect(
+      evs1.some(
+        (e) => e.type === 28 && e.wid === rootId && e.atom === netActiveAtom,
+      ),
+    ).toBe(true);
+    expect(
+      evs1.some(
+        (e) => e.type === 28 && e.wid === win1 && e.atom === netWmStateAtom,
+      ),
+    ).toBe(true);
+
+    // 2. Unmap win1 -> focus reverts to PointerRoot (1), FocusOut delivered, _NET_ACTIVE_WINDOW=0, FOCUSED removed
+    receivedChunks.length = 0;
+    sendReq(10, 0, [win1]); // UnmapWindow
+    await new Promise((r) => setTimeout(r, 25));
+    expect(server.focus.wid).toBe(1);
+    expect(readAtomList(rootId, "_NET_ACTIVE_WINDOW")).toEqual([0]);
+    expect(readAtomList(win1, "_NET_WM_STATE")).toEqual([stickyAtom]);
+    const evsUnmap = parseEvents(Buffer.concat(receivedChunks));
+    expect(evsUnmap.some((e) => e.type === 10 && e.wid === win1)).toBe(true);
+
+    // 3. Re-map win1 and focus again -> fresh FocusIn IS delivered
+    receivedChunks.length = 0;
+    sendReq(8, 0, [win1]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(presenter.focusWindow(win1)).toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+    const evsRemap = parseEvents(Buffer.concat(receivedChunks));
+    expect(evsRemap.some((e) => e.type === 9 && e.wid === win1)).toBe(true);
+
+    // 4. Move focus from win1 to win2 -> removes FOCUSED from win1, adds to win2
+    expect(presenter.focusWindow(win2)).toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(readAtomList(win1, "_NET_WM_STATE")).toEqual([stickyAtom]);
+    expect(readAtomList(win2, "_NET_WM_STATE")).toEqual([
+      netWmStateFocusedAtom,
+    ]);
+    expect(readAtomList(rootId, "_NET_ACTIVE_WINDOW")).toEqual([win2]);
+
+    // resetFocusToPointerRoot clears FOCUSED from win2 and sets _NET_ACTIVE_WINDOW to 0
+    presenter.resetFocusToPointerRoot();
+    expect(readAtomList(win2, "_NET_WM_STATE")).toEqual([]);
+    expect(readAtomList(rootId, "_NET_ACTIVE_WINDOW")).toEqual([0]);
+
+    // 5. Late FocusChange selection on already-focused winLate delivers NotifyNonlinear FocusIn + KeymapNotify once
+    expect(presenter.focusWindow(winLate)).toBe(true);
+    expect(server.focus.wid).toBe(winLate);
+    await new Promise((r) => setTimeout(r, 20));
+    receivedChunks.length = 0;
+
+    sendReq(2, 0, [
+      winLate,
+      CW_EVENT_MASK,
+      FOCUS_CHANGE_MASK | KEYMAP_STATE_MASK,
+    ]);
+    await new Promise((r) => setTimeout(r, 25));
+    const evsLate = parseEvents(Buffer.concat(receivedChunks));
+    expect(
+      evsLate.filter(
+        (e) => e.type === 9 && e.wid === winLate && e.detail === 3,
+      ),
+    ).toHaveLength(1);
+    expect(evsLate.some((e) => e.type === 11)).toBe(true); // KeymapNotify
+
+    // Repeating ChangeWindowAttributes with FocusChange already set must NOT emit duplicate FocusIn
+    receivedChunks.length = 0;
+    sendReq(2, 0, [
+      winLate,
+      CW_EVENT_MASK,
+      FOCUS_CHANGE_MASK | KEYMAP_STATE_MASK | PROPERTY_CHANGE_MASK,
+    ]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(
+      parseEvents(Buffer.concat(receivedChunks)).filter(
+        (e) => e.type === 9 && e.wid === winLate,
+      ),
+    ).toHaveLength(0);
+
+    // 6. UnmapSubwindows on parentBox reverts focus when childWin holds focus
+    sendReq(42, 1, [childWin, 0]);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(server.focus.wid).toBe(childWin);
+    receivedChunks.length = 0;
+    sendReq(11, 0, [parentBox]); // UnmapSubwindows
+    await new Promise((r) => setTimeout(r, 25));
+    expect(server.focus.wid).toBe(1);
+    expect(
+      parseEvents(Buffer.concat(receivedChunks)).some(
+        (e) => e.type === 10 && e.wid === childWin,
+      ),
+    ).toBe(true);
+
+    presenter.dispose();
+    clientStream.end();
+    if (origSetImmediate === undefined) {
+      delete (globalThis as any).setImmediate;
+    }
+  });
 });

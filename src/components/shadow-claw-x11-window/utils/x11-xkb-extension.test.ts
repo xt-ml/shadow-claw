@@ -461,4 +461,262 @@ describe("x11-xkb-extension", () => {
 
     client.close();
   });
+
+  it("serializes full libxkbcommon-x11 XkbGetMap (0x00df) and XkbGetNames (0x1ff5) replies in exact XKB wire order", async () => {
+    const server = new XServer({ width: 800, height: 600 });
+    installX11XkbExtension(server);
+
+    const client = createX11TestClient(server);
+    await client.connect();
+    const xkb = await client.queryExtension("XKEYBOARD");
+
+    // 1. XkbGetMap with full=0x00df (exact mask requested by libxkbcommon-x11 / Qt QXcbKeyboard)
+    let before = client.packets.length;
+    client.sendReqBytes(
+      xkb.majorOpcode,
+      8,
+      buildXkbGetMapBody({ full: 0x00df }),
+    );
+    await client.waitFor(() => client.packets.length > before);
+    const mapRep = client.packets.pop()!.raw;
+    expect(mapRep.readUInt32LE(4)).toBe((mapRep.length - 32) / 4);
+    expect(mapRep.readUInt16LE(12)).toBe(0x00df); // present includes KeyActions, ExplicitComponents, VirtualMods, VirtualModMap
+    expect(mapRep[21]).toBe(8); // firstKeyAct
+    expect(mapRep.readUInt16LE(22)).toBe(0); // totalActs
+    expect(mapRep[24]).toBe(248); // nKeyActs = maxKc - minKc + 1
+    expect(mapRep[28]).toBe(8); // firstKeyExplicit
+    expect(mapRep[29]).toBe(248); // nKeyExplicit
+    expect(mapRep[30]).toBe(0); // totalKeyExplicit
+    expect(mapRep[31]).toBe(8); // firstModMapKey
+    expect(mapRep[32]).toBe(248); // nModMapKeys
+    const totalModMapKeys = mapRep[33]!;
+    expect(mapRep[34]).toBe(8); // firstVModMapKey
+    expect(mapRep[35]).toBe(248); // nVModMapKeys
+    expect(mapRep[36]).toBe(0); // totalVModMapKeys
+
+    // Walk exact wire layout: KeyTypes -> KeySyms -> KeyActions (acts_rtrn_count[248]) -> ModifierMap
+    let off = 40;
+    for (let t = 0; t < 4; t++) {
+      const nMapEntries = mapRep[off + 5]!;
+      const preserve = mapRep[off + 6]!;
+      off += 8 + nMapEntries * 8 + (preserve ? nMapEntries * 4 : 0);
+    }
+    for (let kc = 8; kc <= 255; kc++) {
+      const nSyms = mapRep.readUInt16LE(off + 6);
+      off += 8 + nSyms * 4;
+    }
+    // acts_rtrn_count: 248 bytes (all 0)
+    for (let i = 0; i < 248; i++) {
+      expect(mapRep[off + i]).toBe(0);
+    }
+    off += 248;
+    // modmap_rtrn follows immediately (vmods/explicit are 0 bytes)
+    const modEntries = new Map<number, number>();
+    for (let i = 0; i < totalModMapKeys; i++) {
+      modEntries.set(mapRep[off]!, mapRep[off + 1]!);
+      off += 2;
+    }
+    off = (off + 3) & ~3;
+    expect(off).toBe(mapRep.length);
+    expect(modEntries.get(50)).toBe(0x01); // Shift_L
+
+    // 2. XkbGetNames with which=0x1ff5 (exact mask requested by libxkbcommon-x11)
+    before = client.packets.length;
+    const namesReq = Buffer.alloc(8);
+    namesReq.writeUInt16LE(0x0100, 0);
+    namesReq.writeUInt32LE(0x1ff5, 4);
+    client.sendReqBytes(xkb.majorOpcode, 17, namesReq);
+    await client.waitFor(() => client.packets.length > before);
+    const namesRep = client.packets.pop()!.raw;
+    expect(namesRep.readUInt32LE(4)).toBe((namesRep.length - 32) / 4);
+    expect(namesRep.readUInt32LE(8)).toBe(0x1ff5);
+    expect(namesRep[12]).toBe(8); // minKeyCode
+    expect(namesRep[13]).toBe(255); // maxKeyCode
+    expect(namesRep[14]).toBe(4); // nTypes
+    expect(namesRep[15]).toBe(0x01); // groupNames bitmask (group 0)
+    expect(namesRep[18]).toBe(8); // firstKey
+    expect(namesRep[19]).toBe(248); // nKeys
+    expect(namesRep.readUInt16LE(26)).toBe(7); // nKTLevels (1 + 2 + 2 + 2)
+
+    // Walk exact XKB GetNames value list wire order:
+    // keycodes, symbols, types, compat, typeNames[4], nLevelsPerType[4], ktLevelNames[7], groups[1], keyNames[248*4]
+    let nOff = 32;
+    const atomName = (id: number) => server.atomsById.get(id);
+    expect(atomName(namesRep.readUInt32LE(nOff))).toBe("evdev");
+    nOff += 4;
+    expect(atomName(namesRep.readUInt32LE(nOff))).toBe("pc+us");
+    nOff += 4;
+    expect(atomName(namesRep.readUInt32LE(nOff))).toBe("complete");
+    nOff += 4;
+    expect(atomName(namesRep.readUInt32LE(nOff))).toBe("complete");
+    nOff += 4;
+    const typeNames = [0, 1, 2, 3].map((i) =>
+      atomName(namesRep.readUInt32LE(nOff + i * 4)),
+    );
+    expect(typeNames).toEqual([
+      "ONE_LEVEL",
+      "TWO_LEVEL",
+      "ALPHABETIC",
+      "KEYPAD",
+    ]);
+    nOff += 16;
+    expect([
+      namesRep[nOff],
+      namesRep[nOff + 1],
+      namesRep[nOff + 2],
+      namesRep[nOff + 3],
+    ]).toEqual([1, 2, 2, 2]);
+    nOff += 4;
+    const levelNames = Array.from({ length: 7 }, (_, i) =>
+      atomName(namesRep.readUInt32LE(nOff + i * 4)),
+    );
+    expect(levelNames).toEqual([
+      "Base",
+      "Base",
+      "Shift",
+      "Base",
+      "Shift",
+      "Base",
+      "Number",
+    ]);
+    nOff += 7 * 4;
+    // groups[1] comes BEFORE keyNames[248] in XKB protocol wire order
+    expect(atomName(namesRep.readUInt32LE(nOff))).toBe("English (US)");
+    nOff += 4;
+    expect(namesRep.subarray(nOff, nOff + 4).toString("ascii")).toBe("K008");
+    expect(
+      namesRep.subarray(nOff + 247 * 4, nOff + 248 * 4).toString("ascii"),
+    ).toBe("K255");
+    nOff += 248 * 4;
+    expect(nOff).toBe(namesRep.length);
+
+    client.close();
+  });
+
+  it("parses XkbSelectEvents detail masks (selectAll=0) and emits XkbStateNotify on modifier changes and XkbLatchLockState", async () => {
+    const server = new XServer({ width: 800, height: 600 });
+    installX11XkbExtension(server);
+
+    const client = createX11TestClient(server);
+    await client.connect();
+    const xkb = await client.queryExtension("XKEYBOARD");
+
+    // Subscribe the way Qt QXcbKeyboard does: selectAll=0, clear=0,
+    // affectWhich = NewKeyboardNotify (1) | MapNotify (2) | StateNotify (4) = 0x0007,
+    // affectMap/map = 0x0007/0x0007, trailing details for NewKeyboard (u16,u16) and State (u16,u16)
+    const selBody = Buffer.alloc(20);
+    selBody.writeUInt16LE(0x0100, 0); // deviceSpec
+    selBody.writeUInt16LE(0x0007, 2); // affectWhich
+    selBody.writeUInt16LE(0x0000, 4); // clear
+    selBody.writeUInt16LE(0x0000, 6); // selectAll = 0!
+    selBody.writeUInt16LE(0x0007, 8); // affectMap
+    selBody.writeUInt16LE(0x0007, 10); // map
+    selBody.writeUInt16LE(0x0005, 12); // affectNewKeyboard
+    selBody.writeUInt16LE(0x0005, 14); // newKeyboardDetails
+    selBody.writeUInt16LE(0x00ff, 16); // affectState
+    selBody.writeUInt16LE(0x00ff, 18); // stateDetails
+    client.sendReqBytes(xkb.majorOpcode, 1, selBody);
+    await new Promise((r) => setTimeout(r, 20));
+
+    // 1. Press Shift_L (keycode 50) -> emits XkbStateNotify (xkbType = 2) with baseMods = 0x01, mods = 0x01
+    let before = client.packets.length;
+    server.injectKey(50, true);
+    await client.waitFor(() =>
+      client.packets
+        .slice(before)
+        .some(
+          (p) =>
+            p.kind === "event" && p.raw[0] === xkb.firstEvent && p.raw[1] === 2,
+        ),
+    );
+    const statePress = client.packets
+      .slice(before)
+      .find(
+        (p) =>
+          p.kind === "event" && p.raw[0] === xkb.firstEvent && p.raw[1] === 2,
+      )!.raw;
+    expect(statePress[8]).toBe(3); // deviceID
+    expect(statePress[9]).toBe(0x01); // mods
+    expect(statePress[10]).toBe(0x01); // baseMods
+    expect(statePress[28]).toBe(50); // keycode
+    expect(statePress[29]).toBe(2); // eventType = KeyPress
+
+    // 2. Release Shift_L (keycode 50) -> emits XkbStateNotify with baseMods = 0x00, mods = 0x00
+    before = client.packets.length;
+    server.injectKey(50, false);
+    await client.waitFor(() =>
+      client.packets
+        .slice(before)
+        .some(
+          (p) =>
+            p.kind === "event" && p.raw[0] === xkb.firstEvent && p.raw[1] === 2,
+        ),
+    );
+    const stateRel = client.packets
+      .slice(before)
+      .find(
+        (p) =>
+          p.kind === "event" && p.raw[0] === xkb.firstEvent && p.raw[1] === 2,
+      )!.raw;
+    expect(stateRel[9]).toBe(0x00); // mods
+    expect(stateRel[10]).toBe(0x00); // baseMods
+    expect(stateRel[29]).toBe(3); // eventType = KeyRelease
+
+    // 3. Pressing a non-modifier key ('a' = 38) must NOT emit spurious XkbStateNotify
+    before = client.packets.length;
+    server.injectKey(38, true);
+    server.injectKey(38, false);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(
+      client.packets
+        .slice(before)
+        .some(
+          (p) =>
+            p.kind === "event" && p.raw[0] === xkb.firstEvent && p.raw[1] === 2,
+        ),
+    ).toBe(false);
+
+    // 4. XkbLatchLockState locking LockMask (0x02) emits XkbStateNotify
+    before = client.packets.length;
+    const latchBody = Buffer.alloc(12);
+    latchBody.writeUInt16LE(0x0100, 0);
+    latchBody[2] = 0x02;
+    latchBody[3] = 0x02;
+    client.sendReqBytes(xkb.majorOpcode, 5, latchBody);
+    await client.waitFor(() =>
+      client.packets
+        .slice(before)
+        .some(
+          (p) =>
+            p.kind === "event" && p.raw[0] === xkb.firstEvent && p.raw[1] === 2,
+        ),
+    );
+    const stateLock = client.packets
+      .slice(before)
+      .find(
+        (p) =>
+          p.kind === "event" && p.raw[0] === xkb.firstEvent && p.raw[1] === 2,
+      )!.raw;
+    expect(stateLock[9]).toBe(0x02); // mods
+    expect(stateLock[12]).toBe(0x02); // lockedMods
+
+    // 5. MapNotify selected via affectMap/map (with selectAll=0) STILL triggers on ChangeKeyboardMapping
+    before = client.packets.length;
+    const changeBody = Buffer.alloc(12);
+    changeBody[0] = 201;
+    changeBody[1] = 2;
+    changeBody.writeUInt32LE(0x010020ac, 4); // €
+    changeBody.writeUInt32LE(0x010020ac, 8);
+    server.handlers[100]({ alive: true, ready: false }, 1, changeBody);
+    await client.waitFor(() =>
+      client.packets
+        .slice(before)
+        .some(
+          (p) =>
+            p.kind === "event" && p.raw[0] === xkb.firstEvent && p.raw[1] === 1,
+        ),
+    );
+
+    client.close();
+  });
 });

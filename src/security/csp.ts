@@ -5,7 +5,9 @@ import { getTrustedTypesPolicyName } from "./trusted-types.js";
 
 export interface CspOptions {
   includeTrustedTypes?: boolean;
+  isWorkerScript?: boolean;
   scriptSources?: string[];
+  workerScriptSources?: string[];
   workerSources?: string[];
   connectSources?: string[];
   styleSources?: string[];
@@ -15,6 +17,7 @@ export interface CspOptions {
 
 export interface ExtractedCspConfig {
   scriptHosts: string[];
+  workerScriptSources: string[];
   workerSources: string[];
   connectSources: string[];
 }
@@ -70,12 +73,14 @@ export function loadWorkspaceConfigSync(rootPath?: string): any {
 
 export function extractCspConfigOrigins(config: any): ExtractedCspConfig {
   const scriptHosts = new Set<string>();
+  const workerScriptSources = new Set<string>();
   const workerSources = new Set<string>();
   const connectSources = new Set<string>();
 
   if (!config || typeof config !== "object") {
     return {
       scriptHosts: [],
+      workerScriptSources: [],
       workerSources: [],
       connectSources: [],
     };
@@ -134,6 +139,12 @@ export function extractCspConfigOrigins(config: any): ExtractedCspConfig {
         if (typeof s === "string" && s.trim()) scriptHosts.add(s.trim());
       }
     }
+    if (Array.isArray(config.security.workerScriptSrc)) {
+      for (const s of config.security.workerScriptSrc) {
+        if (typeof s === "string" && s.trim())
+          workerScriptSources.add(s.trim());
+      }
+    }
     if (Array.isArray(config.security.workerSrc)) {
       for (const w of config.security.workerSrc) {
         if (typeof w === "string" && w.trim()) workerSources.add(w.trim());
@@ -148,6 +159,7 @@ export function extractCspConfigOrigins(config: any): ExtractedCspConfig {
 
   return {
     scriptHosts: Array.from(scriptHosts),
+    workerScriptSources: Array.from(workerScriptSources),
     workerSources: Array.from(workerSources),
     connectSources: Array.from(connectSources),
   };
@@ -173,6 +185,12 @@ export function buildCspReportOnlyValue(options: CspOptions = {}): string {
     "'unsafe-inline'",
     ...extracted.scriptHosts,
     ...(options.scriptSources ?? []),
+    ...(options.isWorkerScript
+      ? [
+          ...extracted.workerScriptSources,
+          ...(options.workerScriptSources ?? []),
+        ]
+      : []),
   ];
 
   const workerSources = [

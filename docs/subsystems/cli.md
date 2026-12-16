@@ -166,7 +166,7 @@ does not automatically connect to or manage a peer registry.
 
 Scaffolds a new ShadowClaw content template in `[dir]` (or `process.cwd()`) with starter:
 
-- `shadow-claw-config.json` / `shadow-claw.config.json` (declarative branding, title, server, WebVM kiosk, and sorting configuration)
+- `shadow-claw-config.json` / `shadow-claw.config.json` (declarative branding, title, server, WebVM kiosk, and sorting configuration; includes `security.workerScriptSrc: ["'wasm-unsafe-eval'", "blob:"]` when WebVM kiosk/recipe flags are supplied)
 - `pages/main/index.html` (welcome home page)
 - `.gitignore` (`dist/`, `.cache/`, `node_modules/`)
 - Optional `.well-known/recipes/*.recipe.json` when kiosk/recipe flags are supplied (`--kiosk`, `--preset <standard|kiosk-x11|kiosk-terminal|kiosk-web|knowledge-hub>`, `--kiosk-surface`, `--kiosk-chrome`, `--kiosk-titlebar <visible|hidden|auto-hide>`, `--kiosk-titlebar-delay <ms>`, `--kiosk-buttons <list|none>`, `--allow-exit`/`--no-allow-exit`, `--recipe <name|path|url>`, `--apk`, `--entrypoint`, `--check`, `--include-file`, `--vm-engine`, `--vm-net-provision`, `--vm-net-runtime`, `--vm-disk`, `--vm-disk-size`, `--vm-memory`, `--vm-asset-base`, `--vm-precache`, `--x11-transport`, `--no-audio`, `--title`, `--description`, `--site-url`, `--single-file`, `-y/--yes`).

@@ -137,10 +137,13 @@ Configuration can be provided declaratively or loaded dynamically:
     "iframeSandbox": "allow-modals allow-scripts allow-popups",
     "allowSameOrigin": false,
     "scriptSrc": ["https://cdn.jsdelivr.net", "https://kherrick.github.io"],
+    "workerScriptSrc": ["'wasm-unsafe-eval'", "blob:"],
     "connectSrc": ["https://api.example.com"]
   }
 }
 ```
+
+- **`workerScriptSrc`** (optional): Appends `script-src` tokens exclusively to Web Worker script responses (`*.worker.js` / `*.worker.mjs` / `*.worker.cjs`, such as `agent.worker.js` for WebVM kiosks), leaving main HTML documents and sandboxed preview iframes unaffected.
 
 ### IndexedDB Storage Keys
 

@@ -40,15 +40,59 @@ const MAX_KEYCODE = 255;
 const XKB_KEY_TYPES_MASK = 1 << 0;
 const XKB_KEY_SYMS_MASK = 1 << 1;
 const XKB_MODIFIER_MAP_MASK = 1 << 2;
+const XKB_EXPLICIT_COMPONENTS_MASK = 1 << 3;
+const XKB_KEY_ACTIONS_MASK = 1 << 4;
+const XKB_KEY_BEHAVIORS_MASK = 1 << 5;
 const XKB_VIRTUAL_MODS_MASK = 1 << 6;
+const XKB_VIRTUAL_MOD_MAP_MASK = 1 << 7;
+
+const XKB_KEYCODES_NAME_MASK = 1 << 0;
+const XKB_GEOMETRY_NAME_MASK = 1 << 1;
+const XKB_SYMBOLS_NAME_MASK = 1 << 2;
+const XKB_PHYS_SYMBOLS_NAME_MASK = 1 << 3;
+const XKB_TYPES_NAME_MASK = 1 << 4;
+const XKB_COMPAT_NAME_MASK = 1 << 5;
+const XKB_KEY_TYPE_NAMES_MASK = 1 << 6;
+const XKB_KT_LEVEL_NAMES_MASK = 1 << 7;
+const XKB_KEY_NAMES_MASK = 1 << 9;
+const XKB_GROUP_NAMES_MASK = 1 << 12;
+const XKB_ALL_NAMES_MASK = 0x3fff;
 
 const XKB_MAP_NOTIFY = 1;
+const XKB_STATE_NOTIFY = 2;
 const XKB_MAP_NOTIFY_MASK = 1 << 1;
+const XKB_STATE_NOTIFY_MASK = 1 << 2;
 const XKB_PCF_ALL_FLAGS_MASK = 0x1f;
+
+const XKB_MODIFIER_STATE_MASK = 1 << 0;
+const XKB_MODIFIER_BASE_MASK = 1 << 1;
+const XKB_MODIFIER_LATCH_MASK = 1 << 2;
+const XKB_MODIFIER_LOCK_MASK = 1 << 3;
+const XKB_GROUP_STATE_MASK = 1 << 4;
+const XKB_GROUP_LATCH_MASK = 1 << 6;
+const XKB_GROUP_LOCK_MASK = 1 << 7;
+const XKB_COMPAT_STATE_MASK = 1 << 8;
 
 const XKB_ONE_LEVEL_INDEX = 0;
 const XKB_TWO_LEVEL_INDEX = 1;
 const XKB_ALPHABETIC_INDEX = 2;
+
+const REQUIRED_KEY_TYPE_NAMES = [
+  "ONE_LEVEL",
+  "TWO_LEVEL",
+  "ALPHABETIC",
+  "KEYPAD",
+] as const;
+
+const REQUIRED_KT_LEVEL_NAMES = [
+  "Base",
+  "Base",
+  "Shift",
+  "Base",
+  "Shift",
+  "Base",
+  "Number",
+] as const;
 
 const CORE_ERROR_IMPLEMENTATION = 17;
 
@@ -184,6 +228,124 @@ function clampKeyRange(
   const first = Math.max(minKc, Math.min(maxKc, start));
   const clampedCount = Math.max(0, Math.min(count, maxKc - first + 1));
   return { first, count: clampedCount };
+}
+
+function resolveMapKeyRange(
+  full: number,
+  partial: number,
+  maskBit: number,
+  body: Uint8Array,
+  reqFirstOff: number,
+  reqCountOff: number,
+  minKc: number,
+  maxKc: number,
+): { first: number; count: number } {
+  if ((full & maskBit) !== 0) {
+    return { first: minKc, count: maxKc - minKc + 1 };
+  }
+  if ((partial & maskBit) === 0) {
+    return { first: minKc, count: 0 };
+  }
+  const reqFirst = body.length > reqFirstOff ? body[reqFirstOff]! : minKc;
+  const reqN = body.length > reqCountOff ? body[reqCountOff]! : 0;
+  return clampKeyRange(reqFirst, reqN, minKc, maxKc);
+}
+
+function internServerAtom(server: XkbServerLike, name: string): number {
+  const atomsByName = server.atomsByName;
+  if (!atomsByName) {
+    return 0;
+  }
+  const existing = atomsByName.get(name);
+  if (existing !== undefined) {
+    return existing;
+  }
+  if (typeof server.nextAtomId !== "number") {
+    return 0;
+  }
+  const id = server.nextAtomId++;
+  atomsByName.set(name, id);
+  server.atomsById?.set(id, name);
+  return id;
+}
+
+function u32Bytes(value: number): Uint8Array {
+  const out = new Uint8Array(4);
+  asDataView(out).setUint32(0, value >>> 0, true);
+  return out;
+}
+
+function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
+  let total = 0;
+  for (const chunk of chunks) {
+    total += chunk.length;
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, off);
+    off += chunk.length;
+  }
+  return out;
+}
+
+function parseXkbSelectEventsMask(
+  prevMask: number,
+  body: Uint8Array,
+  dv: DataView,
+): number {
+  const affectWhich = dv.getUint16(2, true);
+  const clear = dv.getUint16(4, true);
+  const selectAll = dv.getUint16(6, true);
+  let mask = (prevMask & ~(affectWhich & clear)) | (affectWhich & selectAll);
+
+  if (
+    body.length >= 12 &&
+    (affectWhich & XKB_MAP_NOTIFY_MASK) !== 0 &&
+    (clear & XKB_MAP_NOTIFY_MASK) === 0 &&
+    (selectAll & XKB_MAP_NOTIFY_MASK) === 0
+  ) {
+    const affectMap = dv.getUint16(8, true);
+    const mapBits = dv.getUint16(10, true);
+    if ((affectMap & mapBits) !== 0) {
+      mask |= XKB_MAP_NOTIFY_MASK;
+    } else if (affectMap !== 0) {
+      mask &= ~XKB_MAP_NOTIFY_MASK;
+    }
+  }
+
+  let off = 12;
+  const detailMask = affectWhich & ~clear & ~selectAll;
+  for (let bit = 0; bit <= 11 && off < body.length; bit++) {
+    if (bit === 1 || (detailMask & (1 << bit)) === 0) {
+      continue;
+    }
+    const bitMask = 1 << bit;
+    if (bit === 3 || bit === 4 || bit === 5) {
+      if (off + 8 > body.length) break;
+      const affect = dv.getUint32(off, true);
+      const detail = dv.getUint32(off + 4, true);
+      if ((affect & detail) !== 0) mask |= bitMask;
+      else if (affect !== 0) mask &= ~bitMask;
+      off += 8;
+    } else if (bit === 7 || bit === 8 || bit === 9) {
+      if (off + 2 > body.length) break;
+      const affect = body[off]!;
+      const detail = body[off + 1]!;
+      if ((affect & detail) !== 0) mask |= bitMask;
+      else if (affect !== 0) mask &= ~bitMask;
+      off += 2;
+    } else {
+      if (off + 4 > body.length) break;
+      const affect = dv.getUint16(off, true);
+      const detail = dv.getUint16(off + 2, true);
+      if ((affect & detail) !== 0) mask |= bitMask;
+      else if (affect !== 0) mask &= ~bitMask;
+      off += 4;
+    }
+  }
+
+  return mask;
 }
 
 function buildKeySymsForRange(
@@ -323,6 +485,51 @@ function buildXkbMapNotifyEvent(opts: {
   return pkt;
 }
 
+function buildXkbStateNotifyEvent(opts: {
+  firstEvent: number;
+  time: number;
+  mods: number;
+  baseMods: number;
+  latchedMods: number;
+  lockedMods: number;
+  group: number;
+  latchedGroup: number;
+  lockedGroup: number;
+  ptrBtnState: number;
+  changed: number;
+  keycode: number;
+  eventType: number;
+  requestMajor: number;
+  requestMinor: number;
+}): Uint8Array {
+  const pkt = new Uint8Array(32);
+  const dv = asDataView(pkt);
+  pkt[0] = opts.firstEvent & 0xff;
+  pkt[1] = XKB_STATE_NOTIFY;
+  dv.setUint32(4, opts.time >>> 0, true);
+  pkt[8] = DEVICE_MASTER_KEYBOARD;
+  pkt[9] = opts.mods & 0xff;
+  pkt[10] = opts.baseMods & 0xff;
+  pkt[11] = opts.latchedMods & 0xff;
+  pkt[12] = opts.lockedMods & 0xff;
+  pkt[13] = opts.group & 0x03;
+  dv.setInt16(14, 0, true); // baseGroup
+  dv.setInt16(16, opts.latchedGroup | 0, true);
+  pkt[18] = opts.lockedGroup & 0x03;
+  pkt[19] = opts.mods & 0xff; // compatState
+  pkt[20] = opts.mods & 0xff; // grabMods
+  pkt[21] = opts.mods & 0xff; // compatGrabMods
+  pkt[22] = opts.mods & 0xff; // lookupMods
+  pkt[23] = opts.mods & 0xff; // compatLookupMods
+  dv.setUint16(24, opts.ptrBtnState & 0xffff, true);
+  dv.setUint16(26, opts.changed & 0xffff, true);
+  pkt[28] = opts.keycode & 0xff;
+  pkt[29] = opts.eventType & 0xff;
+  pkt[30] = opts.requestMajor & 0xff;
+  pkt[31] = opts.requestMinor & 0xff;
+  return pkt;
+}
+
 /**
  * Registers a minimal XKEYBOARD (XKB 1.0) extension on a `node-x11` `XServer`
  * instance so GTK3 + XI2 and XKB-aware X11 clients initialize keymaps without
@@ -355,6 +562,40 @@ export function installX11XkbExtension(server: XServerLike): void {
     perClientFlags.delete(client);
   });
 
+  const emitStateNotify = (
+    s: XkbServerLike,
+    opts: {
+      changed: number;
+      keycode: number;
+      eventType: number;
+      requestMajor: number;
+      requestMinor: number;
+    },
+  ) => {
+    if (selectedMasks.size === 0 || opts.changed === 0) return;
+    const baseMods = computeBaseModifiers(s);
+    const mods = (baseMods | latchedMods | lockedMods) & 0xff;
+    const group = Math.max(0, Math.min(3, (lockedGroup + latchedGroup) & 0x03));
+    const pkt = buildXkbStateNotifyEvent({
+      firstEvent: xkbMeta.firstEvent,
+      time: (s.now?.() ?? 0) >>> 0,
+      mods,
+      baseMods,
+      latchedMods,
+      lockedMods,
+      group,
+      latchedGroup,
+      lockedGroup,
+      ptrBtnState: ((s.pointer?.buttons ?? 0) << 8) & 0xffff,
+      ...opts,
+    });
+    for (const [c, mask] of selectedMasks) {
+      if (c.alive && c.ready && (mask & XKB_STATE_NOTIFY_MASK) !== 0) {
+        c.sendEvent?.(pkt);
+      }
+    }
+  };
+
   const xkbMeta: XkbExtensionMeta = xkbServer.registerExtension("XKEYBOARD", {
     eventsCount: 1,
     errorsCount: 1,
@@ -376,11 +617,11 @@ export function installX11XkbExtension(server: XServerLike): void {
 
         case X_KB_SELECT_EVENTS: {
           if (body.length < 8) return;
-          const affectWhich = dv.getUint16(2, true);
-          const clear = dv.getUint16(4, true);
-          const selectAll = dv.getUint16(6, true);
-          let mask = selectedMasks.get(client) ?? 0;
-          mask = (mask & ~(affectWhich & clear)) | (affectWhich & selectAll);
+          const mask = parseXkbSelectEventsMask(
+            selectedMasks.get(client) ?? 0,
+            body,
+            dv,
+          );
           if (mask === 0) {
             selectedMasks.delete(client);
           } else {
@@ -431,6 +672,10 @@ export function installX11XkbExtension(server: XServerLike): void {
 
         case X_KB_LATCH_LOCK_STATE: {
           if (body.length >= 8) {
+            const prevLockedMods = lockedMods;
+            const prevLatchedMods = latchedMods;
+            const prevLockedGroup = lockedGroup;
+            const prevLatchedGroup = latchedGroup;
             const affectModLocks = body[2]!;
             const modLocks = body[3]!;
             lockedMods =
@@ -448,6 +693,34 @@ export function installX11XkbExtension(server: XServerLike): void {
               0xff;
             if (body.length >= 12 && body[9]! !== 0) {
               latchedGroup = dv.getInt16(10, true);
+            }
+            let changed = 0;
+            if (lockedMods !== prevLockedMods) {
+              changed |=
+                XKB_MODIFIER_LOCK_MASK |
+                XKB_MODIFIER_STATE_MASK |
+                XKB_COMPAT_STATE_MASK;
+            }
+            if (latchedMods !== prevLatchedMods) {
+              changed |=
+                XKB_MODIFIER_LATCH_MASK |
+                XKB_MODIFIER_STATE_MASK |
+                XKB_COMPAT_STATE_MASK;
+            }
+            if (lockedGroup !== prevLockedGroup) {
+              changed |= XKB_GROUP_LOCK_MASK | XKB_GROUP_STATE_MASK;
+            }
+            if (latchedGroup !== prevLatchedGroup) {
+              changed |= XKB_GROUP_LATCH_MASK | XKB_GROUP_STATE_MASK;
+            }
+            if (changed !== 0) {
+              emitStateNotify(s, {
+                changed,
+                keycode: 0,
+                eventType: 0,
+                requestMajor: xkbMeta.majorOpcode,
+                requestMinor: X_KB_LATCH_LOCK_STATE,
+              });
             }
           }
           return;
@@ -481,11 +754,6 @@ export function installX11XkbExtension(server: XServerLike): void {
           let firstType = 0;
           let nTypes = 0;
           let totalTypes = REQUIRED_KEY_TYPES.length;
-          let firstKeySym = minKc;
-          let nKeySyms = 0;
-          let firstModMapKey = minKc;
-          let nModMapKeys = 0;
-
           if (reqMask & XKB_KEY_TYPES_MASK) {
             if (full & XKB_KEY_TYPES_MASK) {
               firstType = 0;
@@ -504,53 +772,97 @@ export function installX11XkbExtension(server: XServerLike): void {
             totalTypes = 0;
           }
 
-          if (reqMask & XKB_KEY_SYMS_MASK) {
-            if (full & XKB_KEY_SYMS_MASK) {
-              firstKeySym = minKc;
-              nKeySyms = maxKc - minKc + 1;
-            } else {
-              const reqFirst = body.length > 8 ? body[8]! : minKc;
-              const reqN = body.length > 9 ? body[9]! : 0;
-              const clamped = clampKeyRange(reqFirst, reqN, minKc, maxKc);
-              firstKeySym = clamped.first;
-              nKeySyms = clamped.count;
-            }
-          }
-
-          if (reqMask & XKB_MODIFIER_MAP_MASK) {
-            if (full & XKB_MODIFIER_MAP_MASK) {
-              firstModMapKey = minKc;
-              nModMapKeys = maxKc - minKc + 1;
-            } else {
-              const reqFirst = body.length > 18 ? body[18]! : minKc;
-              const reqN = body.length > 19 ? body[19]! : 0;
-              const clamped = clampKeyRange(reqFirst, reqN, minKc, maxKc);
-              firstModMapKey = clamped.first;
-              nModMapKeys = clamped.count;
-            }
-          }
+          const symRange = resolveMapKeyRange(
+            full,
+            partial,
+            XKB_KEY_SYMS_MASK,
+            body,
+            8,
+            9,
+            minKc,
+            maxKc,
+          );
+          const actRange = resolveMapKeyRange(
+            full,
+            partial,
+            XKB_KEY_ACTIONS_MASK,
+            body,
+            10,
+            11,
+            minKc,
+            maxKc,
+          );
+          const behaviorRange = resolveMapKeyRange(
+            full,
+            partial,
+            XKB_KEY_BEHAVIORS_MASK,
+            body,
+            12,
+            13,
+            minKc,
+            maxKc,
+          );
+          const explicitRange = resolveMapKeyRange(
+            full,
+            partial,
+            XKB_EXPLICIT_COMPONENTS_MASK,
+            body,
+            16,
+            17,
+            minKc,
+            maxKc,
+          );
+          const modMapRange = resolveMapKeyRange(
+            full,
+            partial,
+            XKB_MODIFIER_MAP_MASK,
+            body,
+            18,
+            19,
+            minKc,
+            maxKc,
+          );
+          const vModMapRange = resolveMapKeyRange(
+            full,
+            partial,
+            XKB_VIRTUAL_MOD_MAP_MASK,
+            body,
+            20,
+            21,
+            minKc,
+            maxKc,
+          );
 
           const typesBytes = buildKeyTypesBytes(firstType, nTypes);
           const keySymsResult = buildKeySymsForRange(
             s.keymap,
-            firstKeySym,
-            nKeySyms,
+            symRange.first,
+            symRange.count,
           );
+          const actsCountBytes =
+            actRange.count > 0
+              ? new Uint8Array(pad4(actRange.count))
+              : new Uint8Array(0);
           const modMapResult = buildModMapBytes(
             s.keymap,
-            firstModMapKey,
-            nModMapKeys,
+            modMapRange.first,
+            modMapRange.count,
           );
 
           let present = 0;
           if (typesBytes.length > 0) present |= XKB_KEY_TYPES_MASK;
-          if (nKeySyms > 0) present |= XKB_KEY_SYMS_MASK;
-          if (nModMapKeys > 0) present |= XKB_MODIFIER_MAP_MASK;
+          if (symRange.count > 0) present |= XKB_KEY_SYMS_MASK;
+          if (modMapRange.count > 0) present |= XKB_MODIFIER_MAP_MASK;
+          if (explicitRange.count > 0) present |= XKB_EXPLICIT_COMPONENTS_MASK;
+          if (actRange.count > 0) present |= XKB_KEY_ACTIONS_MASK;
+          if (behaviorRange.count > 0) present |= XKB_KEY_BEHAVIORS_MASK;
           if (reqMask & XKB_VIRTUAL_MODS_MASK) present |= XKB_VIRTUAL_MODS_MASK;
+          if (vModMapRange.count > 0) present |= XKB_VIRTUAL_MOD_MAP_MASK;
 
           const payloadLen =
             typesBytes.length +
             keySymsResult.bytes.length +
+            actsCountBytes.length +
             modMapResult.bytes.length;
           // xkbGetMapReply header is 40 bytes (2 extra words beyond 32B base reply)
           const reply = client.startReply?.(
@@ -565,24 +877,24 @@ export function installX11XkbExtension(server: XServerLike): void {
           reply[14] = firstType & 0xff;
           reply[15] = nTypes & 0xff;
           reply[16] = totalTypes & 0xff;
-          reply[17] = firstKeySym & 0xff;
+          reply[17] = symRange.first & 0xff;
           rdv.setUint16(18, keySymsResult.totalSyms, true);
-          reply[20] = nKeySyms & 0xff;
-          reply[21] = minKc & 0xff; // firstKeyAct
+          reply[20] = symRange.count & 0xff;
+          reply[21] = actRange.first & 0xff;
           rdv.setUint16(22, 0, true); // totalActs
-          reply[24] = 0; // nKeyActs
-          reply[25] = minKc & 0xff; // firstKeyBehavior
-          reply[26] = 0;
-          reply[27] = 0;
-          reply[28] = minKc & 0xff; // firstKeyExplicit
-          reply[29] = 0;
-          reply[30] = 0;
-          reply[31] = firstModMapKey & 0xff;
-          reply[32] = nModMapKeys & 0xff;
+          reply[24] = actRange.count & 0xff;
+          reply[25] = behaviorRange.first & 0xff;
+          reply[26] = behaviorRange.count & 0xff;
+          reply[27] = 0; // totalKeyBehaviors
+          reply[28] = explicitRange.first & 0xff;
+          reply[29] = explicitRange.count & 0xff;
+          reply[30] = 0; // totalKeyExplicit
+          reply[31] = modMapRange.first & 0xff;
+          reply[32] = modMapRange.count & 0xff;
           reply[33] = modMapResult.totalModMapKeys & 0xff;
-          reply[34] = minKc & 0xff; // firstVModMapKey
-          reply[35] = 0;
-          reply[36] = 0;
+          reply[34] = vModMapRange.first & 0xff;
+          reply[35] = vModMapRange.count & 0xff;
+          reply[36] = 0; // totalVModMapKeys
           rdv.setUint16(38, 0, true); // virtualMods
 
           let off = 40;
@@ -590,6 +902,8 @@ export function installX11XkbExtension(server: XServerLike): void {
           off += typesBytes.length;
           reply.set(keySymsResult.bytes, off);
           off += keySymsResult.bytes.length;
+          reply.set(actsCountBytes, off);
+          off += actsCountBytes.length;
           reply.set(modMapResult.bytes, off);
           client.send?.(reply);
           return;
@@ -641,13 +955,101 @@ export function installX11XkbExtension(server: XServerLike): void {
         case X_KB_GET_NAMES: {
           const minKc = s.keymap?.minKeycode ?? MIN_KEYCODE;
           const maxKc = s.keymap?.maxKeycode ?? MAX_KEYCODE;
-          const reply = client.startReply?.(0, DEVICE_MASTER_KEYBOARD);
+          const reqWhich = body.length >= 8 ? dv.getUint32(4, true) : 0;
+          const which = reqWhich & XKB_ALL_NAMES_MASK;
+          if (which === 0) {
+            const reply = client.startReply?.(0, DEVICE_MASTER_KEYBOARD);
+            if (!reply) return;
+            const rdv = asDataView(reply);
+            rdv.setUint32(8, 0, true);
+            reply[12] = minKc & 0xff;
+            reply[13] = maxKc & 0xff;
+            reply[14] = REQUIRED_KEY_TYPES.length;
+            client.send?.(reply);
+            return;
+          }
+
+          const chunks: Uint8Array[] = [];
+          if (which & XKB_KEYCODES_NAME_MASK) {
+            chunks.push(u32Bytes(internServerAtom(s, "evdev")));
+          }
+          if (which & XKB_GEOMETRY_NAME_MASK) {
+            chunks.push(u32Bytes(internServerAtom(s, "pc(pc105)")));
+          }
+          if (which & XKB_SYMBOLS_NAME_MASK) {
+            chunks.push(u32Bytes(internServerAtom(s, "pc+us")));
+          }
+          if (which & XKB_PHYS_SYMBOLS_NAME_MASK) {
+            chunks.push(u32Bytes(internServerAtom(s, "pc+us")));
+          }
+          if (which & XKB_TYPES_NAME_MASK) {
+            chunks.push(u32Bytes(internServerAtom(s, "complete")));
+          }
+          if (which & XKB_COMPAT_NAME_MASK) {
+            chunks.push(u32Bytes(internServerAtom(s, "complete")));
+          }
+          const hasTypeNames = (which & XKB_KEY_TYPE_NAMES_MASK) !== 0;
+          if (hasTypeNames) {
+            for (const typeName of REQUIRED_KEY_TYPE_NAMES) {
+              chunks.push(u32Bytes(internServerAtom(s, typeName)));
+            }
+          }
+          let nKTLevels = 0;
+          if (which & XKB_KT_LEVEL_NAMES_MASK) {
+            const levels = new Uint8Array(pad4(REQUIRED_KEY_TYPES.length));
+            for (let i = 0; i < REQUIRED_KEY_TYPES.length; i++) {
+              levels[i] = REQUIRED_KEY_TYPES[i]!.numLevels;
+            }
+            chunks.push(levels);
+            for (const lvlName of REQUIRED_KT_LEVEL_NAMES) {
+              chunks.push(u32Bytes(internServerAtom(s, lvlName)));
+            }
+            nKTLevels = REQUIRED_KT_LEVEL_NAMES.length;
+          }
+          // XkbIndicatorNamesMask (1<<8) & XkbVirtualModNamesMask (1<<11): 0 indicators/vmods
+          const hasGroupNames = (which & XKB_GROUP_NAMES_MASK) !== 0;
+          const groupNamesMask = hasGroupNames ? 0x01 : 0;
+          if (hasGroupNames) {
+            chunks.push(u32Bytes(internServerAtom(s, "English (US)")));
+          }
+          const hasKeyNames = (which & XKB_KEY_NAMES_MASK) !== 0;
+          const nKeys = hasKeyNames ? maxKc - minKc + 1 : 0;
+          if (hasKeyNames) {
+            const keyNamesBytes = new Uint8Array(nKeys * 4);
+            for (let i = 0; i < nKeys; i++) {
+              const kc = minKc + i;
+              const d2 = Math.floor(kc / 100) % 10;
+              const d1 = Math.floor(kc / 10) % 10;
+              const d0 = kc % 10;
+              const base = i * 4;
+              keyNamesBytes[base] = 0x4b; // 'K'
+              keyNamesBytes[base + 1] = 0x30 + d2;
+              keyNamesBytes[base + 2] = 0x30 + d1;
+              keyNamesBytes[base + 3] = 0x30 + d0;
+            }
+            chunks.push(keyNamesBytes);
+          }
+
+          const payload = concatBytes(chunks);
+          const reply = client.startReply?.(
+            payload.length / 4,
+            DEVICE_MASTER_KEYBOARD,
+          );
           if (!reply) return;
           const rdv = asDataView(reply);
-          rdv.setUint32(8, 0, true); // which = 0
+          rdv.setUint32(8, which >>> 0, true);
           reply[12] = minKc & 0xff;
           reply[13] = maxKc & 0xff;
-          reply[14] = REQUIRED_KEY_TYPES.length;
+          reply[14] = hasTypeNames ? REQUIRED_KEY_TYPES.length : 0;
+          reply[15] = groupNamesMask;
+          rdv.setUint16(16, 0, true); // virtualMods
+          reply[18] = minKc & 0xff;
+          reply[19] = nKeys & 0xff;
+          rdv.setUint32(20, 0, true); // indicators
+          reply[24] = 0; // nRadioGroups
+          reply[25] = 0; // nKeyAliases
+          rdv.setUint16(26, nKTLevels, true);
+          reply.set(payload, 32);
           client.send?.(reply);
           return;
         }
@@ -748,5 +1150,28 @@ export function installX11XkbExtension(server: XServerLike): void {
         });
       };
     }
+  }
+
+  // Emit XkbStateNotify when core modifier keys press or release.
+  if (typeof xkbServer.injectKey === "function") {
+    const origInjectKey = xkbServer.injectKey.bind(xkbServer);
+    xkbServer.injectKey = (keycode: number, isPress: boolean) => {
+      const prevBaseMods = computeBaseModifiers(xkbServer);
+      origInjectKey(keycode, isPress);
+      const nextBaseMods = computeBaseModifiers(xkbServer);
+      if (nextBaseMods === prevBaseMods) {
+        return;
+      }
+      emitStateNotify(xkbServer, {
+        changed:
+          XKB_MODIFIER_STATE_MASK |
+          XKB_MODIFIER_BASE_MASK |
+          XKB_COMPAT_STATE_MASK,
+        keycode,
+        eventType: isPress ? 2 : 3,
+        requestMajor: 0,
+        requestMinor: 0,
+      });
+    };
   }
 }

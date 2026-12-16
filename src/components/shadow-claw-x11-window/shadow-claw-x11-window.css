@@ -87,6 +87,7 @@
   border-radius: 0;
   box-shadow: none;
   height: 100dvh;
+  height: 100%;
   inset: 0;
   left: 0;
   max-height: none;
@@ -96,7 +97,8 @@
   padding-right: env(safe-area-inset-right, 0px);
   padding-top: env(safe-area-inset-top, 0px);
   top: 0;
-  width: 100vw;
+  width: 100dvw;
+  width: 100%;
 }
 
 .x11-dialog--fullscreen,
@@ -105,12 +107,14 @@
   border-radius: 0;
   box-shadow: none;
   height: 100dvh !important;
+  height: 100% !important;
   inset: 0 !important;
   left: 0 !important;
   max-height: none !important;
   max-width: none !important;
   top: 0 !important;
-  width: 100vw !important;
+  width: 100dvw !important;
+  width: 100% !important;
 }
 
 .x11-dialog:fullscreen {
@@ -250,6 +254,7 @@
 }
 
 .x11-dialog__body {
+  align-items: flex-start;
   background: var(--shadow-claw-x11-background, #000);
   display: flex;
   flex: 1 1 auto;
@@ -257,14 +262,22 @@
   min-height: 0;
   min-width: 0;
   overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .x11-dialog__canvas {
   -webkit-tap-highlight-color: transparent;
+  align-self: flex-start;
   display: block;
+  flex: 0 0 auto;
   image-rendering: pixelated;
   outline: none;
   touch-action: none;
+}
+
+.x11-dialog__canvas--scaled {
+  image-rendering: auto;
 }
 
 .x11-dialog__canvas:focus-visible:not(.x11-dialog__canvas--pointer-focused) {
@@ -615,8 +628,10 @@
   padding-block-end: var(--x11-keyboard-inset, 0px);
 }
 
-.x11-dialog--osk-open .x11-dialog__body {
-  justify-content: center;
+.x11-dialog--osk-open:not(.x11-dialog--maximized):not(.x11-dialog--fullscreen)
+  .x11-dialog__body {
+  justify-content: flex-start;
+  justify-content: safe center;
 }
 
 .x11-dialog__keys {

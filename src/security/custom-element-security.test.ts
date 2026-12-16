@@ -777,6 +777,25 @@ describe("custom-element-security", () => {
       expect(csp).not.toContain("'nonce-test-nonce'");
     });
 
+    it("does not forward security.workerScriptSrc into getIframeCsp", () => {
+      configureCustomElementSecurity({
+        security: {
+          scriptSrc: ["https://cdn.custom.com"],
+          workerScriptSrc: ["'wasm-unsafe-eval'", "blob:"],
+        } as any,
+      });
+
+      const csp = getIframeCsp("test-nonce");
+      expect(csp).toContain("https://cdn.custom.com");
+      expect(csp).toContain("'nonce-test-nonce'");
+      expect(csp).not.toContain("'wasm-unsafe-eval'");
+      const scriptSrcDirective = csp
+        .split(";")
+        .find((d) => d.trim().startsWith("script-src "));
+      expect(scriptSrcDirective).toBeDefined();
+      expect(scriptSrcDirective).not.toContain("blob:");
+    });
+
     it("includes cross-origin runtime asset base origin in getIframeCsp script-src", () => {
       resetRuntimeAssetBaseCache();
       const meta = document.createElement("meta");

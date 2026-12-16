@@ -22,8 +22,8 @@ export function registerCspReportRoutes(
 
         const now = new Date();
         const isoString = now.toISOString();
-        const fileIso = isoString.replace(/:/g, "-");
-        const filename = `csp-reports__${fileIso}.log`;
+        const dateStamp = isoString.slice(0, 10);
+        const filename = `csp-reports__${dateStamp}.log`;
         const filePath = path.join(options.logsDir, filename);
 
         const report = req.body || {};

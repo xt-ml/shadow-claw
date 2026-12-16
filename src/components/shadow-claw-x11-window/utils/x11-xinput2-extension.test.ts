@@ -515,4 +515,71 @@ describe("x11-xinput2-extension", () => {
 
     client.close();
   });
+
+  it("delivers XI_FocusIn immediately when XI_SelectEvents newly enables it on an already-focused window without duplicating", async () => {
+    const server = new XServer({ width: 800, height: 600 });
+    installX11XInput2Extension(server);
+
+    const client = createX11TestClient(server);
+    const { rootId, baseId } = await client.connect();
+    const xi = await client.queryExtension("XInputExtension");
+
+    const winId = baseId + 1;
+    client.sendReq(1, 24, [winId, rootId, 0, (100 << 16) | 100, 0, 0, 0]);
+    client.sendReq(8, 0, [winId]);
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Focus winId before client selects XI_FocusIn on it
+    const focusBody = new Uint8Array(8);
+    new DataView(focusBody.buffer).setUint32(0, winId, true);
+    server.handlers[42](null, 1, Buffer.from(focusBody));
+    expect(server.focus.wid).toBe(winId);
+    client.packets.length = 0;
+
+    // Now call XISelectEvents enabling XI_FocusIn (bit 9 -> 1 << 9 = 0x200)
+    const buildSelectBody = (maskBits: number) => {
+      const body = new Uint8Array(16);
+      const dv = new DataView(body.buffer);
+      dv.setUint32(0, winId, true);
+      dv.setUint16(4, 1, true); // num_masks
+      dv.setUint16(8, 3, true); // Virtual core keyboard
+      dv.setUint16(10, 1, true); // mask_len = 1 word
+      dv.setUint32(12, maskBits, true);
+      return body;
+    };
+
+    client.sendReqBytes(xi.majorOpcode, 46, buildSelectBody(1 << 9));
+    await client.waitFor(() =>
+      client.packets.some(
+        (p) =>
+          p.kind === "event" && p.raw[0] === 35 && p.raw.readUInt16LE(8) === 9,
+      ),
+    );
+    const focusInEvents = client.packets.filter(
+      (p) =>
+        p.kind === "event" && p.raw[0] === 35 && p.raw.readUInt16LE(8) === 9,
+    );
+    expect(focusInEvents).toHaveLength(1);
+    const ev = focusInEvents[0]!.raw;
+    expect(ev.readUInt8(19)).toBe(3); // detail = NOTIFY_NONLINEAR
+    expect(ev.readUInt32LE(24)).toBe(winId);
+    expect(ev.readUInt8(49)).toBe(1); // focus = true
+
+    // Calling XISelectEvents again while XI_FocusIn was already selected must not emit a duplicate
+    client.packets.length = 0;
+    client.sendReqBytes(
+      xi.majorOpcode,
+      46,
+      buildSelectBody((1 << 9) | (1 << 10)),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(
+      client.packets.some(
+        (p) =>
+          p.kind === "event" && p.raw[0] === 35 && p.raw.readUInt16LE(8) === 9,
+      ),
+    ).toBe(false);
+
+    client.close();
+  });
 });

@@ -489,7 +489,14 @@ export async function runInitCommand(
         sortOrder: "asc",
         defaultPinnedPage: "/pages/main/index.html",
       },
-      ...(webvmSection ? { webvm: webvmSection } : {}),
+      ...(webvmSection
+        ? {
+            security: {
+              workerScriptSrc: ["'wasm-unsafe-eval'", "blob:"],
+            },
+            webvm: webvmSection,
+          }
+        : {}),
     };
 
     await writeFile(

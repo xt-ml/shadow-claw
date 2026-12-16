@@ -41,17 +41,19 @@ describe("csp-report routes", () => {
     };
 
     handler(req, res);
+    handler(req, res);
 
-    expect(res.sendStatus).toHaveBeenCalledWith(204);
+    expect(res.sendStatus).toHaveBeenNthCalledWith(1, 204);
+    expect(res.sendStatus).toHaveBeenNthCalledWith(2, 204);
     expect(fs.existsSync(logsDir)).toBe(true);
 
     const files = fs.readdirSync(logsDir);
     expect(files.length).toBe(1);
-    expect(files[0]).toMatch(
-      /^csp-reports__\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z\.log$/,
-    );
+    expect(files[0]).toMatch(/^csp-reports__\d{4}-\d{2}-\d{2}\.log$/);
 
     const content = fs.readFileSync(path.join(logsDir, files[0]), "utf8");
+    const lines = content.trim().split("\n");
+    expect(lines).toHaveLength(2);
     expect(content).toContain("csp-report");
     expect(content).toContain("require-trusted-types-for 'script'");
   });

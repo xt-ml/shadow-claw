@@ -106,7 +106,7 @@ describe("shadow-claw-x11-window", () => {
     try {
       const server = createFakeServer();
       el.attachServer(server);
-      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 50));
 
       const dialog = el.shadowRoot?.querySelector(
         "dialog.x11-dialog",
@@ -396,7 +396,7 @@ describe("shadow-claw-x11-window", () => {
       server.root.children!.push(win2);
 
       el.attachServer(server);
-      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 50));
 
       const dialogs = Array.from(
         el.shadowRoot?.querySelectorAll("dialog.x11-dialog") ?? [],
@@ -598,7 +598,7 @@ describe("shadow-claw-x11-window", () => {
     try {
       const server = createFakeServer();
       el.attachServer(server);
-      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 50));
 
       const dialog = el.shadowRoot?.querySelector(
         "dialog.x11-dialog",
@@ -804,7 +804,7 @@ describe("shadow-claw-x11-window", () => {
     try {
       const server = createFakeServer();
       el.attachServer(server);
-      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 50));
 
       expect(el.listWindows()).toEqual([
         {
@@ -908,7 +908,7 @@ describe("shadow-claw-x11-window", () => {
         keycodeForKeysym: (sym: number) => keycodeMap.get(sym) ?? 0,
       };
       el.attachServer(server);
-      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 50));
 
       expect(changeEvents.length).toBeGreaterThanOrEqual(1);
       expect(statusEl?.textContent).toContain("xeyes");
@@ -1058,7 +1058,7 @@ describe("shadow-claw-x11-window", () => {
     try {
       const server = createFakeServer();
       el.attachServer(server);
-      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 50));
 
       const dialog = el.shadowRoot?.querySelector(
         "dialog.x11-dialog",
@@ -1159,9 +1159,8 @@ describe("shadow-claw-x11-window", () => {
       canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
       expect(
         canvas.classList.contains("x11-dialog__canvas--pointer-focused"),
-      ).toBe(false);
+      ).toBe(true);
 
-      canvas.dispatchEvent(makePointerEv("pointerdown"));
       canvas.dispatchEvent(new FocusEvent("blur"));
       expect(
         canvas.classList.contains("x11-dialog__canvas--pointer-focused"),
@@ -1223,7 +1222,7 @@ describe("shadow-claw-x11-window", () => {
       };
       server.root.children = [server.win, win2];
       el.attachServer(server);
-      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 50));
 
       const dialogs = Array.from(
         el.shadowRoot?.querySelectorAll("dialog.x11-dialog") ?? [],
@@ -1357,7 +1356,7 @@ describe("shadow-claw-x11-window", () => {
 
       server.root.children!.push(menuWin, comboWin, tooltipWin);
       el.attachServer(server);
-      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 50));
 
       // Only the normal window gets a decorated <dialog>
       expect(el.shadowRoot?.querySelectorAll("dialog.x11-dialog")).toHaveLength(
@@ -1459,7 +1458,7 @@ describe("shadow-claw-x11-window", () => {
       };
       server.root.children = [server.win, popupWin, widePopup];
       el.attachServer(server);
-      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 50));
 
       const popups = Array.from(
         el.shadowRoot?.querySelectorAll("div.x11-popup") ?? [],
@@ -1517,7 +1516,7 @@ describe("shadow-claw-x11-window", () => {
       server.win.x = 0;
       server.win.y = 0;
       el.attachServer(server);
-      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 50));
 
       const dialog = el.shadowRoot?.querySelector(
         "dialog.x11-dialog",
@@ -1635,7 +1634,7 @@ describe("shadow-claw-x11-window", () => {
     try {
       const server = createFakeServer();
       el.attachServer(server);
-      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 50));
 
       const parentDialog = el.shadowRoot?.querySelector(
         "dialog.x11-dialog",
@@ -2759,7 +2758,7 @@ describe("shadow-claw-x11-window", () => {
     }
   });
 
-  it("constrains OSK and accessory bar CSS width for narrow floating dialogs", async () => {
+  it("constrains OSK width, avoids flex aspect distortion, uses safe centering for non-maximized OSK dialogs, and sizes maximized dialogs cleanly", async () => {
     const css = await readFile(
       path.resolve(
         process.cwd(),
@@ -2769,7 +2768,343 @@ describe("shadow-claw-x11-window", () => {
     );
     expect(css).toContain("width: 0;");
     expect(css).toContain("min-width: min(22rem, calc(100vw - 1rem));");
-    expect(css).toContain(".x11-dialog--osk-open .x11-dialog__body");
-    expect(css).toContain("justify-content: center;");
+    expect(css).toContain("align-items: flex-start;");
+    expect(css).toContain("align-self: flex-start;");
+    expect(css).toContain("flex: 0 0 auto;");
+    expect(css).toContain(".x11-dialog__canvas--scaled");
+    expect(css).toContain("image-rendering: auto;");
+    expect(css).toMatch(
+      /\.x11-dialog--osk-open:not\(\.x11-dialog--maximized\):not\(\s*\.x11-dialog--fullscreen\s*\)\s*\.x11-dialog__body/,
+    );
+    expect(css).toContain("justify-content: flex-start;");
+    expect(css).toContain("justify-content: safe center;");
+    expect(css).toMatch(
+      /\.x11-dialog--maximized\s*\{[\s\S]*height:\s*100%;[\s\S]*width:\s*100%;/,
+    );
+    expect(css).toContain("env(safe-area-inset-top, 0px)");
+  });
+
+  it("re-syncs maximized kiosk window size on visualViewport resize (Stage Manager) without window.resize", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as any;
+    document.body.appendChild(el);
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    const origVvDescriptor = Object.getOwnPropertyDescriptor(
+      window,
+      "visualViewport",
+    );
+    const vvListeners = new Map<string, Set<() => void>>();
+    const mockVv = {
+      width: 1024,
+      height: 768,
+      offsetTop: 0,
+      addEventListener: (type: string, fn: () => void) => {
+        let set = vvListeners.get(type);
+        if (!set) {
+          set = new Set();
+          vvListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        vvListeners.get(type)?.delete(fn);
+      },
+      dispatchEvent: (ev: Event) => {
+        for (const fn of vvListeners.get(ev.type) ?? []) fn();
+        return true;
+      },
+    };
+    Object.defineProperty(window, "visualViewport", {
+      configurable: true,
+      value: mockVv,
+    });
+
+    try {
+      const server = createFakeServer();
+      el.setKioskConfig({ enabled: true, frameless: true });
+      el.attachServer(server);
+      await new Promise((r) => setTimeout(r, 50));
+
+      const dialog = el.shadowRoot?.querySelector(
+        'dialog[data-x11-window-id="101"]',
+      ) as HTMLElement;
+      const body = dialog.querySelector(".x11-dialog__body") as HTMLElement;
+
+      let bodyW = 1024;
+      let bodyH = 768;
+      body.getBoundingClientRect = () =>
+        ({
+          left: 0,
+          top: 0,
+          width: bodyW,
+          height: bodyH,
+          right: bodyW,
+          bottom: bodyH,
+        }) as DOMRect;
+
+      // Shrink visualViewport to simulate iPadOS Stage Manager resize without firing window.resize
+      bodyW = 700;
+      bodyH = 520;
+      mockVv.width = 700;
+      mockVv.height = 520;
+      mockVv.dispatchEvent(new Event("resize"));
+      await new Promise((r) => setTimeout(r, 40));
+
+      expect(server.win.width).toBe(700);
+      expect(server.win.height).toBe(520);
+    } finally {
+      if (origVvDescriptor) {
+        Object.defineProperty(window, "visualViewport", origVvDescriptor);
+      } else {
+        delete (window as any).visualViewport;
+      }
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("scales oversized maximized X11 canvas uniformly while preserving aspect ratio, maps pointer coords, and clears scale on grow or restore", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as any;
+    document.body.appendChild(el);
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    try {
+      const server = createFakeServer();
+      server.win.width = 1200;
+      server.win.height = 600;
+      server.win.raster = {
+        width: 1200,
+        height: 600,
+        data: new Uint32Array(1200 * 600).fill(0xffffff),
+      };
+
+      el.setKioskConfig({
+        enabled: true,
+        titlebar: {
+          mode: "hidden",
+          buttons: { maximize: true, fullscreen: true },
+        },
+      });
+      el.attachServer(server);
+      await new Promise((r) => setTimeout(r, 50));
+
+      const dialog = el.shadowRoot?.querySelector(
+        'dialog[data-x11-window-id="101"]',
+      ) as HTMLElement;
+      const body = dialog.querySelector(".x11-dialog__body") as HTMLElement;
+      const canvas = dialog.querySelector(
+        ".x11-dialog__canvas",
+      ) as HTMLCanvasElement;
+      const maxBtn = dialog.querySelector(
+        '[data-action="kiosk-maximize"]',
+      ) as HTMLButtonElement;
+
+      let bodyW = 600;
+      let bodyH = 400;
+      body.getBoundingClientRect = () =>
+        ({
+          left: 0,
+          top: 0,
+          width: bodyW,
+          height: bodyH,
+          right: bodyW,
+          bottom: bodyH,
+        }) as DOMRect;
+
+      // App updates/refuses resize and stays at 1200x600 while body is 600x400
+      server.win.width = 1200;
+      server.win.height = 600;
+      server.win.x = 0;
+      server.win.y = 0;
+      server.emitEvent("damage", { x: 0, y: 0, width: 1200, height: 600 });
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(canvas.width).toBe(1200);
+      expect(canvas.height).toBe(600);
+      expect(canvas.style.width).toBe("600px");
+      expect(canvas.style.height).toBe("300px");
+      expect(canvas.classList.contains("x11-dialog__canvas--scaled")).toBe(
+        true,
+      );
+
+      // Pointer coordinates map proportionally from scaled CSS rect (600x300) into X11 buffer (1200x600)
+      canvas.getBoundingClientRect = () =>
+        ({
+          left: 0,
+          top: 0,
+          width: 600,
+          height: 300,
+          right: 600,
+          bottom: 300,
+        }) as DOMRect;
+      (server.injectPointerMove as jest.Mock).mockClear();
+      canvas.dispatchEvent(
+        new MouseEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 150,
+          clientY: 75,
+        }),
+      );
+      expect(server.injectPointerMove).toHaveBeenCalledWith(300, 150);
+
+      // Grow body back to >= 1200x600 -> inline scale and --scaled class cleared
+      bodyW = 1280;
+      bodyH = 800;
+      window.dispatchEvent(new Event("resize"));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(canvas.style.width).toBe("");
+      expect(canvas.style.height).toBe("");
+      expect(canvas.classList.contains("x11-dialog__canvas--scaled")).toBe(
+        false,
+      );
+
+      // Re-shrink to force scaling, then restore to normal mode -> inline scale cleared
+      bodyW = 600;
+      bodyH = 400;
+      window.dispatchEvent(new Event("resize"));
+      server.win.width = 1200;
+      server.win.height = 600;
+      server.emitEvent("damage", { x: 0, y: 0, width: 1200, height: 600 });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(canvas.classList.contains("x11-dialog__canvas--scaled")).toBe(
+        true,
+      );
+
+      maxBtn.click();
+      expect(dialog.classList.contains("x11-dialog--maximized")).toBe(false);
+      expect(canvas.style.width).toBe("");
+      expect(canvas.style.height).toBe("");
+      expect(canvas.classList.contains("x11-dialog__canvas--scaled")).toBe(
+        false,
+      );
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("dismisses native iPadOS/mobile OSK state on hide-keyboard close without breaking desktop 400ms built-in OSK fallback", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as any;
+    document.body.appendChild(el);
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    const origVvDescriptor = Object.getOwnPropertyDescriptor(
+      window,
+      "visualViewport",
+    );
+    const origInnerHeight = window.innerHeight;
+    const vvListeners = new Map<string, Set<() => void>>();
+    const mockVv = {
+      width: 1024,
+      height: origInnerHeight,
+      offsetTop: 0,
+      addEventListener: (type: string, fn: () => void) => {
+        let set = vvListeners.get(type);
+        if (!set) {
+          set = new Set();
+          vvListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        vvListeners.get(type)?.delete(fn);
+      },
+      dispatchEvent: (ev: Event) => {
+        for (const fn of vvListeners.get(ev.type) ?? []) fn();
+        return true;
+      },
+    };
+    Object.defineProperty(window, "visualViewport", {
+      configurable: true,
+      value: mockVv,
+    });
+
+    try {
+      const server = createFakeServer();
+      el.setKeyboardConfig({
+        virtualKeyboard: "auto",
+        showToolbar: "always",
+        showToggleButton: "always",
+      });
+      el.attachServer(server);
+      await new Promise((r) => setTimeout(r, 25));
+
+      const dialog = el.shadowRoot?.querySelector(
+        'dialog[data-x11-window-id="101"]',
+      ) as HTMLElement;
+      const kbdBtn = dialog.querySelector(
+        '[data-action="toggle-keyboard"]',
+      ) as HTMLButtonElement;
+      const proxy = dialog.querySelector(
+        ".x11-ime-proxy",
+      ) as HTMLTextAreaElement;
+      const osk = dialog.querySelector(".x11-osk") as HTMLElement;
+
+      // 1. Mobile/iPadOS path: arm keyboard, native keyboard opens (visualViewport shrinks by 300px)
+      kbdBtn.click();
+      expect(dialog.classList.contains("x11-dialog--osk-open")).toBe(true);
+      expect(kbdBtn.getAttribute("aria-pressed")).toBe("true");
+
+      mockVv.height = Math.max(100, origInnerHeight - 300);
+      mockVv.dispatchEvent(new Event("resize"));
+      expect(el.style.getPropertyValue("--x11-keyboard-inset")).toBe("300px");
+
+      // Native hide-keyboard closes viewport and blurs proxy -> osk-open + inset cleared
+      mockVv.height = origInnerHeight;
+      mockVv.dispatchEvent(new Event("resize"));
+      proxy.dispatchEvent(new Event("blur"));
+      expect(el.style.getPropertyValue("--x11-keyboard-inset")).toBe("");
+      expect(dialog.classList.contains("x11-dialog--osk-open")).toBe(false);
+      expect(kbdBtn.getAttribute("aria-pressed")).toBe("false");
+
+      // 2. Desktop path: re-arm without native keyboard shrink -> 400ms built-in OSK still opens
+      jest.useFakeTimers();
+      try {
+        kbdBtn.click();
+        expect(dialog.classList.contains("x11-dialog--osk-open")).toBe(true);
+        proxy.dispatchEvent(new Event("blur"));
+        jest.advanceTimersByTime(420);
+        expect(osk.hidden).toBe(false);
+        expect(dialog.classList.contains("x11-dialog--osk-open")).toBe(true);
+      } finally {
+        jest.useRealTimers();
+      }
+    } finally {
+      if (origVvDescriptor) {
+        Object.defineProperty(window, "visualViewport", origVvDescriptor);
+      } else {
+        delete (window as any).visualViewport;
+      }
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
   });
 });

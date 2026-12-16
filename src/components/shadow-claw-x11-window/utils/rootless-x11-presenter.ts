@@ -13,6 +13,12 @@ const { keyboardEventToKeysym } = domkeys as {
 };
 
 const EXPOSURE_MASK = 1 << 15;
+const KEYMAP_STATE_MASK = 1 << 14;
+const FOCUS_CHANGE_MASK = 1 << 21;
+const PROPERTY_CHANGE_MASK = 1 << 22;
+const NOTIFY_NONLINEAR = 3;
+const ATOM_ATOM = 4;
+const ATOM_WINDOW = 33;
 const CW_X = 0x0001;
 const CW_Y = 0x0002;
 const CW_WIDTH = 0x0004;
@@ -20,6 +26,7 @@ const CW_HEIGHT = 0x0008;
 const CW_STACK_MODE = 0x0040;
 const patchedMapServers = new WeakSet<object>();
 const patchedConfigureServers = new WeakSet<object>();
+const patchedFocusServers = new WeakSet<object>();
 
 export type X11PopupRole = "menu" | "listbox" | "tooltip" | "region";
 
@@ -200,6 +207,369 @@ function exposeMappedDescendants(win: X11WindowLike): void {
   }
 }
 
+function readBodyUint32LE(body: any, offset = 0): number | undefined {
+  if (!body || body.byteLength < offset + 4) {
+    return undefined;
+  }
+  if (typeof body.readUInt32LE === "function") {
+    return body.readUInt32LE(offset);
+  }
+  return new DataView(body.buffer, body.byteOffset, body.byteLength).getUint32(
+    offset,
+    true,
+  );
+}
+
+function internServerAtom(
+  server: XServerLike,
+  name: string,
+): number | undefined {
+  if (!server.atomsByName) {
+    return undefined;
+  }
+  const existing = server.atomsByName.get(name);
+  if (existing !== undefined) {
+    return existing;
+  }
+  if (typeof server.nextAtomId !== "number") {
+    return undefined;
+  }
+  const id = server.nextAtomId++;
+  server.atomsByName.set(name, id);
+  server.atomsById?.set(id, name);
+  return id;
+}
+
+function buildFocusPacket(
+  type: 9 | 10,
+  detail: number,
+  wid: number,
+  mode = 0,
+): Uint8Array {
+  const buf = new Uint8Array(32);
+  const dv = new DataView(buf.buffer);
+  buf[0] = type;
+  buf[1] = detail & 0xff;
+  dv.setUint32(4, wid >>> 0, true);
+  buf[8] = mode & 0xff;
+  return buf;
+}
+
+function buildKeymapNotifyPacket(pressedKeys?: Uint8Array): Uint8Array {
+  const buf = new Uint8Array(32);
+  buf[0] = 11;
+  if (pressedKeys) {
+    const count = Math.min(31, Math.max(0, pressedKeys.length - 1));
+    for (let i = 1; i <= count; i++) {
+      buf[i] = pressedKeys[i]!;
+    }
+  }
+  return buf;
+}
+
+function buildPropertyNotifyPacket(
+  wid: number,
+  atom: number,
+  time: number,
+  state = 0,
+): Uint8Array {
+  const buf = new Uint8Array(32);
+  const dv = new DataView(buf.buffer);
+  buf[0] = 28;
+  dv.setUint32(4, wid >>> 0, true);
+  dv.setUint32(8, atom >>> 0, true);
+  dv.setUint32(12, time >>> 0, true);
+  buf[16] = state & 0xff;
+  return buf;
+}
+
+function deliverPropertyNotify(
+  win: X11WindowLike,
+  atom: number,
+  server: XServerLike,
+  state = 0,
+): void {
+  if (!win.eventMasks) {
+    return;
+  }
+  const pkt = buildPropertyNotifyPacket(
+    win.id,
+    atom,
+    (server.now?.() ?? 0) >>> 0,
+    state,
+  );
+  for (const [client, mask] of win.eventMasks) {
+    if ((mask & PROPERTY_CHANGE_MASK) !== 0) {
+      client.sendEvent?.(pkt);
+    }
+  }
+}
+
+function readAtomListProperty(win: X11WindowLike, atom: number): number[] {
+  const prop = win.properties?.get(atom);
+  if (!prop || prop.format !== 32 || prop.data.byteLength < 4) {
+    return [];
+  }
+  const dv = new DataView(
+    prop.data.buffer,
+    prop.data.byteOffset,
+    prop.data.byteLength,
+  );
+  const out: number[] = [];
+  for (let off = 0; off + 4 <= prop.data.byteLength; off += 4) {
+    out.push(dv.getUint32(off, true));
+  }
+  return out;
+}
+
+function writeAtomListProperty(
+  server: XServerLike,
+  win: X11WindowLike,
+  propAtom: number,
+  typeAtom: number,
+  atoms: readonly number[],
+): void {
+  const rawBytes = new Uint8Array(atoms.length * 4);
+  const rawDv = new DataView(rawBytes.buffer);
+  for (let i = 0; i < atoms.length; i++) {
+    rawDv.setUint32(i * 4, atoms[i]! >>> 0, true);
+  }
+
+  const changeProp = server.handlers?.[18];
+  if (typeof changeProp === "function") {
+    const body = new Uint8Array(20 + rawBytes.byteLength);
+    const dv = new DataView(body.buffer);
+    dv.setUint32(0, win.id >>> 0, true);
+    dv.setUint32(4, propAtom >>> 0, true);
+    dv.setUint32(8, typeAtom >>> 0, true);
+    body[12] = 32;
+    dv.setUint32(16, atoms.length >>> 0, true);
+    body.set(rawBytes, 20);
+    changeProp(null, 0, makeX11BodyBuffer(body));
+    return;
+  }
+
+  if (!win.properties) {
+    win.properties = new Map();
+  }
+  win.properties.set(propAtom, { type: typeAtom, format: 32, data: rawBytes });
+  deliverPropertyNotify(win, propAtom, server, 0);
+}
+
+function ensureEwmhSupported(server: XServerLike): void {
+  if (!server.root?.properties || !server.atomsByName) {
+    return;
+  }
+  const netSupported = internServerAtom(server, "_NET_SUPPORTED");
+  const netActive = internServerAtom(server, "_NET_ACTIVE_WINDOW");
+  const netWmState = internServerAtom(server, "_NET_WM_STATE");
+  const netWmStateFocused = internServerAtom(server, "_NET_WM_STATE_FOCUSED");
+  if (
+    netSupported === undefined ||
+    netActive === undefined ||
+    netWmState === undefined ||
+    netWmStateFocused === undefined
+  ) {
+    return;
+  }
+  const existing = readAtomListProperty(server.root, netSupported);
+  const needed = [netActive, netWmState, netWmStateFocused];
+  const next = [...existing];
+  let changed = false;
+  for (const atom of needed) {
+    if (!next.includes(atom)) {
+      next.push(atom);
+      changed = true;
+    }
+  }
+  if (changed) {
+    writeAtomListProperty(server, server.root, netSupported, ATOM_ATOM, next);
+  }
+}
+
+function lookupWindowSafe(
+  server: XServerLike,
+  wid: number,
+): X11WindowLike | undefined {
+  const fromRes = server.resources?.get(wid) as X11WindowLike | undefined;
+  if (fromRes && fromRes.type === "window") {
+    return fromRes;
+  }
+  if (server.resources) {
+    return undefined;
+  }
+  try {
+    return server.getWindow?.(wid);
+  } catch {
+    return undefined;
+  }
+}
+
+function syncEwmhFocusProperties(
+  server: XServerLike,
+  prevWid: number,
+  nextWid: number,
+): void {
+  if (!server.root?.properties || !server.atomsByName) {
+    return;
+  }
+  const netActive = internServerAtom(server, "_NET_ACTIVE_WINDOW");
+  const netWmState = internServerAtom(server, "_NET_WM_STATE");
+  const netWmStateFocused = internServerAtom(server, "_NET_WM_STATE_FOCUSED");
+  if (
+    netActive === undefined ||
+    netWmState === undefined ||
+    netWmStateFocused === undefined
+  ) {
+    return;
+  }
+
+  writeAtomListProperty(server, server.root, netActive, ATOM_WINDOW, [
+    nextWid > 1 ? nextWid : 0,
+  ]);
+
+  if (prevWid > 1 && prevWid !== nextWid) {
+    const prevWin = lookupWindowSafe(server, prevWid);
+    if (prevWin) {
+      const stateAtoms = readAtomListProperty(prevWin, netWmState);
+      if (stateAtoms.includes(netWmStateFocused)) {
+        writeAtomListProperty(
+          server,
+          prevWin,
+          netWmState,
+          ATOM_ATOM,
+          stateAtoms.filter((a) => a !== netWmStateFocused),
+        );
+      }
+    }
+  }
+
+  if (nextWid > 1) {
+    const nextWin = lookupWindowSafe(server, nextWid);
+    if (nextWin) {
+      const stateAtoms = readAtomListProperty(nextWin, netWmState);
+      if (!stateAtoms.includes(netWmStateFocused)) {
+        writeAtomListProperty(server, nextWin, netWmState, ATOM_ATOM, [
+          ...stateAtoms,
+          netWmStateFocused,
+        ]);
+      }
+    }
+  }
+}
+
+function windowIsSelfOrDescendant(
+  win: X11WindowLike,
+  ancestor: X11WindowLike,
+): boolean {
+  for (let cur: X11WindowLike | null | undefined = win; cur; cur = cur.parent) {
+    if (cur === ancestor) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function revertFocusToPointerRootIfNeeded(
+  server: XServerLike,
+  unmappedWin: X11WindowLike,
+): void {
+  const focusedWid = server.focus?.wid ?? 1;
+  if (focusedWid <= 1 || typeof server.handlers?.[42] !== "function") {
+    return;
+  }
+  const fw = lookupWindowSafe(server, focusedWid);
+  if (!fw || !windowIsSelfOrDescendant(fw, unmappedWin)) {
+    return;
+  }
+  const buf = new Uint8Array(8);
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(0, 1, true); // PointerRoot
+  dv.setUint32(4, 0, true); // CurrentTime
+  server.handlers[42](null, 1, makeX11BodyBuffer(buf));
+}
+
+/**
+ * Coordinates X11 focus transitions and EWMH active/focused window state:
+ * - Mirrors SetInputFocus transitions to _NET_ACTIVE_WINDOW & _NET_WM_STATE_FOCUSED.
+ * - Reverts focus to PointerRoot when a focused window (or its ancestor) unmaps.
+ * - Delivers NotifyNonlinear FocusIn + KeymapNotify when FocusChangeMask is newly
+ *   selected on an already-focused mapped window.
+ */
+function installFocusAndEwmhPatch(server: XServerLike): void {
+  if (patchedFocusServers.has(server) || !Array.isArray(server.handlers)) {
+    return;
+  }
+  patchedFocusServers.add(server);
+  ensureEwmhSupported(server);
+
+  if (typeof server.handlers[42] === "function") {
+    const origSetInputFocus = server.handlers[42];
+    server.handlers[42] = (client: any, detail: number, body: any) => {
+      const prevWid = server.focus?.wid ?? 1;
+      origSetInputFocus(client, detail, body);
+      const nextWid = server.focus?.wid ?? 1;
+      if (prevWid !== nextWid) {
+        syncEwmhFocusProperties(server, prevWid, nextWid);
+      }
+    };
+  }
+
+  if (typeof server.handlers[10] === "function") {
+    const origUnmapWindow = server.handlers[10];
+    server.handlers[10] = (client: any, detail: number, body: any) => {
+      const wid = readBodyUint32LE(body, 0);
+      const win = wid !== undefined ? lookupWindowSafe(server, wid) : undefined;
+      origUnmapWindow(client, detail, body);
+      if (win) {
+        revertFocusToPointerRootIfNeeded(server, win);
+      }
+    };
+  }
+
+  if (typeof server.handlers[11] === "function") {
+    const origUnmapSubwindows = server.handlers[11];
+    server.handlers[11] = (client: any, detail: number, body: any) => {
+      const wid = readBodyUint32LE(body, 0);
+      const parentWin =
+        wid !== undefined ? lookupWindowSafe(server, wid) : undefined;
+      origUnmapSubwindows(client, detail, body);
+      const focusedWid = server.focus?.wid ?? 1;
+      if (parentWin && focusedWid > 1) {
+        const fw = lookupWindowSafe(server, focusedWid);
+        if (fw && fw !== parentWin && windowIsSelfOrDescendant(fw, parentWin)) {
+          revertFocusToPointerRootIfNeeded(server, fw);
+        }
+      }
+    };
+  }
+
+  if (typeof server.handlers[2] === "function") {
+    const origChangeWindowAttributes = server.handlers[2];
+    server.handlers[2] = (client: any, detail: number, body: any) => {
+      const wid = readBodyUint32LE(body, 0);
+      const win = wid !== undefined ? lookupWindowSafe(server, wid) : undefined;
+      const prevMask = (client && win?.eventMasks?.get(client)) || 0;
+      origChangeWindowAttributes(client, detail, body);
+      const nextMask = (client && win?.eventMasks?.get(client)) || 0;
+      if (
+        client &&
+        win &&
+        win.mapped &&
+        (win.isViewable?.() ?? true) &&
+        server.focus?.wid === win.id &&
+        (prevMask & FOCUS_CHANGE_MASK) === 0 &&
+        (nextMask & FOCUS_CHANGE_MASK) !== 0
+      ) {
+        client.sendEvent?.(buildFocusPacket(9, NOTIFY_NONLINEAR, win.id, 0));
+        if ((nextMask & KEYMAP_STATE_MASK) !== 0) {
+          client.sendEvent?.(buildKeymapNotifyPacket(server.pressedKeys));
+        }
+      }
+    };
+  }
+}
+
 /**
  * Ensures resizing a ForgetGravity (bitGravity === 0) window clears stale
  * pixels to backgroundPixel and emits a full-window Expose (on both grow and
@@ -221,17 +591,12 @@ function installForgetGravityResizePatch(server: XServerLike): void {
     let prevW: number | undefined;
     let prevH: number | undefined;
     try {
-      const wid =
-        typeof body?.readUInt32LE === "function"
-          ? body.readUInt32LE(0)
-          : new DataView(
-              body.buffer,
-              body.byteOffset,
-              body.byteLength,
-            ).getUint32(0, true);
+      const wid = readBodyUint32LE(body, 0);
       win =
-        server.getWindow?.(wid) ??
-        (server.resources?.get(wid) as X11WindowLike | undefined);
+        wid !== undefined
+          ? (server.getWindow?.(wid) ??
+            (server.resources?.get(wid) as X11WindowLike | undefined))
+          : undefined;
       prevW = win?.width;
       prevH = win?.height;
     } catch {
@@ -273,17 +638,12 @@ function installDescendantExposePatch(server: XServerLike): void {
   server.handlers[8] = (client: any, detail: number, body: any) => {
     origMapWindow(client, detail, body);
     try {
-      const wid =
-        typeof body?.readUInt32LE === "function"
-          ? body.readUInt32LE(0)
-          : new DataView(
-              body.buffer,
-              body.byteOffset,
-              body.byteLength,
-            ).getUint32(0, true);
+      const wid = readBodyUint32LE(body, 0);
       const win =
-        server.getWindow?.(wid) ??
-        (server.resources?.get(wid) as X11WindowLike | undefined);
+        wid !== undefined
+          ? (server.getWindow?.(wid) ??
+            (server.resources?.get(wid) as X11WindowLike | undefined))
+          : undefined;
       if (win?.mapped && (win.isViewable?.() ?? true)) {
         exposeMappedDescendants(win);
       }
@@ -561,6 +921,7 @@ export class RootlessX11Presenter {
 
     installDescendantExposePatch(server);
     installForgetGravityResizePatch(server);
+    installFocusAndEwmhPatch(server);
     server.on("damage", this.onDamage);
     server.on("clientDisconnect", this.onClientDisconnect);
 

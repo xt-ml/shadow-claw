@@ -27,6 +27,7 @@ describe("shadow-claw init command", () => {
     const config = JSON.parse(configRaw);
     expect(config.site.title).toBe("My ShadowClaw Site");
     expect(config.webvm).toBeUndefined();
+    expect(config.security).toBeUndefined();
   });
 
   it("scaffolds kiosk-x11 template with apk recipe, entrypoint, network policies, and single-file option", async () => {
@@ -63,6 +64,9 @@ describe("shadow-claw init command", () => {
       "https://xt-ml.github.io/xeyes-kiosk/",
     );
     expect(config.webvm.enabled).toBe(true);
+    expect(config.security).toEqual({
+      workerScriptSrc: ["'wasm-unsafe-eval'", "blob:"],
+    });
     expect(config.webvm.mode).toBe("kiosk");
     expect(config.webvm.runtime.memoryMiB).toBe(512);
     expect(config.webvm.storage.dataDiskMode).toBe("persistent");

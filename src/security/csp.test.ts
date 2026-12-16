@@ -117,6 +117,7 @@ describe("csp", () => {
       allowedCustomElementDomains: ["example.org"],
       security: {
         scriptSrc: ["https://scripts.custom.com", "   ", 123 as any],
+        workerScriptSrc: ["'wasm-unsafe-eval'", "blob:", "   ", 456 as any],
         workerSrc: ["blob:", "   "],
         connectSrc: ["https://api.custom.com", ""],
       },
@@ -124,8 +125,37 @@ describe("csp", () => {
     const extracted = extractCspConfigOrigins(config);
     expect(extracted.scriptHosts).toContain("https://scripts.custom.com");
     expect(extracted.scriptHosts).toContain("https://example.org");
+    expect(extracted.workerScriptSources).toEqual([
+      "'wasm-unsafe-eval'",
+      "blob:",
+    ]);
     expect(extracted.workerSources).toContain("blob:");
     expect(extracted.connectSources).toContain("https://api.custom.com");
+  });
+
+  it("scopes security.workerScriptSrc and workerScriptSources to isWorkerScript=true", () => {
+    const config = {
+      security: {
+        workerScriptSrc: ["'wasm-unsafe-eval'", "blob:"],
+      },
+    };
+
+    const documentCsp = buildCspReportOnlyValue({
+      config,
+      workerScriptSources: ["https://worker-only.example.com"],
+    });
+    expect(documentCsp).toContain("script-src 'self' 'unsafe-inline';");
+    expect(documentCsp).not.toContain("'wasm-unsafe-eval'");
+    expect(documentCsp).not.toContain("https://worker-only.example.com");
+
+    const workerCsp = buildCspReportOnlyValue({
+      config,
+      isWorkerScript: true,
+      workerScriptSources: ["https://worker-only.example.com"],
+    });
+    expect(workerCsp).toContain(
+      "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://worker-only.example.com;",
+    );
   });
 
   it("handles non-existent rootPath in loadWorkspaceConfigSync", () => {

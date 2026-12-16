@@ -189,6 +189,7 @@ interface DialogEntry {
   osk?: X11OnScreenKeyboard;
   oskArmed?: boolean;
   oskActivitySinceArm?: boolean;
+  nativeKeyboardSeen?: boolean;
   oskFallbackTimer?: ReturnType<typeof setTimeout> | null;
   dropOverlay?: HTMLDivElement;
   dropOverlayText?: HTMLSpanElement;
@@ -770,6 +771,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     this.presenter?.focusWindow(entry.windowId);
     entry.oskArmed = true;
     entry.oskActivitySinceArm = false;
+    entry.nativeKeyboardSeen = false;
     if (entry.oskFallbackTimer) {
       clearTimeout(entry.oskFallbackTimer);
       entry.oskFallbackTimer = null;
@@ -811,6 +813,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     }
     entry.oskArmed = false;
     entry.oskActivitySinceArm = false;
+    entry.nativeKeyboardSeen = false;
     entry.osk?.clearAllModifiers();
     entry.osk?.setBuiltInKeyboardVisible(false);
     entry.osk?.setToolbarVisible(false);
@@ -1019,6 +1022,38 @@ export class ShadowClawX11Window extends ShadowClawElement {
       }
     };
 
+    let viewportSyncRaf = 0;
+
+    const syncAllEntriesForViewport = () => {
+      for (const entry of this.dialogs.values()) {
+        if (entry.isPopup) continue;
+        if (entry.mode === "maximized" || entry.mode === "fullscreen") {
+          this.syncViewportSize(entry);
+        } else if (entry.mode === "normal") {
+          this.clampDialogToViewport(
+            entry.dialog,
+            entry.canvas.width || MIN_X11_WINDOW_WIDTH,
+            entry.canvas.height || MIN_X11_WINDOW_HEIGHT,
+          );
+          this.syncWindowServerPosition(entry);
+        }
+      }
+    };
+
+    const scheduleViewportEntriesSync = () => {
+      if (typeof requestAnimationFrame === "function") {
+        if (viewportSyncRaf !== 0) {
+          cancelAnimationFrame(viewportSyncRaf);
+        }
+        viewportSyncRaf = requestAnimationFrame(() => {
+          viewportSyncRaf = 0;
+          syncAllEntriesForViewport();
+        });
+      } else {
+        syncAllEntriesForViewport();
+      }
+    };
+
     const updateKeyboardInset = () => {
       let inset = 0;
       const vk =
@@ -1047,12 +1082,43 @@ export class ShadowClawX11Window extends ShadowClawElement {
           Math.round(window.innerHeight - vv.height - (vv.offsetTop ?? 0)),
         );
       }
+      const prevNativeOpen = this.nativeKeyboardOpen;
       this.nativeKeyboardOpen = inset > 80;
       if (inset > 0) {
         this.style.setProperty("--x11-keyboard-inset", `${inset}px`);
       } else {
         this.style.removeProperty("--x11-keyboard-inset");
       }
+
+      if (this.nativeKeyboardOpen) {
+        for (const entry of this.dialogs.values()) {
+          if (entry.oskArmed) {
+            entry.nativeKeyboardSeen = true;
+          }
+        }
+      } else if (prevNativeOpen) {
+        const activeEl =
+          (this.shadowRoot?.activeElement as HTMLElement | null) ??
+          (typeof document !== "undefined"
+            ? (document.activeElement as HTMLElement | null)
+            : null);
+        for (const entry of this.dialogs.values()) {
+          if (
+            entry.oskArmed &&
+            entry.nativeKeyboardSeen &&
+            this.keyboardConfig.virtualKeyboard !== "builtin" &&
+            entry.osk?.oskEl.hidden !== false &&
+            activeEl !== entry.inputProxy?.element
+          ) {
+            this.dismissEntryKeyboard(entry);
+          }
+        }
+      }
+    };
+
+    const onViewportGeometryChange = () => {
+      updateKeyboardInset();
+      scheduleViewportEntriesSync();
     };
 
     const vv =
@@ -1069,13 +1135,26 @@ export class ShadowClawX11Window extends ShadowClawElement {
           ).virtualKeyboard
         : undefined;
 
-    vv?.addEventListener("resize", updateKeyboardInset);
+    vv?.addEventListener("resize", onViewportGeometryChange);
     vv?.addEventListener("scroll", updateKeyboardInset);
-    vk?.addEventListener?.("geometrychange", updateKeyboardInset);
+    vk?.addEventListener?.("geometrychange", onViewportGeometryChange);
+    if (typeof window !== "undefined") {
+      window.addEventListener("orientationchange", scheduleViewportEntriesSync);
+    }
     this.viewportInsetCleanup = () => {
-      vv?.removeEventListener("resize", updateKeyboardInset);
+      if (viewportSyncRaf !== 0 && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(viewportSyncRaf);
+        viewportSyncRaf = 0;
+      }
+      vv?.removeEventListener("resize", onViewportGeometryChange);
       vv?.removeEventListener("scroll", updateKeyboardInset);
-      vk?.removeEventListener?.("geometrychange", updateKeyboardInset);
+      vk?.removeEventListener?.("geometrychange", onViewportGeometryChange);
+      if (typeof window !== "undefined") {
+        window.removeEventListener(
+          "orientationchange",
+          scheduleViewportEntriesSync,
+        );
+      }
       this.nativeKeyboardOpen = false;
       this.style.removeProperty("--x11-keyboard-inset");
     };
@@ -1893,6 +1972,22 @@ export class ShadowClawX11Window extends ShadowClawElement {
     return { left, top };
   }
 
+  private getEntryHeaderHeight(entry: DialogEntry): number {
+    if (entry.isPopup) {
+      return 0;
+    }
+    const tbMode = entry.isKioskPrimary
+      ? this.resolveEntryTitlebar().mode
+      : "visible";
+    if (tbMode === "hidden" || tbMode === "auto-hide") {
+      return 0;
+    }
+    const headerRect = entry.header?.getBoundingClientRect();
+    return headerRect && headerRect.height > 0
+      ? Math.round(headerRect.height)
+      : FALLBACK_HEADER_HEIGHT;
+  }
+
   private syncWindowServerPosition(entry: DialogEntry): void {
     if (!this.presenter || entry.mode === "minimized") {
       return;
@@ -1906,12 +2001,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     } else {
       const elLeft = parseFloat(entry.dialog.style.left);
       const elTop = parseFloat(entry.dialog.style.top);
-      const headerRect = entry.header?.getBoundingClientRect();
-      const headerH = entry.isPopup
-        ? 0
-        : headerRect && headerRect.height > 0
-          ? Math.round(headerRect.height)
-          : FALLBACK_HEADER_HEIGHT;
+      const headerH = this.getEntryHeaderHeight(entry);
       x = Number.isFinite(elLeft) ? Math.round(elLeft) : 0;
       y = Number.isFinite(elTop) ? Math.round(elTop + headerH) : headerH;
     }
@@ -1929,25 +2019,55 @@ export class ShadowClawX11Window extends ShadowClawElement {
     this.syncWindowServerPosition(entry);
   }
 
+  private syncCanvasDisplayScale(entry: DialogEntry): void {
+    if (entry.isPopup) {
+      return;
+    }
+    if (entry.mode !== "maximized" && entry.mode !== "fullscreen") {
+      entry.canvas.style.width = "";
+      entry.canvas.style.height = "";
+      entry.canvas.classList.remove("x11-dialog__canvas--scaled");
+      return;
+    }
+    const bodyRect = entry.body?.getBoundingClientRect?.();
+    if (!bodyRect || bodyRect.width <= 0 || bodyRect.height <= 0) {
+      entry.canvas.style.width = "";
+      entry.canvas.style.height = "";
+      entry.canvas.classList.remove("x11-dialog__canvas--scaled");
+      return;
+    }
+    const cw = entry.canvas.width;
+    const ch = entry.canvas.height;
+    if (
+      cw > 0 &&
+      ch > 0 &&
+      (cw > bodyRect.width + 1 || ch > bodyRect.height + 1)
+    ) {
+      const scale = Math.min(bodyRect.width / cw, bodyRect.height / ch);
+      entry.canvas.style.width = `${Math.max(1, Math.floor(cw * scale))}px`;
+      entry.canvas.style.height = `${Math.max(1, Math.floor(ch * scale))}px`;
+      entry.canvas.classList.add("x11-dialog__canvas--scaled");
+    } else {
+      entry.canvas.style.width = "";
+      entry.canvas.style.height = "";
+      entry.canvas.classList.remove("x11-dialog__canvas--scaled");
+    }
+  }
+
   private syncViewportSize(entry: DialogEntry): void {
     if (entry.mode !== "maximized" && entry.mode !== "fullscreen") {
       return;
     }
-    const headerRect = entry.header?.getBoundingClientRect();
-    const tbMode = entry.isKioskPrimary
-      ? this.resolveEntryTitlebar().mode
-      : "visible";
-    const headerH =
-      tbMode === "hidden" || tbMode === "auto-hide"
-        ? 0
-        : headerRect && headerRect.height > 0
-          ? Math.round(headerRect.height)
-          : FALLBACK_HEADER_HEIGHT;
+    const headerH = this.getEntryHeaderHeight(entry);
     const bodyRect = entry.body?.getBoundingClientRect();
+    const vv =
+      typeof window !== "undefined" ? window.visualViewport : undefined;
     const vpW =
+      (vv && vv.width > 0 ? vv.width : undefined) ||
       (typeof window !== "undefined" && window.innerWidth) ||
       DEFAULT_SERVER_WIDTH;
     const vpH =
+      (vv && vv.height > 0 ? vv.height : undefined) ||
       (typeof window !== "undefined" && window.innerHeight) ||
       DEFAULT_SERVER_HEIGHT;
 
@@ -1964,6 +2084,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
 
     this.presenter?.resizeWindow(entry.windowId, targetW, targetH);
     this.syncWindowServerPosition(entry);
+    this.syncCanvasDisplayScale(entry);
   }
 
   private updateControlButtons(entry: DialogEntry): void {
@@ -2154,6 +2275,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       unregisterMinimizedFloatingWindow(entry.dialog as HTMLDialogElement);
     }
     this.applyNormalBounds(entry, entry.savedBounds);
+    this.syncCanvasDisplayScale(entry);
     this.bringToFront(entry.dialog, entry.windowId);
   }
 
@@ -2258,7 +2380,6 @@ export class ShadowClawX11Window extends ShadowClawElement {
     };
 
     const onKeyDown = (ev: KeyboardEvent) => {
-      canvas.classList.remove("x11-dialog__canvas--pointer-focused");
       if (ev.key === "Escape" && onEscapeFullscreen?.()) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -2762,6 +2883,18 @@ export class ShadowClawX11Window extends ShadowClawElement {
         captureShortcuts: this.keyboardConfig.captureShortcuts,
         getStickyModifierKeysyms: () => osk.getActiveModifierKeysyms(),
         consumeOneShotModifiers: () => osk.consumeOneShotModifiers(),
+        onFocusChange: (focused) => {
+          if (
+            !focused &&
+            entry.oskArmed &&
+            entry.nativeKeyboardSeen &&
+            !this.nativeKeyboardOpen &&
+            this.keyboardConfig.virtualKeyboard !== "builtin" &&
+            entry.osk?.oskEl.hidden !== false
+          ) {
+            this.dismissEntryKeyboard(entry);
+          }
+        },
         onInputActivity: () => {
           entry.oskActivitySinceArm = true;
         },
@@ -3614,6 +3747,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       entry.canvas.width = info.width;
       entry.canvas.height = info.height;
     }
+    this.syncCanvasDisplayScale(entry);
     this.notifyWindowsChanged();
   }
 

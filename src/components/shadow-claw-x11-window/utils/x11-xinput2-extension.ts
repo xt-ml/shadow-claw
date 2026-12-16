@@ -705,6 +705,7 @@ export function installX11XInput2Extension(server: XServerLike): void {
               clientMap.set(wid, winMap);
             }
 
+            const hadFocusIn = getClientMaskForWindow(client, wid, XI_FOCUS_IN);
             let off = 8;
             for (let i = 0; i < numMasks && off + 4 <= body.length; i++) {
               const deviceid = dv.getUint16(off, true);
@@ -721,8 +722,43 @@ export function installX11XInput2Extension(server: XServerLike): void {
                 winMap.set(deviceid, maskSlice);
               }
             }
+            const hasFocusIn = getClientMaskForWindow(client, wid, XI_FOCUS_IN);
             if (winMap.size === 0) clientMap.delete(wid);
             if (clientMap.size === 0) selections.delete(client);
+            if (
+              !hadFocusIn &&
+              hasFocusIn &&
+              s.focus?.wid === wid &&
+              win.mapped &&
+              (win.isViewable?.() ?? true)
+            ) {
+              const px = s.pointer?.x ?? 0;
+              const py = s.pointer?.y ?? 0;
+              const rootId = s.root?.id ?? 1;
+              const time = (s.now?.() ?? 0) >>> 0;
+              sendRawEvent(
+                client,
+                buildXIEnterFocusPacket({
+                  extensionOpcode: major,
+                  evtype: XI_FOCUS_IN,
+                  deviceid: DEVICE_MASTER_KEYBOARD,
+                  sourceid: DEVICE_SLAVE_KEYBOARD,
+                  time,
+                  mode: 0,
+                  detail: NOTIFY_NONLINEAR,
+                  rootId,
+                  eventId: win.id,
+                  childId: 0,
+                  rootX: px,
+                  rootY: py,
+                  eventX: px - absX(win),
+                  eventY: py - absY(win),
+                  focus: true,
+                  mods: currentModifiersMask(s),
+                  buttonsMask: currentXi2ButtonMask(s.pointer?.buttons ?? 0),
+                }),
+              );
+            }
             return;
           }
 

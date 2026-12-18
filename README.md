@@ -263,7 +263,7 @@ The agent has access to **50+ tools** including:
 | :-------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Files**       | `read_file`, `write_file`, `patch_file`, `delete_file`, `move_file`, `copy_file`, `create_directory`, `list_files`, `open_file`, `attach_file_to_chat`, `send_file`, `search_files`, `diff_files`                         |
 | **Shell**       | `bash` (native OS child process in headless CLI; `just-bash` emulator or optional WebVM via Unkernel (default) or v86 (compatibility) with interactive `@xterm/xterm` console and rootless X11 GUI forwarding in browser) |
-| **WebVM & X11** | `vm_status`, `x11_list_windows`, `x11_screenshot`, `x11_interact`, `x11_wait_for_window`, `terminal_read`, `terminal_send`, `vm_preview_port`                                                                             |
+| **WebVM & X11** | `vm_status`, `vm_list_apps`, `vm_launch_app`, `x11_list_windows`, `x11_screenshot`, `x11_interact`, `x11_wait_for_window`, `terminal_read`, `terminal_send`, `vm_preview_port`                                            |
 | **Built-in AI** | `summarize_text`, `write_text`, `rewrite_text`, `proofread_text`, `detect_language`, `translate_text` (defaults to Active Conversation LLM backend with opt-in local browser Task API polyfill)                           |
 | **Git**         | `git_clone`, `git_init`, `git_add`, `git_unstage`, `git_commit`, `git_push`, `git_pull`, `git_fetch`, `git_merge`, `git_diff`, and more                                                                                   |
 | **Web**         | `fetch_url`, `fetch_file`, `web_search` (DuckDuckGo via configurable CORS search proxy and URL templates)                                                                                                                 |
@@ -305,6 +305,10 @@ ShadowClaw renders X11 graphical apps launched inside the Unkernel WebVM directl
    ```
 
    By default (`VM_X11_TRANSPORT="tcp"`), Unkernel starts BusyBox `nc` (`127.0.0.1:6000` → `kwbox vsock connect 6000`) at boot and exports `DISPLAY=127.0.0.1:0` in every shell, while Alpine's built-in command handler auto-enables the `community` repo and installs `xeyes` (or `xclock`, `xcalc`) on first use. `<shadow-claw-x11-window>` supports desktop and mobile touch Pointer Events, viewport clamping, and ARIA live status announcements, and agents (guided by the bundled `webvm-alpine` skill) can inspect, screenshot, and interact with X11 windows via `x11_list_windows`, `x11_screenshot`, `x11_interact`, and `x11_wait_for_window`. For apps requiring a Unix domain socket (`DISPLAY=:0`), switch **X11 Transport** to **Unix Socket** in **Settings → WebVM** (or run `x11-up xeyes`); if installing `community` packages manually via `apk add`, run `/etc/kw-apk-enable` first. You can also publish a dedicated X11 or terminal appliance directly via `webvm.mode: "kiosk"` in `shadow-claw.config.json` and portable recipes (`npx shadow-claw init my-xeyes-kiosk --kiosk --recipe xeyes`). See [docs/subsystems/vm.md](docs/subsystems/vm.md) for architecture details.
+
+### WebVM Desktop Application Launcher
+
+The X11 window headers and kiosk handles can expose an **Apps** launcher for installed `.desktop` entries. It supports manually refreshed app/icon caches, site-configurable `webvm.display.launcher.allowList` restrictions, PNG/SVG and common image icons (including XPM conversion), detached GUI launches with startup stderr dialogs, and `Terminal=true` entries in the interactive terminal. Browser agents can use `vm_list_apps` and `vm_launch_app`; kiosk sites opt in by adding `"apps"` to `webvm.kiosk.titlebar.buttons`.
 
 ### Declarative Tools, Skills & Remote Importer
 

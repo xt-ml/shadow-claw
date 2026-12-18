@@ -21,7 +21,8 @@ export type WebVMKioskTitlebarButton =
   | "close"
   | "exit"
   | "keyboard"
-  | "import";
+  | "import"
+  | "apps";
 
 export type WebVMDragAndDropMode = "xdnd" | "stage-only" | "off";
 export type WebVMControlVisibilityMode = "auto" | "always" | "never";
@@ -67,6 +68,38 @@ export interface NormalizedWebVMKeyboard {
   unicodeKeymap: boolean;
   captureShortcuts: boolean;
   layout: string;
+}
+
+export interface SiteConfigWebVMLauncher {
+  /**
+   * Only these `.desktop` paths / Exec programs / directory prefixes (ending in
+   * `/`) are shown and launchable. Empty (default) allows everything.
+   */
+  allowList?: string[];
+  showIcons?: boolean;
+}
+
+export interface NormalizedWebVMLauncher {
+  allowList: string[];
+  showIcons: boolean;
+}
+
+export function normalizeDisplayLauncher(
+  raw: SiteConfigWebVMLauncher | undefined | null,
+): NormalizedWebVMLauncher {
+  const allowList: string[] = [];
+  if (Array.isArray(raw?.allowList)) {
+    for (const item of raw.allowList) {
+      if (typeof item !== "string") {
+        continue;
+      }
+      const trimmed = item.trim();
+      if (trimmed && !allowList.includes(trimmed)) {
+        allowList.push(trimmed);
+      }
+    }
+  }
+  return { allowList, showIcons: raw?.showIcons !== false };
 }
 
 export interface X11KeyboardRuntimeOverrides {
@@ -136,6 +169,7 @@ export interface WebVMKioskTitlebarButtonsConfig {
   exit?: boolean;
   keyboard?: boolean;
   import?: boolean;
+  apps?: boolean;
 }
 
 export interface SiteConfigWebVMKioskTitlebar {
@@ -159,6 +193,7 @@ export interface NormalizedWebVMKioskTitlebarButtons {
   exit: boolean;
   keyboard?: boolean;
   import?: boolean;
+  apps?: boolean;
 }
 
 export interface NormalizedWebVMKioskTitlebar {
@@ -317,6 +352,7 @@ export interface SiteConfigWebVM {
     x11Backdrop?: boolean;
     dragAndDrop?: SiteConfigWebVMDragAndDrop;
     keyboard?: SiteConfigWebVMKeyboard;
+    launcher?: SiteConfigWebVMLauncher;
   };
   audio?: {
     enabled?: boolean;
@@ -379,6 +415,7 @@ export interface NormalizedSiteConfigWebVM {
     x11Backdrop: boolean;
     dragAndDrop: NormalizedWebVMDragAndDrop;
     keyboard: NormalizedWebVMKeyboard;
+    launcher: NormalizedWebVMLauncher;
   };
   audio: {
     enabled: boolean;
@@ -1158,6 +1195,7 @@ function normalizeKioskTitlebar(options: {
       exit: selected.has("exit"),
       ...(selected.has("keyboard") ? { keyboard: true } : {}),
       ...(selected.has("import") ? { import: true } : {}),
+      ...(selected.has("apps") ? { apps: true } : {}),
     };
   } else if (rawButtons && typeof rawButtons === "object") {
     explicitFullscreenTrue = rawButtons.fullscreen === true;
@@ -1186,6 +1224,9 @@ function normalizeKioskTitlebar(options: {
         : {}),
       ...(typeof rawButtons.import === "boolean"
         ? { import: rawButtons.import }
+        : {}),
+      ...(typeof rawButtons.apps === "boolean"
+        ? { apps: rawButtons.apps }
         : {}),
     };
   } else {
@@ -1268,6 +1309,7 @@ export function normalizeSiteConfigWebVM(
           x11Backdrop: false,
           dragAndDrop: normalizeDisplayDragAndDrop(undefined, "bidirectional"),
           keyboard: normalizeDisplayKeyboard(undefined),
+          launcher: normalizeDisplayLauncher(undefined),
         },
         audio: { enabled: true },
         kiosk: {
@@ -1542,6 +1584,7 @@ export function normalizeSiteConfigWebVM(
         workspaceSync,
       ),
       keyboard: normalizeDisplayKeyboard(rawWebVM.display?.keyboard),
+      launcher: normalizeDisplayLauncher(rawWebVM.display?.launcher),
     },
     audio: {
       enabled: audioEnabled,

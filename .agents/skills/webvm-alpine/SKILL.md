@@ -3,7 +3,7 @@ name: webvm-alpine
 description: "Run Linux commands, install Alpine aarch64 packages, sync workspace files, and launch X11 GUI apps safely inside ShadowClaw's Unkernel WebVM (with graceful fallback to v86, just-bash, or headless mode)."
 user-invocable: true
 metadata:
-  allowed-tools: vm_status bash terminal_read terminal_send vm_preview_port x11_list_windows x11_wait_for_window x11_screenshot x11_interact read_file write_file list_files
+  allowed-tools: vm_status vm_list_apps vm_launch_app bash terminal_read terminal_send vm_preview_port x11_list_windows x11_wait_for_window x11_screenshot x11_interact read_file write_file list_files
 ---
 
 # WebVM & Alpine Linux Guide
@@ -45,6 +45,8 @@ apk add --no-cache <pkg>
 ## 4. Launching X11 GUI Apps Safely
 
 When `x11.enabled` is `true`, Unkernel exports `DISPLAY` (`127.0.0.1:0` for `tcp` transport, `:0` for `unix` transport) and runs `/tmp/x11-up` on boot.
+
+Prefer `vm_list_apps` to discover installed desktop entries and `vm_launch_app` to launch by the returned `.desktop` id. These tools apply the site's launcher allow-list and report stderr when an app exits during its startup probe. Use `x11_wait_for_window` and `x11_list_windows` to confirm that the new window mapped. Apps marked `Terminal=true` run in the interactive terminal.
 
 **Critical rule:** `bash` runs commands via non-interactive `exec` and waits for `stdout`/`stderr` pipes to close. Running `xeyes &` directly without closing stdio **will hang `bash` until timeout**.
 

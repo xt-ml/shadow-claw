@@ -46,6 +46,14 @@ import {
 } from "./utils/x11-input-proxy.js";
 import { X11OnScreenKeyboard } from "./utils/x11-osk.js";
 import {
+  X11LauncherPanel,
+  type X11LauncherHandler,
+} from "./utils/x11-launcher-panel.js";
+import type {
+  DesktopAppLaunchResult,
+  DesktopAppSummary,
+} from "../../shell/desktop-apps.js";
+import {
   attachKioskHandleController,
   type KioskHandleController,
 } from "./utils/kiosk-handle-controller.js";
@@ -55,6 +63,20 @@ import { getSharedAudioHost } from "../../utils/audio.js";
 import { effect } from "../../utils/signals.js";
 import shadowClawX11WindowStyles from "./shadow-claw-x11-window.css" with { type: "css" };
 import shadowClawX11WindowTemplate from "./shadow-claw-x11-window.html" with { type: "html" };
+
+export interface X11LauncherOptions {
+  showIcons?: boolean;
+  /** Called with stderr/exit details when an app fails to start. */
+  onError?: (result: DesktopAppLaunchResult, app: DesktopAppSummary) => void;
+  /** Called when a Terminal=true app needs the interactive terminal opened. */
+  onNeedTerminal?: (
+    result: DesktopAppLaunchResult,
+    app: DesktopAppSummary,
+  ) => void;
+}
+
+const LAUNCH_FOCUS_POLL_MS = 250;
+const LAUNCH_FOCUS_TIMEOUT_MS = 12_000;
 
 export type X11StageFilesHandler = (options: {
   files: VMStageFileInput[];
@@ -172,6 +194,7 @@ interface DialogEntry {
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D | null;
   importBtn?: HTMLButtonElement;
+  appsBtn?: HTMLButtonElement;
   keyboardBtn?: HTMLButtonElement;
   audioBtn?: HTMLButtonElement;
   minBtn?: HTMLButtonElement;
@@ -182,6 +205,7 @@ interface DialogEntry {
   kioskPill?: HTMLDivElement;
   pillReveal?: HTMLButtonElement;
   pillImportBtn?: HTMLButtonElement;
+  pillAppsBtn?: HTMLButtonElement;
   pillKeyboardBtn?: HTMLButtonElement;
   pillAudioBtn?: HTMLButtonElement;
   pillMinBtn?: HTMLButtonElement;
@@ -242,6 +266,15 @@ export class ShadowClawX11Window extends ShadowClawElement {
     ...DEFAULT_KEYBOARD_CONFIG,
   };
   private stageFilesHandler: X11StageFilesHandler | null = null;
+  private launcherHandler: X11LauncherHandler | null = null;
+  private launcherOptions: X11LauncherOptions = {};
+  private launcherPanel: X11LauncherPanel | null = null;
+  private launchFocusTimer: ReturnType<typeof setInterval> | null = null;
+  private launchFocusIntentVersion = 0;
+  private pendingLaunchFocus: {
+    windowIds: Set<number>;
+    intentVersion: number;
+  } | null = null;
 
   constructor() {
     super();
@@ -252,6 +285,13 @@ export class ShadowClawX11Window extends ShadowClawElement {
   }
 
   disconnectedCallback(): void {
+    if (this.launchFocusTimer) {
+      clearInterval(this.launchFocusTimer);
+      this.launchFocusTimer = null;
+    }
+    this.launcherPanel?.dispose();
+    this.launcherPanel = null;
+    this.pendingLaunchFocus = null;
     this.teardownPresenter();
     super.disconnectedCallback();
   }
@@ -297,6 +337,121 @@ export class ShadowClawX11Window extends ShadowClawElement {
 
   setStageFilesHandler(handler: X11StageFilesHandler | null): void {
     this.stageFilesHandler = handler;
+  }
+
+  /**
+   * Provide (or clear) the `.desktop` launcher backend. When set, an "Apps"
+   * button is shown on window headers and in the kiosk pill (the latter only
+   * when `kiosk.titlebar.buttons` includes `"apps"`).
+   */
+  setLauncherHandler(
+    handler: X11LauncherHandler | null,
+    options: X11LauncherOptions = {},
+  ): void {
+    this.launcherHandler = handler;
+    this.launcherOptions = { ...options };
+    if (this.launcherPanel) {
+      this.launcherPanel.dispose();
+      this.launcherPanel = null;
+    }
+    this.syncEntryFeatureControls();
+  }
+
+  hasLauncher(): boolean {
+    return this.launcherHandler !== null;
+  }
+
+  isLauncherOpen(): boolean {
+    return Boolean(this.launcherPanel?.isOpen());
+  }
+
+  /** Toggle the application launcher popover. Returns false when unavailable. */
+  toggleLauncher(): boolean {
+    if (!this.launcherHandler || !this.shadowRoot) {
+      return false;
+    }
+    if (!this.launcherPanel) {
+      this.launcherPanel = new X11LauncherPanel({
+        doc: document,
+        handler: this.launcherHandler,
+        showIcons: this.launcherOptions.showIcons,
+        onAnnounce: (msg) => this.announceStatus(msg),
+        onLaunchStarted: () => {
+          this.pendingLaunchFocus = {
+            windowIds: new Set(
+              Array.from(this.dialogs.values())
+                .filter((e) => !e.isPopup)
+                .map((e) => e.windowId),
+            ),
+            intentVersion: this.launchFocusIntentVersion,
+          };
+        },
+        onLaunched: (result) => {
+          this.announceStatus(`Launched ${result.name ?? result.id}`);
+          const pending = this.pendingLaunchFocus;
+          this.pendingLaunchFocus = null;
+          if (result.mode === "gui") {
+            this.focusNewWindowAfterLaunch(
+              pending?.windowIds ?? new Set(),
+              pending?.intentVersion ?? this.launchFocusIntentVersion,
+            );
+          }
+        },
+        onError: (result, app) => {
+          this.pendingLaunchFocus = null;
+          this.announceStatus(`${app.name} failed to start`);
+          this.launcherOptions.onError?.(result, app);
+        },
+        onNeedTerminal: (result, app) => {
+          this.launcherOptions.onNeedTerminal?.(result, app);
+        },
+      });
+      this.shadowRoot.appendChild(this.launcherPanel.element);
+    }
+    void this.launcherPanel.toggle();
+    return true;
+  }
+
+  /**
+   * After a launch begins, focus the first newly mapped normal window once.
+   * Never steals focus again after the user clicks elsewhere.
+   */
+  private focusNewWindowAfterLaunch(
+    knownWindowIds: Set<number>,
+    intentVersion: number,
+  ): void {
+    if (this.launchFocusTimer) {
+      clearInterval(this.launchFocusTimer);
+      this.launchFocusTimer = null;
+    }
+    const startedAt = Date.now();
+    const stop = () => {
+      if (this.launchFocusTimer) {
+        clearInterval(this.launchFocusTimer);
+        this.launchFocusTimer = null;
+      }
+    };
+    this.launchFocusTimer = setInterval(() => {
+      if (this.launchFocusIntentVersion !== intentVersion) {
+        stop();
+        return;
+      }
+      const fresh = Array.from(this.dialogs.values()).find(
+        (e) => !e.isPopup && !knownWindowIds.has(e.windowId),
+      );
+      if (fresh) {
+        stop();
+        if (fresh.mode === "minimized") {
+          this.setWindowMode(fresh, fresh.restoreModeAfterMinimize);
+        }
+        this.bringToFront(fresh.dialog, fresh.windowId);
+        this.focusCanvasSilently(fresh.canvas);
+        return;
+      }
+      if (Date.now() - startedAt > LAUNCH_FOCUS_TIMEOUT_MS) {
+        stop();
+      }
+    }, LAUNCH_FOCUS_POLL_MS);
   }
 
   hasOpenNormalWindow(): boolean {
@@ -726,7 +881,9 @@ export class ShadowClawX11Window extends ShadowClawElement {
   private computeEntryFeatureButtons(entry: DialogEntry): {
     showImport: boolean;
     showKeyboard: boolean;
+    showApps: boolean;
   } {
+    const hasLauncher = this.launcherHandler !== null;
     const touchOrNarrow = this.isTouchOrNarrowViewport();
     if (entry.isKioskPrimary && this.kioskConfig?.enabled) {
       const tb = this.resolveEntryTitlebar();
@@ -746,7 +903,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
               (this.keyboardConfig.showToggleButton === "auto" &&
                 touchOrNarrow)))),
       );
-      return { showImport, showKeyboard };
+      const showApps = hasLauncher && tb.buttons.apps === true;
+      return { showImport, showKeyboard, showApps };
     }
 
     const showImport = Boolean(
@@ -757,7 +915,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       this.keyboardConfig.virtualKeyboard !== "off" &&
       this.keyboardConfig.showToggleButton !== "never",
     );
-    return { showImport, showKeyboard };
+    return { showImport, showKeyboard, showApps: hasLauncher };
   }
 
   private syncEntryFeatureControls(): void {
@@ -767,10 +925,11 @@ export class ShadowClawX11Window extends ShadowClawElement {
         this.applyKioskStateToEntry(entry, true);
         continue;
       }
-      const { showImport, showKeyboard } =
+      const { showImport, showKeyboard, showApps } =
         this.computeEntryFeatureButtons(entry);
       if (entry.importBtn) entry.importBtn.hidden = !showImport;
       if (entry.keyboardBtn) entry.keyboardBtn.hidden = !showKeyboard;
+      if (entry.appsBtn) entry.appsBtn.hidden = !showApps;
     }
   }
 
@@ -1200,7 +1359,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
       return;
     }
     entry.isKioskPrimary = isPrimary;
-    const { showImport, showKeyboard } = this.computeEntryFeatureButtons(entry);
+    const { showImport, showKeyboard, showApps } =
+      this.computeEntryFeatureButtons(entry);
     if (isPrimary) {
       entry.dialog.dataset.kioskPrimary = "true";
       const tb = this.resolveEntryTitlebar();
@@ -1210,6 +1370,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       const anyButtonEnabled =
         showImport ||
         showKeyboard ||
+        showApps ||
         tb.buttons.audio ||
         tb.buttons.minimize ||
         tb.buttons.maximize ||
@@ -1226,6 +1387,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
         entry.titleEl.textContent = tb.title || entry.title;
       }
       if (entry.importBtn) entry.importBtn.hidden = !showImport;
+      if (entry.appsBtn) entry.appsBtn.hidden = !showApps;
       if (entry.keyboardBtn) entry.keyboardBtn.hidden = !showKeyboard;
       if (entry.audioBtn) entry.audioBtn.hidden = !tb.buttons.audio;
       if (entry.minBtn) entry.minBtn.hidden = !tb.buttons.minimize;
@@ -1239,6 +1401,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       if (entry.kioskPill) {
         entry.kioskPill.hidden = !frameless || !anyButtonEnabled;
         if (entry.pillImportBtn) entry.pillImportBtn.hidden = !showImport;
+        if (entry.pillAppsBtn) entry.pillAppsBtn.hidden = !showApps;
         if (entry.pillKeyboardBtn) entry.pillKeyboardBtn.hidden = !showKeyboard;
         if (entry.pillAudioBtn) entry.pillAudioBtn.hidden = !tb.buttons.audio;
         if (entry.pillMinBtn) entry.pillMinBtn.hidden = !tb.buttons.minimize;
@@ -1300,6 +1463,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       entry.dialog.classList.remove("x11-dialog--kiosk-titlebar-autohide");
       if (entry.titleEl) entry.titleEl.textContent = entry.title;
       if (entry.importBtn) entry.importBtn.hidden = !showImport;
+      if (entry.appsBtn) entry.appsBtn.hidden = !showApps;
       if (entry.keyboardBtn) entry.keyboardBtn.hidden = !showKeyboard;
       if (entry.audioBtn) entry.audioBtn.hidden = true;
       if (entry.minBtn) entry.minBtn.hidden = false;
@@ -2679,6 +2843,16 @@ export class ShadowClawX11Window extends ShadowClawElement {
     importBtn.title = "Import file";
     setFloatingWindowControlIcon(importBtn, "import");
 
+    const appsBtn = document.createElement("button");
+    appsBtn.type = "button";
+    appsBtn.className = "x11-dialog__btn";
+    appsBtn.dataset.action = "open-apps";
+    appsBtn.setAttribute("aria-label", "Open application launcher");
+    appsBtn.setAttribute("aria-haspopup", "dialog");
+    appsBtn.title = "Applications";
+    setFloatingWindowControlIcon(appsBtn, "apps");
+    appsBtn.hidden = true;
+
     const keyboardBtn = document.createElement("button");
     keyboardBtn.type = "button";
     keyboardBtn.className = "x11-dialog__btn";
@@ -2740,6 +2914,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     exitBtn.hidden = true;
 
     controls.append(
+      appsBtn,
       importBtn,
       keyboardBtn,
       audioBtn,
@@ -2779,6 +2954,17 @@ export class ShadowClawX11Window extends ShadowClawElement {
     setFloatingWindowControlIcon(pillImportBtn, "import");
     addPillLabel(pillImportBtn, "Import file");
     pillImportBtn.hidden = true;
+
+    const pillAppsBtn = document.createElement("button");
+    pillAppsBtn.type = "button";
+    pillAppsBtn.className = "x11-kiosk-pill__btn";
+    pillAppsBtn.dataset.action = "kiosk-apps";
+    pillAppsBtn.setAttribute("aria-label", "Open application launcher");
+    pillAppsBtn.setAttribute("aria-haspopup", "dialog");
+    pillAppsBtn.title = "Applications";
+    setFloatingWindowControlIcon(pillAppsBtn, "apps");
+    addPillLabel(pillAppsBtn, "Apps");
+    pillAppsBtn.hidden = true;
 
     const pillKeyboardBtn = document.createElement("button");
     pillKeyboardBtn.type = "button";
@@ -2881,6 +3067,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     pillReveal.hidden = true;
 
     kioskPill.append(
+      pillAppsBtn,
       pillImportBtn,
       pillKeyboardBtn,
       pillAudioBtn,
@@ -2966,6 +3153,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       canvas,
       ctx,
       importBtn,
+      appsBtn,
       keyboardBtn,
       audioBtn,
       minBtn,
@@ -2976,6 +3164,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       kioskPill,
       pillReveal,
       pillImportBtn,
+      pillAppsBtn,
       pillKeyboardBtn,
       pillAudioBtn,
       pillMinBtn,
@@ -3040,11 +3229,14 @@ export class ShadowClawX11Window extends ShadowClawElement {
       surface.append(osk.toolbarEl, osk.oskEl);
     }
 
-    const { showImport, showKeyboard } = this.computeEntryFeatureButtons(entry);
+    const { showImport, showKeyboard, showApps } =
+      this.computeEntryFeatureButtons(entry);
     importBtn.hidden = !showImport;
+    appsBtn.hidden = !showApps;
     keyboardBtn.hidden = !showKeyboard;
 
     const onDialogPointerDown = (ev: PointerEvent) => {
+      this.launchFocusIntentVersion++;
       if (
         entry.kioskHandleController?.isOpen() &&
         !this.isEventInsideX11Chrome(ev) &&
@@ -3513,6 +3705,14 @@ export class ShadowClawX11Window extends ShadowClawElement {
       }
     };
 
+    const onAppsClick = () => {
+      this.toggleLauncher();
+    };
+    const onPillAppsClick = () => {
+      entry.kioskHandleController?.close({ restoreFocus: "none" });
+      this.toggleLauncher();
+    };
+
     const onKeyboardClick = () => {
       this.toggleEntryKeyboard(entry);
     };
@@ -3719,6 +3919,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
     dialog.addEventListener("drop", onDrop as EventListener);
     importBtn.addEventListener("click", onImportClick);
     pillImportBtn.addEventListener("click", onPillImportClick);
+    appsBtn.addEventListener("click", onAppsClick);
+    pillAppsBtn.addEventListener("click", onPillAppsClick);
     keyboardBtn.addEventListener("click", onKeyboardClick);
     pillKeyboardBtn.addEventListener("click", onPillKeyboardClick);
     fileInput.addEventListener("change", onFileInputChange);
@@ -3795,6 +3997,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
       dialog.removeEventListener("drop", onDrop as EventListener);
       importBtn.removeEventListener("click", onImportClick);
       pillImportBtn.removeEventListener("click", onPillImportClick);
+      appsBtn.removeEventListener("click", onAppsClick);
+      pillAppsBtn.removeEventListener("click", onPillAppsClick);
       keyboardBtn.removeEventListener("click", onKeyboardClick);
       pillKeyboardBtn.removeEventListener("click", onPillKeyboardClick);
       fileInput.removeEventListener("change", onFileInputChange);

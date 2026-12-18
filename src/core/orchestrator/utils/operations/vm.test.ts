@@ -37,6 +37,7 @@ const {
   setVMX11Enabled,
   setVMX11KeyboardConfig,
   setVMX11Transport,
+  requestVMApps,
   stageFilesToVM,
   toggleVMX11Keyboard,
   resetVMUnkernelDataDisk,
@@ -706,5 +707,73 @@ describe("vm operations", () => {
     );
     expect(staged).toHaveLength(1);
     expect(staged[0]?.guestPath).toBe("/home/user/drops/sample.png");
+  });
+  describe("requestVMApps", () => {
+    function makeEventState(reply: (msg: any) => any | null) {
+      const listeners = new Map<string, Set<(p: any) => void>>();
+      const postMessage = jest.fn((msg: any) => {
+        const payload = reply(msg);
+        if (payload) {
+          queueMicrotask(() => {
+            for (const cb of listeners.get("vm-apps-result") ?? []) {
+              cb(payload);
+            }
+          });
+        }
+      });
+      return {
+        postMessage,
+        state: {
+          agentWorker: { postMessage },
+          events: {
+            on: (ev: string, cb: (p: any) => void) => {
+              if (!listeners.has(ev)) listeners.set(ev, new Set());
+              listeners.get(ev)!.add(cb);
+            },
+            off: (ev: string, cb: (p: any) => void) => {
+              listeners.get(ev)?.delete(cb);
+            },
+          },
+        } as any,
+        listeners,
+      };
+    }
+
+    it("posts a request and resolves with the worker result", async () => {
+      const { state, postMessage, listeners } = makeEventState((msg) => ({
+        requestId: msg.payload.requestId,
+        ok: true,
+        result: [{ id: "golf.desktop" }],
+      }));
+      const result = await requestVMApps(state, { action: "list" });
+      expect(result).toEqual([{ id: "golf.desktop" }]);
+      expect(postMessage).toHaveBeenCalledWith({
+        type: "vm-apps-request",
+        payload: expect.objectContaining({ action: "list" }),
+      });
+      expect(listeners.get("vm-apps-result")?.size).toBe(0);
+    });
+
+    it("rejects with the worker error and on timeout", async () => {
+      const failing = makeEventState((msg) => ({
+        requestId: msg.payload.requestId,
+        ok: false,
+        error: "boom",
+      }));
+      await expect(
+        requestVMApps(failing.state, { action: "launch", id: "x" }),
+      ).rejects.toThrow("boom");
+
+      const silent = makeEventState(() => null);
+      await expect(
+        requestVMApps(silent.state, { action: "list", timeoutMs: 5 }),
+      ).rejects.toThrow(/timed out/);
+    });
+
+    it("throws when no worker exists", async () => {
+      await expect(
+        requestVMApps({ events: undefined } as any, { action: "list" }),
+      ).rejects.toThrow(/not available/);
+    });
   });
 });

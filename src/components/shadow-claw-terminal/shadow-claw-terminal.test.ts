@@ -35,6 +35,7 @@ jest.unstable_mockModule(
     sendTerminalInput: mockSendTerminalInput,
     closeTerminalSession: mockCloseTerminalSession,
     resizeTerminalSession: mockResizeTerminalSession,
+    requestVMApps: jest.fn(),
     syncTerminalWorkspace: jest.fn(),
     flushTerminalWorkspace: jest.fn(),
     answerUserPrompt: jest.fn(),

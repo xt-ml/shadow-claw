@@ -63,6 +63,15 @@ export type WorkerInbound =
   | { type: "vm-terminal-open"; payload?: { groupId?: string } }
   | { type: "vm-terminal-resize"; payload: { cols: number; rows: number } }
   | {
+      type: "vm-apps-request";
+      payload: {
+        requestId: string;
+        action: "list" | "launch" | "icon";
+        id?: string;
+        icon?: string;
+      };
+    }
+  | {
       type: "vm-stage-files";
       payload: {
         requestId: string;
@@ -151,6 +160,15 @@ export type WorkerOutbound =
       payload: VMStageFilesResult & {
         requestId: string;
         staged: VMStagedFileResult[];
+      };
+    }
+  | {
+      type: "vm-apps-result";
+      payload: {
+        requestId: string;
+        ok: boolean;
+        result?: unknown;
+        error?: string;
       };
     }
   | { type: "vm-audio-connection"; payload: VMAudioConnectionPayload }

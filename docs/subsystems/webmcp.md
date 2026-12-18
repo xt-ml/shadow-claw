@@ -105,8 +105,8 @@ to consumers; older browsers and the current polyfill may ignore it.
 
 Each tool is registered with annotations resolved by `resolveWebMcpToolAnnotations(toolName)`:
 
-- `consequentialHint`: `true` for high-stakes, irreversible, or real-world actions requiring user confirmation (Chrome 154.0.8017.0+ / Issue #176). E.g. `bash`, `delete_file`, `delete_task`, `git_delete_repo`, `git_delete_branch`, `git_reset`, `git_push`, `email_send_message`, `clear_chat`, `x11_interact`, `terminal_send`.
-- `readOnlyHint`: `true` for query/inspection tools that do not mutate state (e.g. `read_file`, `list_files`, `git_status`, `list_tasks`, `vm_status`, `x11_list_windows`, `x11_screenshot`, `x11_wait_for_window`, `terminal_read`). `false` for mutating or consequential tools.
+- `consequentialHint`: `true` for high-stakes, irreversible, or real-world actions requiring user confirmation (Chrome 154.0.8017.0+ / Issue #176). E.g. `bash`, `delete_file`, `delete_task`, `git_delete_repo`, `git_delete_branch`, `git_reset`, `git_push`, `email_send_message`, `clear_chat`, `x11_interact`, `terminal_send`, `vm_launch_app`.
+- `readOnlyHint`: `true` for query/inspection tools that do not mutate state (e.g. `read_file`, `list_files`, `git_status`, `list_tasks`, `vm_status`, `vm_list_apps`, `x11_list_windows`, `x11_screenshot`, `x11_wait_for_window`, `terminal_read`). `false` for mutating or consequential tools.
 - `untrustedContentHint`: `true` (tool outputs may contain untrusted user or external web data).
 - `debugging`: optional boolean hint indicating a diagnostic or debugging tool.
 
@@ -210,18 +210,18 @@ Clears both `registeredToolControllers` and `registeredToolNames`.
 All tools in `TOOL_DEFINITIONS` (`src/subsystems/tools/index.ts`) are exposed via WebMCP. This
 includes the full built-in set:
 
-| Category      | Tools                                                                                                                                         |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Files         | `read_file`, `write_file`, `patch_file`, `list_files`, `open_file`, `attach_file_to_chat`                                                     |
-| Shell         | `bash`, `javascript`                                                                                                                          |
-| WebVM & X11   | `vm_status`, `x11_list_windows`, `x11_screenshot`, `x11_interact`, `x11_wait_for_window`, `terminal_read`, `terminal_send`, `vm_preview_port` |
-| Web           | `fetch_url`, `fetch_file`                                                                                                                     |
-| Git           | `git_clone`, `git_status`, `git_commit`, `git_push`, `git_pull`, and more                                                                     |
-| Tasks         | `create_task`, `list_tasks`, `update_task`, `delete_task`, `enable_task`, `disable_task`                                                      |
-| Memory        | `update_memory`                                                                                                                               |
-| Notifications | `show_toast`, `send_notification`                                                                                                             |
-| Remote MCP    | `remote_mcp_list_tools`, `remote_mcp_call_tool`                                                                                               |
-| Email         | `manage_email`, `email_read_messages`, `email_send_message`                                                                                   |
+| Category      | Tools                                                                                                                                                                          |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Files         | `read_file`, `write_file`, `patch_file`, `list_files`, `open_file`, `attach_file_to_chat`                                                                                      |
+| Shell         | `bash`, `javascript`                                                                                                                                                           |
+| WebVM & X11   | `vm_status`, `vm_list_apps`, `vm_launch_app`, `x11_list_windows`, `x11_screenshot`, `x11_interact`, `x11_wait_for_window`, `terminal_read`, `terminal_send`, `vm_preview_port` |
+| Web           | `fetch_url`, `fetch_file`                                                                                                                                                      |
+| Git           | `git_clone`, `git_status`, `git_commit`, `git_push`, `git_pull`, and more                                                                                                      |
+| Tasks         | `create_task`, `list_tasks`, `update_task`, `delete_task`, `enable_task`, `disable_task`                                                                                       |
+| Memory        | `update_memory`                                                                                                                                                                |
+| Notifications | `show_toast`, `send_notification`                                                                                                                                              |
+| Remote MCP    | `remote_mcp_list_tools`, `remote_mcp_call_tool`                                                                                                                                |
+| Email         | `manage_email`, `email_read_messages`, `email_send_message`                                                                                                                    |
 
 ---
 

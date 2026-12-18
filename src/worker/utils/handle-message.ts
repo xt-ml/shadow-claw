@@ -40,6 +40,7 @@ import {
 import { setStorageRoot } from "../../storage/storage.js";
 import { runWebVMKioskPipeline } from "../../shell/vm-recipe-runner.js";
 import type { NormalizedSiteConfigWebVM } from "../../utils/webvm-config.js";
+import { handleVMAppsRequest } from "./handle-vm-apps-request.js";
 import { executeTool } from "./execute-tool.js";
 import { executeToolChain } from "./tool-chain.js";
 import { resolveX11Request } from "../tools/vm/x11-rpc.js";
@@ -980,6 +981,29 @@ INCOMING_MESSAGE_HANDLERS.set("vm-stage-files", (db, payload) => {
           requestId,
           ok: false,
           staged: [],
+          error: err instanceof Error ? err.message : String(err),
+        },
+      });
+    });
+});
+
+INCOMING_MESSAGE_HANDLERS.set("vm-apps-request", (db, payload) => {
+  const requestId =
+    typeof payload?.requestId === "string" ? payload.requestId : "";
+
+  handleVMAppsRequest(db, payload)
+    .then((result) => {
+      post({
+        type: "vm-apps-result",
+        payload: { requestId, ok: true, result },
+      });
+    })
+    .catch((err) => {
+      post({
+        type: "vm-apps-result",
+        payload: {
+          requestId,
+          ok: false,
           error: err instanceof Error ? err.message : String(err),
         },
       });

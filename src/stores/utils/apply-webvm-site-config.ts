@@ -89,6 +89,14 @@ export async function applyWebVMSiteConfig(
 
   let changed = false;
   if (hasExplicitWebVM) {
+    // The launcher allowList is a site-declared restriction, not a user
+    // preference, so it is always written (regardless of `policy`).
+    const allowListJson = JSON.stringify(normalized.display.launcher.allowList);
+    if (
+      (await readCfg(db, CONFIG_KEYS.VM_LAUNCHER_ALLOW_LIST)) !== allowListJson
+    ) {
+      await writeCfg(db, CONFIG_KEYS.VM_LAUNCHER_ALLOW_LIST, allowListJson);
+    }
     changed =
       (await seedOrEnforce(CONFIG_KEYS.VM_ENGINE, normalized.runtime.engine)) ||
       changed;

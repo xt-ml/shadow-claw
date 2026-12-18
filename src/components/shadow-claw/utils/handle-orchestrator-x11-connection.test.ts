@@ -102,6 +102,7 @@ describe("handleOrchestratorX11Connection", () => {
     const setDragAndDropConfig = jest.fn();
     const setKeyboardConfig = jest.fn();
     const setStageFilesHandler = jest.fn();
+    const setLauncherHandler = jest.fn();
     const attachConnection = jest.fn();
     const load = jest.fn(async () => {});
 
@@ -115,6 +116,7 @@ describe("handleOrchestratorX11Connection", () => {
           el.setDragAndDropConfig = setDragAndDropConfig;
           el.setKeyboardConfig = setKeyboardConfig;
           el.setStageFilesHandler = setStageFilesHandler;
+          el.setLauncherHandler = setLauncherHandler;
         }
         return el;
       });
@@ -141,16 +143,27 @@ describe("handleOrchestratorX11Connection", () => {
         layout: "en",
       };
       const handler = jest.fn(async () => []);
+      const launcherHandler = {
+        list: jest.fn(async () => []),
+        launch: jest.fn(async () => ({ ok: true, id: "x" })),
+        icon: jest.fn(async () => null),
+      };
+      const launcherOptions = { showIcons: false };
 
       await handleOrchestratorX11Connection(root, { port }, load, false, null, {
         dragAndDropConfig: dnd,
         keyboardConfig: kbd,
         stageFilesHandler: handler,
+        launcher: { handler: launcherHandler, options: launcherOptions },
       });
 
       expect(setDragAndDropConfig).toHaveBeenCalledWith(dnd);
       expect(setKeyboardConfig).toHaveBeenCalledWith(kbd);
       expect(setStageFilesHandler).toHaveBeenCalledWith(handler);
+      expect(setLauncherHandler).toHaveBeenCalledWith(
+        launcherHandler,
+        launcherOptions,
+      );
       expect(attachConnection).toHaveBeenCalledWith(port);
     } finally {
       spy.mockRestore();

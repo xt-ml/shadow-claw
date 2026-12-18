@@ -4,6 +4,7 @@ import process from "node:process";
 import { getProjectRoot } from "../utils/resolve-project-root.js";
 import type {
   SiteConfigWebVM,
+  WebVMKioskTitlebarButton,
   WebVMKioskTitlebarMode,
   WebVMNetMode,
   WebVMRecipe,
@@ -119,9 +120,7 @@ function parseIncludeFileSpec(spec: string): {
 
 function parseKioskButtonsFlag(
   raw: string | undefined,
-):
-  | Array<"audio" | "minimize" | "maximize" | "fullscreen" | "close" | "exit">
-  | undefined {
+): WebVMKioskTitlebarButton[] | undefined {
   if (typeof raw !== "string") {
     return undefined;
   }
@@ -139,6 +138,7 @@ function parseKioskButtonsFlag(
     "fullscreen",
     "close",
     "exit",
+    "apps",
   ]);
   return trimmed
     .split(",")
@@ -451,6 +451,7 @@ export async function runInitCommand(
             x11: surface === "x11",
             x11Transport: options.x11Transport === "unix" ? "unix" : "tcp",
             x11Backdrop: false,
+            launcher: { allowList: [], showIcons: true },
           },
           audio: {
             enabled: options.audio !== false,

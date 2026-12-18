@@ -48,6 +48,8 @@ export const BROWSER_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "spawn_subagent",
   "terminal_read",
   "terminal_send",
+  "vm_launch_app",
+  "vm_list_apps",
   "vm_preview_port",
   "x11_interact",
   "x11_list_windows",

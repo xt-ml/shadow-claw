@@ -38,11 +38,15 @@ import {
 } from "./utils/handle-orchestrator-audio-connection.js";
 import { handleOrchestratorX11Connection } from "./utils/handle-orchestrator-x11-connection.js";
 import { handleOrchestratorX11Request } from "./utils/handle-orchestrator-x11-request.js";
+import { buildX11Launcher } from "./utils/build-x11-launcher.js";
 import {
   buildX11KioskConfig,
   setupKioskController,
 } from "./utils/kiosk-controller.js";
-import { resetVMUnkernelDataDisk } from "../../core/orchestrator/utils/operations/vm.js";
+import {
+  resetVMUnkernelDataDisk,
+  sendTerminalInput,
+} from "../../core/orchestrator/utils/operations/vm.js";
 import { handleShadowClawNavigate } from "./utils/handle-shadow-claw-navigate.js";
 import { historyState } from "./utils/history-state.js";
 import { loadPagesSidebarVisibilityPreference } from "./utils/load-pages-sidebar-visibility-preference.js";
@@ -621,6 +625,31 @@ export class ShadowClaw extends ShadowClawElement {
       };
 
     const vmX11Listener = (payload: VMX11ConnectionPayload) => {
+      const launcher = buildX11Launcher({
+        store: orchestratorStore,
+        events: this.orchestrator.events,
+        requestDialog: (options) =>
+          requestDialog(document, this.shadowRoot, options),
+        openTerminal: () => {
+          this.terminalVisible = true;
+          scheduleTerminalPlacement(
+            this.shadowRoot,
+            this.currentPage,
+            this.terminalElement,
+            this.terminalVisible,
+            this.terminalPlacementFrame,
+          );
+          updateTerminalToggle(
+            this.shadowRoot,
+            this.currentPage,
+            this.terminalVisible,
+            this.vmStatus,
+          );
+        },
+        sendTerminalInput: (data) => sendTerminalInput(this.orchestrator, data),
+        showIcons:
+          orchestratorStore.webvmConfig?.display.launcher.showIcons ?? true,
+      });
       void Promise.all([
         this.db
           ? getConfig(this.db, CONFIG_KEYS.VM_X11_BACKDROP).catch(
@@ -648,6 +677,10 @@ export class ShadowClaw extends ShadowClawElement {
               ),
               stageFilesHandler: (opts) =>
                 orchestratorStore.stageFilesToVM(opts),
+              launcher: {
+                handler: launcher.handler,
+                options: launcher.options,
+              },
             },
           ),
         )

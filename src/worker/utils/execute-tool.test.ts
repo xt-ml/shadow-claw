@@ -241,6 +241,12 @@ describe("executeTool.js", () => {
     jest.unstable_mockModule("../../shell/vm.js", () => ({
       bootVM: mockBootVM,
       executeInVM: mockExecuteInVM,
+      executeInVMRaw: jest.fn(async () => ({
+        stdout: "",
+        stderr: "",
+        exitCode: 0,
+        timedOut: false,
+      })),
       getVMBootModePreference: mockGetVMBootModePreference,
       getEffectiveVMUnkernelDistro: jest.fn(() => "alpine"),
       getVMEnginePreference: jest.fn(() => "unkernel"),

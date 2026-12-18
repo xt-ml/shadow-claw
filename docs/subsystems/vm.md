@@ -113,6 +113,14 @@ xeyes
 
 Because `DISPLAY=127.0.0.1:0` and the BusyBox `nc` relay are already active at boot, Alpine's `command_not_found_handle` automatically enables `community`, installs `xeyes`, and launches it directly into a draggable non-modal browser `<dialog>` canvas. (If installing `community` packages manually via `apk add`, run `/etc/kw-apk-enable` first; if using **Unix Socket** mode, run `x11-up xeyes` or rely on `DISPLAY=:0` once `socat` is installed.)
 
+### `.desktop` Application Launcher
+
+When X11 forwarding is active, the **Apps** button in an X11 window header or kiosk handle opens a cached launcher grid. Kiosk sites opt in with `"apps"` in `webvm.kiosk.titlebar.buttons`; `webvm.display.launcher` accepts `allowList` and `showIcons`. An empty `allowList` (the default) allows all visible applications. Rules can match a `.desktop` file path, an `Exec` program path or basename, or a directory prefix ending in `/`. This restricts the launcher and its agent tools, not arbitrary commands issued through `bash`.
+
+The worker returns raw `.desktop` contents; the host parses `[Desktop Entry]`, filters `NoDisplay`, `Hidden`, `OnlyShowIn` / `NotShowIn`, and unusable application entries, and caches parsed apps and icons until **Refresh** is clicked. Icons are discovered from `hicolor` and `/usr/share/pixmaps`, preferring 64px/scalable icons; SVG and common browser image formats are displayed directly, while XPM is converted to PNG. GUI applications launch detached with stderr and exit status probed for 1.5 seconds; an early failure is shown in a dialog. A newly mapped X11 window is focused once, unless the user focuses another X11 window first. `Terminal=true` entries are sent to the interactive terminal. `DBusActivatable` is not supported in v1.
+
+The browser-only `vm_list_apps` and `vm_launch_app` agent tools use the same enumeration, allow-list, and launch path. The UI communicates with the worker through `vm-apps-request` / `vm-apps-result` (`list`, `launch`, and `icon` actions).
+
 ## Sound Output (Web Audio)
 
 When `VM_SOUND_ENABLED` is enabled (default `"true"`), ShadowClaw bridges guest ALSA/OSS audio from the Web Worker to the main thread's shared `shadow-claw/audio` layer (`AudioHost` in `src/utils/audio.ts`, routed onto the named `"vm"` bus via `PcmAudioStream` in `src/utils/audio-pcm-stream.ts`):
@@ -127,6 +135,7 @@ When `VM_SOUND_ENABLED` is enabled (default `"true"`), ShadowClaw bridges guest 
 Agents and external WebMCP callers can inspect WebVM state, drive X11 GUI windows, interact with the live terminal session, and preview guest HTTP services via dedicated tools in `src/subsystems/tools/vm.ts` (guided by the bundled `webvm-alpine` declarative skill at `.agents/skills/webvm-alpine/SKILL.md`):
 
 - **`vm_status`** (`src/worker/tools/vm/vm-status.ts`, read-only, headless-safe): Reports active backend (`unkernel`, `v86`, or headless), boot state, outbound networking policy/mode, X11 forwarding state, and workspace paths.
+- **`vm_list_apps` / `vm_launch_app`** (`src/worker/tools/vm/app-tools.ts`, browser-only): Enumerate visible, site-allow-listed `.desktop` apps and launch a GUI app detached or send a `Terminal=true` command to the interactive terminal.
 - **X11 Window Inspection & Control** (`src/worker/tools/vm/x11-tools.ts`, browser-only):
   - **`x11_list_windows`** (read-only): Lists mapped X11 windows (`windowId`, `title`, geometry, mode, active state).
   - **`x11_screenshot`** (read-only): Captures a window's composited `<canvas>` as a multimodal PNG/JPEG image block + metadata (`normalizeWebMcpToolResult` adapts image blocks for WebMCP).
@@ -155,6 +164,7 @@ Agents and external WebMCP callers can inspect WebVM state, drive X11 GUI window
 | `VM_UNKERNEL_DATA_DISK_SIZE_GIB` | `4`                                   | `4`–`32` GiB                                       | Virtual size of the sparse Unkernel `kwdata` ext4 disk (clamped to quota)                         |
 | `VM_SOUND_ENABLED`               | `"true"`                              | `"true"`, `"false"`                                | Enable WebVM audio forwarding (`kwsnd` / `snd-sb16`) to the shared `shadow-claw/audio` `"vm"` bus |
 | `VM_X11_ENABLED`                 | `"true"`                              | `"true"`, `"false"`                                | Enable Unkernel vsock X11 display forwarding to `<shadow-claw-x11-window>`                        |
+| `VM_LAUNCHER_ALLOW_LIST`         | `[]`                                  | JSON string array                                  | Site-enforced `.desktop` path / Exec program / directory-prefix allow-list                        |
 | `VM_X11_BACKDROP`                | `"false"`                             | `"true"`, `"false"`                                | Optional darkened backdrop behind open X11 windows (off by default)                               |
 | `VM_X11_TRANSPORT`               | `"tcp"`                               | `"tcp"`, `"unix"`                                  | Unkernel X11 transport: loopback BusyBox `nc` (`127.0.0.1:0`) vs Unix socket (`:0` via `socat`)   |
 | `VM_X11_KEYBOARD_MODE`           | `""`                                  | `""` (inherit), `auto`, `system`, `builtin`, `off` | Runtime override for `webvm.display.keyboard.virtualKeyboard`                                     |

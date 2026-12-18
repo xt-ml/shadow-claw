@@ -137,7 +137,7 @@ describe("shadow-claw init command", () => {
       recipe: ["xeyes"],
       kioskTitlebar: "auto-hide",
       kioskTitlebarDelay: 4500,
-      kioskButtons: "fullscreen,exit",
+      kioskButtons: "fullscreen,exit,apps",
       yes: true,
     });
 
@@ -148,7 +148,7 @@ describe("shadow-claw init command", () => {
     expect(config.webvm.kiosk.titlebar).toEqual({
       mode: "auto-hide",
       autoHideDelayMs: 4500,
-      buttons: ["fullscreen", "exit"],
+      buttons: ["fullscreen", "exit", "apps"],
     });
 
     const hiddenDir = path.join(tempDir, "hidden-titlebar-kiosk");

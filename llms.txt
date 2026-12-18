@@ -81,6 +81,10 @@ When to look elsewhere:
 - [Protected Resource Metadata (RFC 9728)](https://xt-ml.github.io/shadow-claw/.well-known/oauth-protected-resource): OAuth PRM discovery
 - [Stateless MCP Server Subsystem](https://xt-ml.github.io/shadow-claw/docs/subsystems/mcp-server.md): Complete architectural documentation for MCP Streamable HTTP & STDIO transports
 
+## WebVM Desktop Application Launcher
+
+The X11 window headers and kiosk handles can display a manually refreshed grid of installed `.desktop` apps. Configure `webvm.display.launcher.allowList` to restrict the launcher (empty means allow any) and add `"apps"` to kiosk `webvm.kiosk.titlebar.buttons` to opt in. `vm_list_apps` and `vm_launch_app` expose the same filtered app list and launch path to browser agents; GUI launches are detached, early stderr is surfaced in a dialog, and `Terminal=true` entries use the interactive terminal.
+
 ## Optional
 
 - [Subsystems](https://xt-ml.github.io/shadow-claw/docs/README.md#subsystems): CLI, control plane, MCP server, backup, Theming & Stylesheets, Shell, VM, git, channels, tools, declarative tools, Remote Tool & Skill Importer, Agent Skills, providers, local models & Hugging Face, built-in AI Task APIs, notifications, Electron, reactive UI, component library, Storybook, modular library exports, shared utilities (including SEO metadata generation), crypto, WebMCP, Web Share Target, [Monaco Code Editor](https://xt-ml.github.io/shadow-claw/docs/subsystems/monaco-editor.md), and more

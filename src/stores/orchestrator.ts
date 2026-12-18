@@ -7,6 +7,7 @@ import { CONFIG_KEYS, DEFAULT_GROUP_ID } from "../config/config.js";
 import {
   flushTerminalWorkspace,
   relaunchWebVMKiosk,
+  requestVMApps,
   stageFilesToVM,
   startWebVMKiosk,
   syncTerminalWorkspace,
@@ -15,6 +16,11 @@ import type {
   VMStageFileInput,
   VMStagedFileResult,
 } from "../shell/vm-stage-files.js";
+import type {
+  DesktopAppIcon,
+  DesktopAppLaunchResult,
+  DesktopAppSummary,
+} from "../shell/desktop-apps.js";
 import { applyWebVMSiteConfig } from "./utils/apply-webvm-site-config.js";
 import {
   isKioskModeBypassedByUrl,
@@ -947,6 +953,45 @@ export class OrchestratorStore {
     return stageFilesToVM(this.orchestrator, {
       ...options,
       groupId: options.groupId || this._activeGroupId.get(),
+    });
+  }
+
+  /**
+   * Enumerate `.desktop` applications installed in the running WebVM.
+   */
+  async listDesktopApps(): Promise<DesktopAppSummary[]> {
+    if (!this.orchestrator) {
+      throw new Error("Orchestrator is not initialized.");
+    }
+    return requestVMApps<DesktopAppSummary[]>(this.orchestrator, {
+      action: "list",
+    });
+  }
+
+  /**
+   * Launch a `.desktop` application (by id) inside the running WebVM.
+   */
+  async launchDesktopApp(id: string): Promise<DesktopAppLaunchResult> {
+    if (!this.orchestrator) {
+      throw new Error("Orchestrator is not initialized.");
+    }
+    return requestVMApps<DesktopAppLaunchResult>(this.orchestrator, {
+      action: "launch",
+      id,
+      timeoutMs: 60_000,
+    });
+  }
+
+  /**
+   * Read the best icon file for a `.desktop` `Icon=` value from the VM.
+   */
+  async readDesktopAppIcon(icon: string): Promise<DesktopAppIcon | null> {
+    if (!this.orchestrator) {
+      throw new Error("Orchestrator is not initialized.");
+    }
+    return requestVMApps<DesktopAppIcon | null>(this.orchestrator, {
+      action: "icon",
+      icon,
     });
   }
 

@@ -808,6 +808,7 @@ export const CONSEQUENTIAL_TOOL_NAMES: ReadonlySet<string> = new Set([
   "git_push",
   "git_reset",
   "terminal_send",
+  "vm_launch_app",
   "x11_interact",
 ]);
 
@@ -841,6 +842,7 @@ export const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "summarize_text",
   "terminal_read",
   "translate_text",
+  "vm_list_apps",
   "vm_status",
   "web_search",
   "write_text",

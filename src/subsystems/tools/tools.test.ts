@@ -211,6 +211,24 @@ describe("TOOL_DEFINITIONS", () => {
       "windows",
     ]);
 
+    const listApps: any = TOOL_DEFINITIONS.find(
+      (d) => d.name === "vm_list_apps",
+    );
+    expect(listApps).toBeDefined();
+    expect(listApps.output_schema.required).toEqual(
+      expect.arrayContaining(["apps", "count"]),
+    );
+
+    const launchApp: any = TOOL_DEFINITIONS.find(
+      (d) => d.name === "vm_launch_app",
+    );
+    expect(launchApp).toBeDefined();
+    expect(launchApp.input_schema.required).toEqual(["id"]);
+    expect(launchApp.input_schema.properties.id).toBeDefined();
+    expect(launchApp.output_schema.required).toEqual(
+      expect.arrayContaining(["ok", "id"]),
+    );
+
     const termRead: any = TOOL_DEFINITIONS.find(
       (d) => d.name === "terminal_read",
     );

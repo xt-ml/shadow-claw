@@ -1180,7 +1180,7 @@ program
   )
   .option(
     "--kiosk-buttons <list>",
-    "Comma-separated kiosk titlebar buttons (audio,minimize,maximize,fullscreen,close,exit) or 'none'",
+    "Comma-separated kiosk titlebar buttons (audio,minimize,maximize,fullscreen,close,exit,apps) or 'none'",
   )
   .option("--allow-exit", "Allow ?kiosk=0 / hotkey escape hatch", true)
   .option("--no-allow-exit", "Disable kiosk escape hatch")

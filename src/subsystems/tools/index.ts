@@ -29,6 +29,8 @@ import { get_current_time } from "./time.js";
 import {
   terminal_read,
   terminal_send,
+  vm_launch_app,
+  vm_list_apps,
   vm_preview_port,
   vm_status,
   x11_interact,
@@ -189,6 +191,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   translate_text,
   update_memory,
   update_task,
+  vm_launch_app,
+  vm_list_apps,
   vm_preview_port,
   vm_status,
   web_search,

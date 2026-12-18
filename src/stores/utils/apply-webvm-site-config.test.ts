@@ -136,4 +136,34 @@ describe("applyWebVMSiteConfig", () => {
     expect(store.get(CONFIG_KEYS.VM_ENGINE)).toBe("v86");
     expect(store.get(CONFIG_KEYS.VM_BOOT_MODE)).toBe("9p");
   });
+  it("always writes the site launcher allowList as a JSON array", async () => {
+    const { store, getConfig, setConfig } = makeInMemoryDb({
+      [CONFIG_KEYS.VM_LAUNCHER_ALLOW_LIST]: JSON.stringify(["stale"]),
+    });
+
+    await applyWebVMSiteConfig(
+      {} as any,
+      {
+        webvm: {
+          enabled: true,
+          policy: "default",
+          display: { launcher: { allowList: ["/usr/bin/", "freecell"] } },
+        },
+      },
+      null,
+      { getConfig, setConfig },
+    );
+
+    expect(
+      JSON.parse(store.get(CONFIG_KEYS.VM_LAUNCHER_ALLOW_LIST) as string),
+    ).toEqual(["/usr/bin/", "freecell"]);
+
+    await applyWebVMSiteConfig({} as any, { webvm: { enabled: true } }, null, {
+      getConfig,
+      setConfig,
+    });
+    expect(
+      JSON.parse(store.get(CONFIG_KEYS.VM_LAUNCHER_ALLOW_LIST) as string),
+    ).toEqual([]);
+  });
 });

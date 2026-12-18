@@ -122,11 +122,18 @@ describe("handleMessage.js", () => {
       bootVM: mockBootVM,
       createTerminalSession: mockCreateTerminalSession,
       executeInVM: jest.fn(),
+      executeInVMRaw: jest.fn(async () => ({
+        stdout: "",
+        stderr: "",
+        exitCode: 0,
+        timedOut: false,
+      })),
       flushVMWorkspaceToHost: mockFlushVMWorkspaceToHost,
       getVMBootModePreference: mockGetVMBootModePreference,
       getVMStatus: mockGetVMStatus,
       isVMBusy: mockIsVMBusy,
       isVMReady: jest.fn(() => true),
+      isTerminalSessionActive: jest.fn(() => false),
       setVMBootHostPreference: mockSetVMBootHostPreference,
       setVMBootModePreference: mockSetVMBootModePreference,
       setVMEnginePreference: mockSetVMEnginePreference,
@@ -159,6 +166,7 @@ describe("handleMessage.js", () => {
       subscribeVMBootOutput: mockSubscribeVMBootOutput,
       syncVMWorkspaceFromHost: mockSyncVMWorkspaceFromHost,
       shutdownVM: mockShutdownVM,
+      sendToActiveTerminalSession: jest.fn(() => false),
     }));
 
     jest.unstable_mockModule("../../shell/vm-recipe-runner.js", () => ({

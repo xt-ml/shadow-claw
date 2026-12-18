@@ -539,7 +539,6 @@ export const DEBIAN_PACKAGES_HTTP_REWRITE_CMD = [
 ].join("\n");
 
 export const DEFAULT_ALPINE_CORS_MIRRORS: readonly string[] = [
-  "https://repo.c48.uk",
   "https://mirrors.sdu.edu.cn",
 ];
 export const DEFAULT_DEBIAN_CORS_MIRRORS: readonly string[] = [

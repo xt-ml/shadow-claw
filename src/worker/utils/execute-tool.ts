@@ -29,6 +29,10 @@ import {
   executeTerminalSend,
 } from "../tools/vm/terminal-tools.js";
 import { executeVmPreviewPort } from "../tools/vm/vm-preview-port.js";
+import {
+  executeVmLaunchApp,
+  executeVmListApps,
+} from "../tools/vm/app-tools.js";
 import { executeVmStatus } from "../tools/vm/vm-status.js";
 import {
   executeX11Interact,
@@ -202,6 +206,10 @@ TOOL_HANDLERS.set("vm_preview_port", (db, input, groupId) =>
   executeVmPreviewPort(db, input, groupId),
 );
 TOOL_HANDLERS.set("vm_status", (db) => executeVmStatus(db));
+TOOL_HANDLERS.set("vm_list_apps", (db) => executeVmListApps(db));
+TOOL_HANDLERS.set("vm_launch_app", (db, input) =>
+  executeVmLaunchApp(db, input),
+);
 TOOL_HANDLERS.set("x11_interact", (_db, input) => executeX11Interact(input));
 TOOL_HANDLERS.set("x11_list_windows", () => executeX11ListWindows());
 TOOL_HANDLERS.set("x11_screenshot", (db, input, groupId) =>

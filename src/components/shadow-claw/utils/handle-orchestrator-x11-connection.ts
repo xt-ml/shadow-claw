@@ -3,8 +3,10 @@ import type { VMX11ConnectionPayload } from "../../../subsystems/worker/types.js
 import type {
   ShadowClawX11Window,
   X11KioskConfig,
+  X11LauncherOptions,
   X11StageFilesHandler,
 } from "../../shadow-claw-x11-window/shadow-claw-x11-window.js";
+import type { X11LauncherHandler } from "../../shadow-claw-x11-window/utils/x11-launcher-panel.js";
 import type {
   NormalizedWebVMDragAndDrop,
   NormalizedWebVMKeyboard,
@@ -14,6 +16,10 @@ export interface OrchestratorX11ConnectionOptions {
   dragAndDropConfig?: NormalizedWebVMDragAndDrop | null;
   keyboardConfig?: NormalizedWebVMKeyboard | null;
   stageFilesHandler?: X11StageFilesHandler | null;
+  launcher?: {
+    handler: X11LauncherHandler | null;
+    options?: X11LauncherOptions;
+  };
 }
 
 export async function handleOrchestratorX11Connection(
@@ -66,6 +72,13 @@ export async function handleOrchestratorX11Connection(
 
   if (options?.stageFilesHandler !== undefined) {
     x11Host.setStageFilesHandler?.(options.stageFilesHandler);
+  }
+
+  if (options?.launcher !== undefined) {
+    x11Host.setLauncherHandler?.(
+      options.launcher.handler,
+      options.launcher.options,
+    );
   }
 
   x11Host.attachConnection?.(port);

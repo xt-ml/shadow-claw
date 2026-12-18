@@ -801,3 +801,82 @@ export async function stageFilesToVM(
     }
   });
 }
+
+const DEFAULT_VM_APPS_TIMEOUT_MS = 30_000;
+let vmAppsSeq = 0;
+
+/**
+ * Request a `.desktop` launcher operation (`list` | `launch` | `icon`) from the
+ * VM worker and await its `vm-apps-result`.
+ */
+export async function requestVMApps<T = unknown>(
+  state: Pick<
+    OrchestratorState,
+    "agentWorker" | "ensureWorkerReady" | "events"
+  >,
+  request: {
+    action: "list" | "launch" | "icon";
+    id?: string;
+    icon?: string;
+    timeoutMs?: number;
+  },
+): Promise<T> {
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+  if (!state.agentWorker) {
+    throw new Error("VM worker is not available.");
+  }
+
+  const requestId = `apps-${Date.now()}-${++vmAppsSeq}`;
+  const timeoutMs =
+    typeof request.timeoutMs === "number" && request.timeoutMs > 0
+      ? request.timeoutMs
+      : DEFAULT_VM_APPS_TIMEOUT_MS;
+
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const finish = () => {
+      settled = true;
+      clearTimeout(timer);
+      state.events?.off?.("vm-apps-result", onResult);
+    };
+    const onResult = (payload: any) => {
+      if (settled || !payload || payload.requestId !== requestId) {
+        return;
+      }
+      finish();
+      if (payload.ok) {
+        resolve(payload.result as T);
+      } else {
+        reject(new Error(payload.error || "VM app request failed."));
+      }
+    };
+    const timer = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      finish();
+      reject(new Error(`VM app request timed out after ${timeoutMs}ms.`));
+    }, timeoutMs);
+
+    state.events?.on?.("vm-apps-result", onResult);
+
+    try {
+      state.agentWorker!.postMessage({
+        type: "vm-apps-request",
+        payload: {
+          requestId,
+          action: request.action,
+          ...(request.id ? { id: request.id } : {}),
+          ...(request.icon ? { icon: request.icon } : {}),
+        },
+      });
+    } catch (err) {
+      if (!settled) {
+        finish();
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
+  });
+}

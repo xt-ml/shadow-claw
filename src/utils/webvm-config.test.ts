@@ -625,4 +625,69 @@ describe("webvm-config", () => {
       ).toThrow(/Conflicting recipe target distros/);
     });
   });
+  describe("display.launcher and the apps titlebar button", () => {
+    it("defaults launcher to allow-all with icons", () => {
+      const normalized = normalizeSiteConfigWebVM({
+        webvm: { enabled: true },
+      });
+      expect(normalized?.display.launcher).toEqual({
+        allowList: [],
+        showIcons: true,
+      });
+      const legacy = normalizeSiteConfigWebVM({
+        settings: { internetAccess: false },
+      });
+      expect(legacy?.display.launcher).toEqual({
+        allowList: [],
+        showIcons: true,
+      });
+    });
+
+    it("normalizes allowList entries and showIcons", () => {
+      const normalized = normalizeSiteConfigWebVM({
+        webvm: {
+          enabled: true,
+          display: {
+            launcher: {
+              allowList: [" /usr/bin/ ", "freecell", "", 7, "freecell"],
+              showIcons: false,
+            },
+          },
+        },
+      });
+      expect(normalized?.display.launcher).toEqual({
+        allowList: ["/usr/bin/", "freecell"],
+        showIcons: false,
+      });
+    });
+
+    it("supports the apps titlebar button in array and object form", () => {
+      const arrayForm = normalizeSiteConfigWebVM({
+        webvm: {
+          enabled: true,
+          mode: "kiosk",
+          kiosk: {
+            titlebar: { mode: "hidden", buttons: ["apps", "exit"] },
+          },
+        },
+      });
+      expect(arrayForm?.kiosk.titlebar.buttons.apps).toBe(true);
+
+      const objectForm = normalizeSiteConfigWebVM({
+        webvm: {
+          enabled: true,
+          mode: "kiosk",
+          kiosk: {
+            titlebar: { mode: "hidden", buttons: { apps: true, exit: true } },
+          },
+        },
+      });
+      expect(objectForm?.kiosk.titlebar.buttons.apps).toBe(true);
+
+      const absent = normalizeSiteConfigWebVM({
+        webvm: { enabled: true, mode: "kiosk" },
+      });
+      expect(absent?.kiosk.titlebar.buttons.apps).toBeUndefined();
+    });
+  });
 });

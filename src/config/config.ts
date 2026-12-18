@@ -1226,6 +1226,7 @@ export const CONFIG_KEYS = {
   VM_UNKERNEL_NET_MODE: "vm_unkernel_net_mode",
   VM_UNKERNEL_RELEASE_TAG: "vm_unkernel_release_tag",
   VM_UNKERNEL_WISP_URL: "vm_unkernel_wisp_url",
+  VM_LAUNCHER_ALLOW_LIST: "vm_launcher_allow_list",
   VM_X11_BACKDROP: "vm_x11_backdrop",
   VM_X11_ENABLED: "vm_x11_enabled",
   VM_X11_KEYBOARD_LAYOUT: "vm_x11_keyboard_layout",

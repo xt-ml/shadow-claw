@@ -1280,6 +1280,13 @@ describe("webmcp integration", () => {
         untrustedContentHint: true,
       });
 
+      expect(READ_ONLY_TOOL_NAMES.has("vm_list_apps")).toBe(true);
+      expect(resolveWebMcpToolAnnotations("vm_launch_app")).toEqual({
+        readOnlyHint: false,
+        consequentialHint: true,
+        untrustedContentHint: true,
+      });
+
       for (const x11Tool of [
         "terminal_read",
         "x11_list_windows",

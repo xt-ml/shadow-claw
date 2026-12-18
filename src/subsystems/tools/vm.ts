@@ -482,3 +482,69 @@ export const vm_preview_port: ToolDefinition = {
     ],
   },
 };
+
+export const vm_list_apps: ToolDefinition = {
+  name: "vm_list_apps",
+  description:
+    "List graphical/desktop applications installed in the WebVM, discovered from freedesktop `.desktop` files " +
+    "(NoDisplay/Hidden/OnlyShowIn filtered, site allowList applied). Use the returned `id` with vm_launch_app.",
+  input_schema: { type: "object", properties: {} },
+  output_schema: {
+    type: "object",
+    properties: {
+      apps: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            name: { type: "string" },
+            comment: { type: "string" },
+            icon: { type: "string" },
+            terminal: { type: "boolean" },
+            categories: { type: "array", items: { type: "string" } },
+            path: { type: "string" },
+            exec: { type: "string" },
+          },
+          required: ["id", "name", "terminal"],
+        },
+      },
+      count: { type: "number" },
+    },
+    required: ["apps", "count"],
+  },
+};
+
+export const vm_launch_app: ToolDefinition = {
+  name: "vm_launch_app",
+  description:
+    "Launch a desktop application in the WebVM by its `.desktop` id (from vm_list_apps). GUI apps start detached and " +
+    "appear as X11 windows (use x11_wait_for_window / x11_screenshot next); apps with Terminal=true are sent to the " +
+    "interactive terminal. If the app exits within ~1.5s the result includes its exit code and stderr.",
+  input_schema: {
+    type: "object",
+    properties: {
+      id: {
+        type: "string",
+        description: 'The `.desktop` id, for example "freecell.desktop".',
+      },
+    },
+    required: ["id"],
+  },
+  output_schema: {
+    type: "object",
+    properties: {
+      ok: { type: "boolean" },
+      id: { type: "string" },
+      name: { type: "string" },
+      mode: { type: "string", enum: ["gui", "terminal"] },
+      command: { type: "string" },
+      exited: { type: "boolean" },
+      exitCode: { type: "number" },
+      stderr: { type: "string" },
+      terminalSent: { type: "boolean" },
+      error: { type: "string" },
+    },
+    required: ["ok", "id"],
+  },
+};

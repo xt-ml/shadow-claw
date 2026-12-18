@@ -18,6 +18,7 @@ export type ControlIconName =
   | "audio-waiting"
   | "keyboard"
   | "import"
+  | "apps"
   | "kiosk-exit";
 
 export const RESIZE_DIRECTIONS: readonly ResizeDirection[] = [
@@ -139,6 +140,11 @@ export function setFloatingWindowControlIcon(
     }
     case "import":
       addPath("M7 2.5V8.5 M4.5 6L7 8.5L9.5 6 M2.5 9.5V11.5H11.5V9.5");
+      break;
+    case "apps":
+      addPath(
+        "M2.5 2.5H6V6H2.5Z M8 2.5H11.5V6H8Z M2.5 8H6V11.5H2.5Z M8 8H11.5V11.5H8Z",
+      );
       break;
     case "kiosk-exit":
       addPath("M5.5 2.5H3.5a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2");

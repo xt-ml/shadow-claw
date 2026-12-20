@@ -316,6 +316,10 @@ export interface SiteConfigWebVMNetworkPhase {
   netMode?: WebVMNetMode;
 }
 
+export interface SiteConfigWebVMProvisionNetworkPhase extends SiteConfigWebVMNetworkPhase {
+  alpineCacheMirror?: string;
+}
+
 export interface SiteConfigWebVM {
   enabled?: boolean;
   mode?: WebVMMode;
@@ -340,7 +344,7 @@ export interface SiteConfigWebVM {
   network?: {
     internetAccess?: boolean;
     netMode?: WebVMNetMode;
-    provision?: SiteConfigWebVMNetworkPhase;
+    provision?: SiteConfigWebVMProvisionNetworkPhase;
     runtime?: SiteConfigWebVMNetworkPhase;
     wispUrl?: string;
     gatewayUrl?: string;
@@ -399,6 +403,7 @@ export interface NormalizedSiteConfigWebVM {
     provision: {
       internetAccess: boolean;
       netMode: WebVMNetMode;
+      alpineCacheMirror?: string;
     };
     runtime: {
       internetAccess: boolean;
@@ -1554,6 +1559,13 @@ export function normalizeSiteConfigWebVM(
       provision: {
         internetAccess: provisionInternetAccess,
         netMode: provisionNetMode,
+        ...(typeof rawWebVM.network?.provision?.alpineCacheMirror ===
+          "string" && rawWebVM.network.provision.alpineCacheMirror.trim()
+          ? {
+              alpineCacheMirror:
+                rawWebVM.network.provision.alpineCacheMirror.trim(),
+            }
+          : {}),
       },
       runtime: {
         internetAccess: runtimeInternetAccess,

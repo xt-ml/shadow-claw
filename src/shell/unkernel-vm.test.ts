@@ -816,6 +816,201 @@ describe("unkernel-vm", () => {
       );
     });
 
+    it("uses cached APKs while falling back upstream for uncached indexes", async () => {
+      const routes: Record<string, (req: Request) => Promise<Response>>[] = [];
+      const calledUrls: string[] = [];
+      const fetchImpl = jest.fn<any>(async (url: string) => {
+        calledUrls.push(url);
+        if (
+          url.startsWith("https://pages.example") &&
+          url.endsWith("APKINDEX.tar.gz")
+        ) {
+          return new Response("index not cached", { status: 404 });
+        }
+        return new Response("asset available", { status: 200 });
+      });
+      const sdk = {
+        fetchRoutes: jest.fn(
+          (_inner: unknown, handlers: Record<string, any>) => {
+            routes.push(handlers);
+            return { kind: "fetchRoutes" };
+          },
+        ),
+      };
+
+      createPackagesBackend(sdk, {
+        fetchImpl,
+        alpineMirrors: [
+          "https://custom-alpine.example",
+          DEFAULT_ALPINE_CORS_MIRRORS[0]!,
+        ],
+        alpineCacheMirror: "https://pages.example/xeyes-assets",
+        alpineStartIndex: 0,
+      });
+
+      const indexResponse = await routes[0]!["dl-cdn.alpinelinux.org"]!(
+        new Request(
+          "http://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/APKINDEX.tar.gz",
+        ),
+      );
+      const response = await routes[0]!["dl-cdn.alpinelinux.org"]!(
+        new Request(
+          "http://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/xeyes.apk",
+        ),
+      );
+      const secondResponse = await routes[0]!["dl-cdn.alpinelinux.org"]!(
+        new Request(
+          "http://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/libxau.apk",
+        ),
+      );
+
+      expect(indexResponse.status).toBe(200);
+      expect(response.status).toBe(200);
+      expect(secondResponse.status).toBe(200);
+      expect(calledUrls).toEqual([
+        "https://pages.example/xeyes-assets/alpine/v3.25/main/aarch64/APKINDEX.tar.gz",
+        "https://custom-alpine.example/alpine/v3.25/main/aarch64/APKINDEX.tar.gz",
+        "https://pages.example/xeyes-assets/alpine/v3.25/main/aarch64/xeyes.apk",
+        "https://pages.example/xeyes-assets/alpine/v3.25/main/aarch64/libxau.apk",
+      ]);
+    });
+
+    it("does not request the APK cache for non-aarch64 Alpine paths", async () => {
+      const routes: Record<string, (req: Request) => Promise<Response>>[] = [];
+      const calledUrls: string[] = [];
+      const sdk = {
+        fetchRoutes: jest.fn(
+          (_inner: unknown, handlers: Record<string, any>) => {
+            routes.push(handlers);
+            return { kind: "fetchRoutes" };
+          },
+        ),
+      };
+
+      createPackagesBackend(sdk, {
+        fetchImpl: jest.fn<any>(async (url: string) => {
+          calledUrls.push(url);
+          return new Response("upstream", { status: 200 });
+        }),
+        alpineMirrors: ["https://custom-alpine.example"],
+        alpineCacheMirror: "https://pages.example/xeyes-assets",
+        alpineStartIndex: 0,
+      });
+
+      const response = await routes[0]!["dl-cdn.alpinelinux.org"]!(
+        new Request(
+          "http://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/xeyes.apk",
+        ),
+      );
+
+      expect(response.status).toBe(200);
+      expect(calledUrls).toEqual([
+        "https://custom-alpine.example/alpine/v3.25/main/x86_64/xeyes.apk",
+      ]);
+
+      calledUrls.length = 0;
+      const debianResponse = await routes[0]!["deb.debian.org"]!(
+        new Request("http://deb.debian.org/debian/dists/trixie/InRelease"),
+      );
+      expect(debianResponse.status).toBe(200);
+      expect(
+        calledUrls.some((url) => url.startsWith("https://pages.example")),
+      ).toBe(false);
+    });
+
+    it.each(["429", "503", "network"] as const)(
+      "falls back after an APK cache %s failure and skips it for the rest of the session",
+      async (failure) => {
+        const routes: Record<string, (req: Request) => Promise<Response>>[] =
+          [];
+        const calledUrls: string[] = [];
+        const sdk = {
+          fetchRoutes: jest.fn(
+            (_inner: unknown, handlers: Record<string, any>) => {
+              routes.push(handlers);
+              return { kind: "fetchRoutes" };
+            },
+          ),
+        };
+
+        createPackagesBackend(sdk, {
+          fetchImpl: jest.fn<any>(async (url: string) => {
+            calledUrls.push(url);
+            if (url.startsWith("https://pages.example")) {
+              if (failure === "network") {
+                throw new TypeError("Failed to fetch");
+              }
+              return new Response("cache unavailable", {
+                status: Number(failure),
+              });
+            }
+            return new Response("upstream", { status: 200 });
+          }),
+          alpineMirrors: ["https://custom-alpine.example"],
+          alpineCacheMirror: "https://pages.example/xeyes-assets",
+          alpineStartIndex: 0,
+        });
+
+        const handler = routes[0]!["dl-cdn.alpinelinux.org"]!;
+        for (const packageName of ["xeyes", "libxau"]) {
+          const response = await handler(
+            new Request(
+              `http://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/${packageName}.apk`,
+            ),
+          );
+          expect(response.status).toBe(200);
+        }
+
+        expect(calledUrls).toEqual([
+          "https://pages.example/xeyes-assets/alpine/v3.25/main/aarch64/xeyes.apk",
+          "https://custom-alpine.example/alpine/v3.25/main/aarch64/xeyes.apk",
+          "https://custom-alpine.example/alpine/v3.25/main/aarch64/libxau.apk",
+        ]);
+      },
+    );
+
+    it("returns the last upstream failure when the cache misses and all mirrors fail", async () => {
+      const routes: Record<string, (req: Request) => Promise<Response>>[] = [];
+      const calledUrls: string[] = [];
+      const sdk = {
+        fetchRoutes: jest.fn(
+          (_inner: unknown, handlers: Record<string, any>) => {
+            routes.push(handlers);
+            return { kind: "fetchRoutes" };
+          },
+        ),
+      };
+
+      createPackagesBackend(sdk, {
+        fetchImpl: jest.fn<any>(async (url: string) => {
+          calledUrls.push(url);
+          if (url.startsWith("https://pages.example")) {
+            return new Response("not cached", { status: 404 });
+          }
+          return new Response("upstream unavailable", { status: 503 });
+        }),
+        alpineMirrors: [
+          "https://custom-alpine.example",
+          "https://secondary-alpine.example",
+        ],
+        alpineCacheMirror: "https://pages.example/xeyes-assets",
+        alpineStartIndex: 0,
+      });
+
+      const response = await routes[0]!["dl-cdn.alpinelinux.org"]!(
+        new Request(
+          "http://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/xeyes.apk",
+        ),
+      );
+
+      expect(response.status).toBe(503);
+      expect(calledUrls).toEqual([
+        "https://pages.example/xeyes-assets/alpine/v3.25/main/aarch64/xeyes.apk",
+        "https://custom-alpine.example/alpine/v3.25/main/aarch64/xeyes.apk",
+        "https://secondary-alpine.example/alpine/v3.25/main/aarch64/xeyes.apk",
+      ]);
+    });
+
     it("rotates mirrors round-robin across sessions while staying sticky within a session and failing over cleanly", async () => {
       const makeSdk = (
         routesOut: Record<string, (req: Request) => Promise<Response>>[],

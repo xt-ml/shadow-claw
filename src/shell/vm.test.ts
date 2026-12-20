@@ -2404,6 +2404,7 @@ describe("vm wrapper", () => {
       setVMProvisionNetworkOverride({
         allowFullInternetAccess: true,
         netMode: "packages",
+        alpineCacheMirror: "https://xt-ml.github.io/xeyes-assets",
       });
       setVMEnginePreference("unkernel");
       setVMBootModePreference("auto");
@@ -2418,6 +2419,9 @@ describe("vm wrapper", () => {
         expect(capturedBootOpts).toHaveLength(1);
         expect(capturedBootOpts[0].allowFullInternetAccess).toBe(true);
         expect(capturedBootOpts[0].netMode).toBe("packages");
+        expect(capturedBootOpts[0].alpineCacheMirror).toBe(
+          "https://xt-ml.github.io/xeyes-assets",
+        );
         expect(capturedBootOpts[0].diskNamespace).toBe("kiosk-test");
         expect(getVMAllowFullInternetAccessPreference()).toBe(false);
         expect(getVMUnkernelNetModePreference()).toBe("off");

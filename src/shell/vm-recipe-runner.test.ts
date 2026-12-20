@@ -187,7 +187,16 @@ describe("vm-recipe-runner", () => {
   });
 
   it("provisions directly on first boot, syncs disk, locks runtime network off, and launches detached", async () => {
-    const config = makeKioskConfig();
+    const config = makeKioskConfig({
+      network: {
+        provision: {
+          internetAccess: true,
+          netMode: "packages",
+          alpineCacheMirror: "https://xt-ml.github.io/xeyes-assets/",
+        },
+        runtime: { internetAccess: false, netMode: "off" },
+      },
+    });
     const { deps, executed, bootCalls, stored } = makeFakeDeps();
     const stages: VMKioskStagePayload[] = [];
 
@@ -201,7 +210,11 @@ describe("vm-recipe-runner", () => {
     expect(result.provisioned).toBe(true);
     expect(result.selfHealed).toBe(false);
     expect(bootCalls).toEqual([
-      { allowFullInternetAccess: true, netMode: "packages" },
+      {
+        allowFullInternetAccess: true,
+        netMode: "packages",
+        alpineCacheMirror: "https://xt-ml.github.io/xeyes-assets/",
+      },
       null,
     ]);
     expect(deps.syncVMDataDisk).toHaveBeenCalledTimes(1);

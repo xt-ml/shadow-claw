@@ -256,6 +256,7 @@ let preferredUnkernelDiskNamespace: string | null = null;
 let provisionNetworkOverride: {
   allowFullInternetAccess?: boolean;
   netMode?: UnkernelNetMode;
+  alpineCacheMirror?: string;
 } | null = null;
 let preferredSoundEnabled = true;
 let preferredX11Enabled = true;
@@ -904,6 +905,7 @@ export function setVMProvisionNetworkOverride(
   override: {
     allowFullInternetAccess?: boolean;
     netMode?: UnkernelNetMode;
+    alpineCacheMirror?: string;
   } | null,
 ): void {
   if (!override) {
@@ -917,12 +919,17 @@ export function setVMProvisionNetworkOverride(
     ...(override.netMode !== undefined
       ? { netMode: normalizeUnkernelNetMode(override.netMode) }
       : {}),
+    ...(typeof override.alpineCacheMirror === "string" &&
+    override.alpineCacheMirror.trim()
+      ? { alpineCacheMirror: override.alpineCacheMirror.trim() }
+      : {}),
   };
 }
 
 export function getVMProvisionNetworkOverride(): {
   allowFullInternetAccess?: boolean;
   netMode?: UnkernelNetMode;
+  alpineCacheMirror?: string;
 } | null {
   return provisionNetworkOverride;
 }
@@ -1862,6 +1869,10 @@ async function bootUnkernelVM(bootToken: number): Promise<void> {
       wispUrl: preferredUnkernelWispUrl,
       gatewayUrl: preferredUnkernelGatewayUrl,
       alpineMirror: preferredUnkernelAlpineMirror,
+      alpineCacheMirror:
+        effectiveDistro === "alpine"
+          ? provisionNetworkOverride?.alpineCacheMirror
+          : null,
       debianMirror: preferredUnkernelDebianMirror,
       allowLoopbackProxy: true,
       memoryMiB: preferredUnkernelMemoryMiB,

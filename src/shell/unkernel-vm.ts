@@ -245,6 +245,7 @@ export interface UnkernelAdapterOptions {
   wispUrl?: string | null;
   gatewayUrl?: string | null;
   alpineMirror?: string | null;
+  alpineCacheMirror?: string | null;
   debianMirror?: string | null;
   allowLoopbackProxy?: boolean;
   probeNetCapabilities?: (
@@ -576,6 +577,7 @@ let nextDebianMirrorCursor = Math.floor(
 export interface PackagesBackendOptions {
   fetchImpl?: typeof fetch;
   alpineMirrors?: readonly string[];
+  alpineCacheMirror?: string | null;
   debianMirrors?: readonly string[];
   origin?: string | null;
   alpineStartIndex?: number;
@@ -1113,7 +1115,10 @@ function createMirrorPoolRouteHandler(
   pool: MirrorPoolState,
   allowedPrefixes: readonly string[],
   fetchImpl: typeof fetch,
+  alpineCacheMirror?: string,
 ): (request: Request) => Promise<Response> {
+  let alpineCacheUnavailable = false;
+
   return async (request: Request): Promise<Response> => {
     const { pathname } = new URL(request.url);
     if (
@@ -1123,14 +1128,53 @@ function createMirrorPoolRouteHandler(
       return new Response(null, { status: 404 });
     }
 
-    if (pool.mirrors.length === 0) {
+    if (pool.mirrors.length === 0 && !alpineCacheMirror) {
       return new Response(null, { status: 503 });
     }
 
-    const startIdx = pool.activeIndex;
     let lastResponse: Response | null = null;
     let lastError: unknown;
 
+    if (
+      alpineCacheMirror &&
+      !alpineCacheUnavailable &&
+      /\/aarch64\//.test(pathname)
+    ) {
+      try {
+        const response = await fetchFromMirror(
+          alpineCacheMirror,
+          pathname,
+          request,
+          fetchImpl,
+        );
+        if (
+          !isRetryableMirrorStatus(response.status) &&
+          response.status !== 404
+        ) {
+          return response;
+        }
+        if (response.status !== 404) {
+          alpineCacheUnavailable = true;
+        }
+        lastResponse = response;
+        const cancel = response.body?.cancel;
+        if (typeof cancel === "function") {
+          await cancel.call(response.body).catch(() => {});
+        }
+      } catch (err) {
+        if (request.signal?.aborted) {
+          throw err;
+        }
+        alpineCacheUnavailable = true;
+        lastError = err;
+      }
+    }
+
+    if (pool.mirrors.length === 0) {
+      return lastResponse ?? new Response(null, { status: 503 });
+    }
+
+    const startIdx = pool.activeIndex;
     for (let offset = 0; offset < pool.mirrors.length; offset += 1) {
       const idx = (startIdx + offset) % pool.mirrors.length;
       const mirrorBase = pool.mirrors[idx]!;
@@ -1180,6 +1224,10 @@ export function createPackagesBackend(
   }
 
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const alpineCacheMirror = normalizeUnkernelPackageMirrorUrl(
+    options.alpineCacheMirror,
+    "alpine",
+  );
   const alpineMirrors = normalizeMirrorList(
     options.alpineMirrors ?? DEFAULT_ALPINE_CORS_MIRRORS,
   );
@@ -1204,6 +1252,7 @@ export function createPackagesBackend(
       alpinePool,
       ["/alpine/"],
       fetchImpl,
+      alpineCacheMirror || undefined,
     ),
     "deb.debian.org": createMirrorPoolRouteHandler(
       debianPool,
@@ -1257,19 +1306,31 @@ export function normalizeUnkernelPackageMirrorUrl(
 
 function buildPackagesBackendOptions(options: {
   alpineMirror?: string | null;
+  alpineCacheMirror?: string | null;
   debianMirror?: string | null;
 }): PackagesBackendOptions {
   const pkgOptions: PackagesBackendOptions = {};
+  const cacheAlpine = normalizeUnkernelPackageMirrorUrl(
+    options.alpineCacheMirror,
+    "alpine",
+  );
   const preferredAlpine = normalizeUnkernelPackageMirrorUrl(
     options.alpineMirror,
     "alpine",
   );
-  if (preferredAlpine) {
+  if (cacheAlpine || preferredAlpine) {
     pkgOptions.alpineMirrors = [
-      preferredAlpine,
-      ...DEFAULT_ALPINE_CORS_MIRRORS.filter((m) => m !== preferredAlpine),
+      ...new Set(
+        [preferredAlpine, ...DEFAULT_ALPINE_CORS_MIRRORS].filter(
+          (mirror): mirror is string =>
+            Boolean(mirror) && mirror !== cacheAlpine,
+        ),
+      ),
     ];
     pkgOptions.alpineStartIndex = 0;
+    if (cacheAlpine) {
+      pkgOptions.alpineCacheMirror = cacheAlpine;
+    }
   }
   const preferredDebian = normalizeUnkernelPackageMirrorUrl(
     options.debianMirror,
@@ -1336,6 +1397,7 @@ export async function resolveUnkernelNetwork(options: {
   wispUrl?: string | null;
   gatewayUrl?: string | null;
   alpineMirror?: string | null;
+  alpineCacheMirror?: string | null;
   debianMirror?: string | null;
   assetBaseUrl?: string | null;
   serverBaseUrl?: string | null;
@@ -2539,6 +2601,7 @@ export async function createUnkernelVM(
     wispUrl: options.wispUrl,
     gatewayUrl: options.gatewayUrl,
     alpineMirror: options.alpineMirror,
+    alpineCacheMirror: options.alpineCacheMirror,
     debianMirror: options.debianMirror,
     assetBaseUrl: options.assetBaseUrl,
     serverBaseUrl: options.serverBaseUrl,

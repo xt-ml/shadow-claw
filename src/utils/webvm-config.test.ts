@@ -69,6 +69,32 @@ describe("webvm-config", () => {
       );
     });
 
+    it("normalizes an optional Alpine mirror for provisioning only", () => {
+      const normalized = normalizeSiteConfigWebVM({
+        webvm: {
+          enabled: true,
+          mode: "kiosk",
+          network: {
+            provision: {
+              alpineCacheMirror: " https://xt-ml.github.io/xeyes-assets/ ",
+            },
+          },
+        },
+      });
+
+      expect(normalized?.network.provision.alpineCacheMirror).toBe(
+        "https://xt-ml.github.io/xeyes-assets/",
+      );
+      expect(normalized?.network.runtime).not.toHaveProperty(
+        "alpineCacheMirror",
+      );
+
+      const legacy = normalizeSiteConfigWebVM({
+        webvm: { enabled: true, mode: "kiosk" },
+      });
+      expect(legacy?.network.provision).not.toHaveProperty("alpineCacheMirror");
+    });
+
     it("respects flat shorthand keys and explicit false runtime internetAccess", () => {
       const normalized = normalizeSiteConfigWebVM({
         webvm: {

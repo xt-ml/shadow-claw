@@ -64,6 +64,7 @@ export interface WebVMKioskRunnerDeps {
     override: {
       allowFullInternetAccess?: boolean;
       netMode?: WebVMNetMode;
+      alpineCacheMirror?: string;
     } | null,
   ) => void;
   bootVM: () => Promise<void>;
@@ -882,6 +883,12 @@ export async function runWebVMKioskPipeline(
           allowFullInternetAccess:
             options.config.network.provision.internetAccess,
           netMode: options.config.network.provision.netMode,
+          ...(options.config.network.provision.alpineCacheMirror
+            ? {
+                alpineCacheMirror:
+                  options.config.network.provision.alpineCacheMirror,
+              }
+            : {}),
         });
       } else {
         deps.setProvisionNetworkOverride(null);

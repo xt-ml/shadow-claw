@@ -538,6 +538,12 @@ describe("apply-site-config", () => {
       expect(
         patchBaseHref('<head><base href="/"></head>', "/shadow-claw/"),
       ).toBe('<head><base href="/shadow-claw/" /></head>');
+      expect(
+        patchBaseHref(
+          "<head><base href=/ ></head>",
+          "/shadow-claw-single-file/",
+        ),
+      ).toBe('<head><base href="/shadow-claw-single-file/" /></head>');
     });
 
     it("patches canonical URL, og:url, og:title, and twitter:title when siteUrl or site metadata is configured", () => {

@@ -1,0 +1,35 @@
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+it("preserves HTML structure and quoted asset URLs for production build post-processing", () => {
+  const configUrl = new URL(
+    "../../../configs/rolldown/rolldown.config.mjs",
+    import.meta.url,
+  );
+  const script = `
+    import assert from "node:assert/strict";
+    const { default: configs } = await import(${JSON.stringify(configUrl.href)});
+    const frontend = configs.find((config) => config.input === "src/core/index.ts");
+    const copy = frontend.plugins.find((plugin) => plugin.name === "copy");
+    const html = '<!doctype html><html lang="en"><head><base href="/"><script src="theme-init.js"></script><link rel="stylesheet" href="index.css"></head><body><main>Hello</main></body></html>';
+    for (const source of ["index.html", "404.html", "src/**/*.html"]) {
+      const target = copy.targets.find((entry) =>
+        Array.isArray(entry.src) ? entry.src.includes(source) : entry.src === source,
+      );
+      assert.ok(target, \`Missing HTML transform: \${source}\`);
+      const result = await target.transform(Buffer.from(html));
+      assert.match(result, /^<!doctype html>/i);
+      assert.match(result, /<head>/i);
+      assert.match(result, /<\\/head>/i);
+      assert.match(result, /<base href="\\/"/i);
+      assert.match(result, /src="theme-init\\.js"/i);
+      assert.match(result, /href="index\\.css"/i);
+    }
+  `;
+
+  execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: fileURLToPath(new URL("../../../", import.meta.url)),
+    env: { ...process.env, NODE_ENV: "production" },
+    stdio: "pipe",
+  });
+});

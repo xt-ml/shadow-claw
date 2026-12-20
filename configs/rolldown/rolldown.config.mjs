@@ -18,6 +18,13 @@ const projectRoot = resolve(__dirname, "../..");
 
 const isProduction = process.env.NODE_ENV === "production";
 
+const htmlMinifyOptions = {
+  collapseWhitespace: "conservative",
+  removeComments: true,
+  removeOptionalTags: false,
+  removeAttributeQuotes: false,
+};
+
 const aliasEntries = {
   "^assert$": "assert",
   "^buffer$": "buffer",
@@ -445,10 +452,10 @@ const configs = [
                 return contents;
               }
 
-              const result = await htmlnano.process(contents.toString(), {
-                collapseWhitespace: "conservative",
-                removeComments: true,
-              });
+              const result = await htmlnano.process(
+                contents.toString(),
+                htmlMinifyOptions,
+              );
 
               return result.html;
             },
@@ -487,10 +494,10 @@ const configs = [
                 return contents;
               }
 
-              const result = await htmlnano.process(contents.toString(), {
-                collapseWhitespace: "conservative",
-                removeComments: true,
-              });
+              const result = await htmlnano.process(
+                contents.toString(),
+                htmlMinifyOptions,
+              );
 
               return result.html;
             },
@@ -524,10 +531,10 @@ const configs = [
                 return contents;
               }
 
-              const result = await htmlnano.process(contents.toString(), {
-                collapseWhitespace: "conservative",
-                removeComments: true,
-              });
+              const result = await htmlnano.process(
+                contents.toString(),
+                htmlMinifyOptions,
+              );
 
               return result.html;
             },

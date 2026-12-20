@@ -321,7 +321,7 @@ export function resolveSiteBasePath(
 export function patchBaseHref(html: string, basePath: string): string {
   const normalized = normalizeBasePathString(basePath);
   return html.replace(
-    /<base\s+href="[^"]*"\s*\/?>/iu,
+    /<base\s+href=(?:"[^"]*"|'[^']*'|[^\s>]+)\s*\/?>/iu,
     `<base href="${escapeHtml(normalized)}" />`,
   );
 }

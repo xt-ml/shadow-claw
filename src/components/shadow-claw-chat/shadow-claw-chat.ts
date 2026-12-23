@@ -67,6 +67,7 @@ import {
 import { formatDateForFilename, formatTimestamp } from "../../utils/date.js";
 import { handleSpecialLinkNavigation } from "../../utils/utils.js";
 import { isTruthyConfigValue } from "../../utils/parse-boolean-config.js";
+import { resolveMessageSenderLabel } from "../../utils/peer-alias.js";
 import { renderTransformersJsBrowserModelOptions } from "../settings/shadow-claw-llm/model-ranking.js";
 
 import { computeTokenDisplayValues } from "./utils/compute-token-display-values.js";
@@ -1338,6 +1339,16 @@ export class ShadowClawChat extends ShadowClawElement {
         const renderVersion = ++this.#renderVersion;
         const activeGroupId = orchestratorStore.activeGroupId;
         const messages = orchestratorStore.messages as StoredMessage[];
+        const peerAliases = orchestratorStore.peerjsPeerAliases;
+        const myAlias = orchestratorStore.peerjsMyAlias;
+        const orchestrator = orchestratorStore.orchestrator;
+        const myPeerId =
+          orchestrator?.peerjs?.myPeerId || orchestrator?.peerjsMyPeerId || "";
+        const rooms = orchestrator?.roomManager?.roomsSignal?.get() || [];
+        orchestrator?.peerjs?.peerCardsVersionSignal?.get();
+        const activeRoom = activeGroupId.startsWith("room:")
+          ? rooms.find((r) => `room:${r.roomId}` === activeGroupId)
+          : undefined;
         const container = root.querySelector(".chat__messages");
 
         if (!(container instanceof HTMLElement)) {
@@ -1383,7 +1394,16 @@ export class ShadowClawChat extends ShadowClawElement {
             const messageType = msg.isFromMe ? "assistant" : "user";
             const assistantName =
               getNamespacedItem("assistantName") || "ShadowClaw";
-            const sender = msg.isFromMe ? assistantName : msg.sender || "You";
+            const { label: sender, peerId: resolvedPeerId } =
+              resolveMessageSenderLabel(msg, {
+                assistantName,
+                peerAliases,
+                myPeerId,
+                myAlias,
+                roomMembers: activeRoom?.members,
+                getPeerCardName: (id) =>
+                  orchestrator?.peerjs?.peerCards?.get(id)?.name,
+              });
 
             const msgDiv = document.createElement("article");
             msgDiv.className = `chat__message chat__message--${messageType}`;
@@ -1403,6 +1423,9 @@ export class ShadowClawChat extends ShadowClawElement {
             const senderEl = document.createElement("div");
             senderEl.className = "chat__message-sender";
             senderEl.textContent = sender;
+            if (resolvedPeerId && sender !== resolvedPeerId) {
+              senderEl.title = resolvedPeerId;
+            }
 
             const timestampEl = document.createElement("div");
             timestampEl.className = "chat__message-timestamp";

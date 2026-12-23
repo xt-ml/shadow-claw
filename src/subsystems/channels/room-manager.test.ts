@@ -244,6 +244,7 @@ describe("inbound message delivery + dedupe", () => {
     expect(messages).toHaveLength(1);
     expect(messages[0].groupId).toBe("room:r1");
     expect(messages[0].sender).toBe("Carol");
+    expect(messages[0].senderPeerId).toBe("carol");
     expect(messages[0].channel).toBe("room");
   });
 
@@ -588,6 +589,7 @@ describe("inbound A2UI action (owner-authoritative)", () => {
     const inbound = messages[0] as InboundMessage;
     expect(inbound.content.startsWith("[A2UI ACTION]")).toBe(true);
     expect(inbound.content).toContain("Bob");
+    expect(inbound.senderPeerId).toBe("bob");
     expect(inbound.a2uiAction).toEqual(payload.action);
   });
 
@@ -650,5 +652,19 @@ describe("inbound A2UI action (owner-authoritative)", () => {
       .slice(before)
       .filter((m) => m.content.startsWith("[A2UI ACTION]"));
     expect(triggers).toHaveLength(1);
+  });
+
+  it("preserves senderPeerId on inbound room/a2ui surface broadcast", () => {
+    const { manager, messages } = makeManager("bob");
+    manager.joinRoom("r1", "host", "Room");
+    manager.handleNotification("carol", ROOM_METHOD.A2UI, {
+      roomId: "r1",
+      broadcastId: "b-a2ui-1",
+      ownerPeerId: "carol",
+      senderPeerId: "carol",
+      envelope: createSurfaceEnvelope("surf-1"),
+    });
+    expect(messages).toHaveLength(1);
+    expect(messages[0].senderPeerId).toBe("carol");
   });
 });

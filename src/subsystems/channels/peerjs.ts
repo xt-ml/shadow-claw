@@ -154,11 +154,14 @@ export class PeerJsChannel implements Channel {
   connections: Map<string, DataConnection> = new Map();
   messageCallback: ChannelMessageCallback | null = null;
 
+  myAlias: string = "";
   myPeerId: string = "";
 
   // A2A Protocol state
   /** Remote agent cards keyed by peer ID */
   readonly peerCards = new PeerCardStore();
+  /** Incremented whenever peerCards changes so reactive UIs re-render */
+  readonly peerCardsVersionSignal = new Signal.State<number>(0);
 
   running = false;
   serverConfig: PeerJsServerConfig = {};
@@ -510,6 +513,16 @@ export class PeerJsChannel implements Channel {
     }
   }
 
+  setMyAlias(alias: string): void {
+    this.myAlias = alias.trim();
+    if (this._localCard) {
+      this._localCard = {
+        ...this._localCard,
+        name: this.myAlias || this.myPeerId,
+      };
+    }
+  }
+
   start(): void {
     if (!this.isConfigured() || this.running) {
       return;
@@ -518,7 +531,7 @@ export class PeerJsChannel implements Channel {
     this.running = true;
     this._localCard = buildAgentCard({
       peerId: this.myPeerId,
-      name: this.myPeerId,
+      name: this.myAlias || this.myPeerId,
       description: "ShadowClaw AI assistant",
       streaming: true,
     });
@@ -571,6 +584,7 @@ export class PeerJsChannel implements Channel {
     });
     this.connections.clear();
     this.peerCards.clear();
+    this.peerCardsVersionSignal.set(this.peerCardsVersionSignal.get() + 1);
     this._taskManagers.clear();
     this._pendingRequests.forEach(({ timer }) => clearTimeout(timer));
     this._pendingRequests.clear();
@@ -910,6 +924,7 @@ export class PeerJsChannel implements Channel {
       const card = parseAgentCardResponse(response);
       if (card) {
         this.peerCards.set(remotePeerId, card);
+        this.peerCardsVersionSignal.set(this.peerCardsVersionSignal.get() + 1);
         console.log(
           `PeerJsChannel: received AgentCard from ${remotePeerId}: "${card.name}"`,
         );
@@ -1446,6 +1461,7 @@ export class PeerJsChannel implements Channel {
           id: ulid(),
           groupId: `peer:${remotePeerId}`,
           sender: remotePeerId,
+          senderPeerId: remotePeerId,
           content: text,
           timestamp: Date.now(),
           channel: "peerjs",
@@ -1570,6 +1586,7 @@ export class PeerJsChannel implements Channel {
       console.log(`PeerJsChannel: connection closed with ${remotePeerId}`);
       this.connections.delete(remotePeerId);
       this.peerCards.delete(remotePeerId);
+      this.peerCardsVersionSignal.set(this.peerCardsVersionSignal.get() + 1);
       this._taskManagers.delete(remotePeerId);
       this._updateConnectedPeersSignal();
     });
@@ -2097,6 +2114,7 @@ export class PeerJsChannel implements Channel {
       id: ulid(),
       groupId,
       sender: remotePeerId,
+      senderPeerId: remotePeerId,
       content: text,
       timestamp: Date.now(),
       channel: "peerjs",

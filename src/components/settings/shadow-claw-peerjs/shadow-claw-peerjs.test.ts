@@ -1072,4 +1072,47 @@ describe("shadow-claw-peerjs", () => {
 
     document.body.removeChild(el);
   });
+
+  it("uses local trusted peer alias for room member chips when configured", async () => {
+    const el = new ShadowClawPeerJs() as any;
+    document.body.appendChild(el);
+    await el.connectedCallback();
+
+    const { listRooms } =
+      await import("../../../core/orchestrator/utils/operations/room.js");
+    mockGetPeerJsConfig.mockReturnValue({
+      enabled: true,
+      myPeerId: "test-peer-id",
+      myAlias: "edge",
+      trustedPeerIds: ["peer-remote-1"],
+      peerAliases: { ccc: "peer-remote-1" },
+      serverHost: "",
+      serverPort: 0,
+      serverPath: "",
+      serverSecure: true,
+    });
+    (listRooms as jest.Mock<any>).mockReturnValue([
+      {
+        roomId: "room-alias-1",
+        name: "Alias Room",
+        hostPeerId: "test-peer-id",
+        members: [
+          { peerId: "test-peer-id", alias: "edge", kind: "agent" },
+          { peerId: "peer-remote-1", alias: "chrome", kind: "agent" },
+        ],
+        createdAt: Date.now(),
+      },
+    ]);
+
+    el.renderRooms();
+
+    const chips = Array.from(
+      el.shadowRoot?.querySelectorAll(".peerjs-room-member") || [],
+    ).map((node: any) => node.textContent);
+    expect(chips[0]).toContain("edge");
+    expect(chips[1]).toContain("ccc");
+    expect(chips[1]).not.toContain("chrome");
+
+    document.body.removeChild(el);
+  });
 });

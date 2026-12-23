@@ -4472,5 +4472,261 @@ describe("shadow-claw-chat prompt api onboarding", () => {
       expect(previewEl?.className).toBe("chat__attachment-preview-btn");
       previewEl?.click();
     });
+
+    it("resolves peer aliases, room member aliases, AgentCard fallback, and preserves You / assistantName", async () => {
+      const peerC = "01mahq37k2qy7gzadk42zv4jp3";
+      const peerE = "01mahq3qdf6sh6qay92ye7657k";
+      const origOrch = suiteOrchestratorStore.orchestrator;
+      const origActiveGroupIdDesc = Object.getOwnPropertyDescriptor(
+        suiteOrchestratorStore,
+        "activeGroupId",
+      );
+      const origMessagesDesc = Object.getOwnPropertyDescriptor(
+        suiteOrchestratorStore,
+        "messages",
+      );
+      const origPeerAliasesDesc = Object.getOwnPropertyDescriptor(
+        suiteOrchestratorStore,
+        "peerjsPeerAliases",
+      );
+      const origMyAliasDesc = Object.getOwnPropertyDescriptor(
+        suiteOrchestratorStore,
+        "peerjsMyAlias",
+      );
+      const origActiveGroupIdVal = suiteOrchestratorStore.activeGroupId;
+      const origMessagesVal = suiteOrchestratorStore.messages;
+
+      let activeGroupIdMock = origActiveGroupIdVal;
+      let messagesMock: any[] = [];
+      let peerAliasesMock: Record<string, string> = {};
+      let myAliasMock = "";
+      Object.defineProperty(suiteOrchestratorStore, "activeGroupId", {
+        get: () => activeGroupIdMock,
+        configurable: true,
+      });
+      Object.defineProperty(suiteOrchestratorStore, "messages", {
+        get: () => messagesMock,
+        configurable: true,
+      });
+      Object.defineProperty(suiteOrchestratorStore, "peerjsPeerAliases", {
+        get: () => peerAliasesMock,
+        configurable: true,
+      });
+      Object.defineProperty(suiteOrchestratorStore, "peerjsMyAlias", {
+        get: () => myAliasMock,
+        configurable: true,
+      });
+
+      try {
+        // 1. 1:1 PeerJS conversation with trusted alias
+        peerAliasesMock = { ccc: peerC };
+        myAliasMock = "edge";
+        suiteOrchestratorStore.orchestrator = {
+          peerjsMyPeerId: peerE,
+          peerjsMyAlias: "edge",
+          peerjsPeerAliases: { ccc: peerC },
+          peerjs: {
+            myPeerId: peerE,
+            peerCards: {
+              get: (id: string) =>
+                id === peerC ? { name: "chrome" } : undefined,
+            },
+            peerCardsVersionSignal: { get: () => 1 },
+          },
+          roomManager: {
+            roomsSignal: { get: () => [] },
+          },
+        };
+        activeGroupIdMock = `peer:${peerC}`;
+        messagesMock = [
+          {
+            id: "m1",
+            groupId: `peer:${peerC}`,
+            sender: peerC,
+            senderPeerId: peerC,
+            channel: "peerjs",
+            content: "hey",
+            isFromMe: false,
+            timestamp: Date.now(),
+          },
+          {
+            id: "m2",
+            groupId: `peer:${peerC}`,
+            sender: "You",
+            channel: "browser",
+            content: "hi",
+            isFromMe: false,
+            timestamp: Date.now(),
+          },
+          {
+            id: "m3",
+            groupId: `peer:${peerC}`,
+            sender: "agent",
+            channel: "peerjs",
+            content: "hello from assistant",
+            isFromMe: true,
+            timestamp: Date.now(),
+          },
+        ];
+
+        chatInstance.setupEffects();
+        await new Promise((r) => setTimeout(r, 30));
+
+        let senders = Array.from(
+          chatInstance.shadowRoot.querySelectorAll(".chat__message-sender"),
+        ) as HTMLElement[];
+        expect(senders.map((el) => el.textContent)).toEqual([
+          "ccc",
+          "You",
+          "ShadowClaw",
+        ]);
+        expect(senders[0].title).toBe(peerC);
+        expect(senders[1].title).toBe("");
+
+        // 2. 1:1 PeerJS fallback to AgentCard name when no local trusted alias exists
+        peerAliasesMock = {};
+        myAliasMock = "edge";
+        suiteOrchestratorStore.orchestrator = {
+          peerjsMyPeerId: peerE,
+          peerjsMyAlias: "edge",
+          peerjsPeerAliases: {},
+          peerjs: {
+            myPeerId: peerE,
+            peerCards: {
+              get: (id: string) =>
+                id === peerC ? { name: "chrome" } : undefined,
+            },
+            peerCardsVersionSignal: { get: () => 2 },
+          },
+          roomManager: {
+            roomsSignal: { get: () => [] },
+          },
+        };
+        messagesMock = [
+          {
+            id: "m4",
+            groupId: `peer:${peerC}`,
+            sender: peerC,
+            channel: "peerjs",
+            content: "from card",
+            isFromMe: false,
+            timestamp: Date.now(),
+          },
+        ];
+        chatInstance.setupEffects();
+        await new Promise((r) => setTimeout(r, 30));
+
+        senders = Array.from(
+          chatInstance.shadowRoot.querySelectorAll(".chat__message-sender"),
+        ) as HTMLElement[];
+        expect(senders.map((el) => el.textContent)).toEqual(["chrome"]);
+        expect(senders[0].title).toBe(peerC);
+
+        // 3. Multi-party room prefers local trusted alias over self-reported alias, falls back to remote alias
+        const peerOther = "01otherpeer000000000000000";
+        peerAliasesMock = { ccc: peerC };
+        myAliasMock = "edge";
+        suiteOrchestratorStore.orchestrator = {
+          peerjsMyPeerId: peerE,
+          peerjsMyAlias: "edge",
+          peerjsPeerAliases: { ccc: peerC },
+          peerjs: {
+            myPeerId: peerE,
+            peerCards: { get: () => undefined },
+            peerCardsVersionSignal: { get: () => 3 },
+          },
+          roomManager: {
+            roomsSignal: {
+              get: () => [
+                {
+                  roomId: "r1",
+                  name: "Team",
+                  hostPeerId: peerE,
+                  members: [
+                    { peerId: peerE, alias: "edge", kind: "agent" },
+                    { peerId: peerC, alias: "chrome", kind: "agent" },
+                    { peerId: peerOther, alias: "dave", kind: "human" },
+                  ],
+                  createdAt: Date.now(),
+                },
+              ],
+            },
+          },
+        };
+        activeGroupIdMock = "room:r1";
+        messagesMock = [
+          {
+            id: "r-m1",
+            groupId: "room:r1",
+            sender: "chrome",
+            senderPeerId: peerC,
+            channel: "room",
+            content: "hi team",
+            isFromMe: false,
+            timestamp: Date.now(),
+          },
+          {
+            id: "r-m2",
+            groupId: "room:r1",
+            sender: "dave",
+            senderPeerId: peerOther,
+            channel: "room",
+            content: "hello!",
+            isFromMe: false,
+            timestamp: Date.now(),
+          },
+        ];
+
+        chatInstance.setupEffects();
+        await new Promise((r) => setTimeout(r, 30));
+
+        senders = Array.from(
+          chatInstance.shadowRoot.querySelectorAll(".chat__message-sender"),
+        ) as HTMLElement[];
+        expect(senders.map((el) => el.textContent)).toEqual(["ccc", "dave"]);
+        expect(senders[0].title).toBe(peerC);
+        expect(senders[1].title).toBe(peerOther);
+      } finally {
+        suiteOrchestratorStore.orchestrator = origOrch;
+        if (origActiveGroupIdDesc) {
+          Object.defineProperty(
+            suiteOrchestratorStore,
+            "activeGroupId",
+            origActiveGroupIdDesc,
+          );
+        } else {
+          delete suiteOrchestratorStore.activeGroupId;
+          suiteOrchestratorStore._activeGroupId?.set(origActiveGroupIdVal);
+        }
+        if (origMessagesDesc) {
+          Object.defineProperty(
+            suiteOrchestratorStore,
+            "messages",
+            origMessagesDesc,
+          );
+        } else {
+          delete suiteOrchestratorStore.messages;
+          suiteOrchestratorStore._messages?.set(origMessagesVal);
+        }
+        if (origPeerAliasesDesc) {
+          Object.defineProperty(
+            suiteOrchestratorStore,
+            "peerjsPeerAliases",
+            origPeerAliasesDesc,
+          );
+        } else {
+          delete suiteOrchestratorStore.peerjsPeerAliases;
+        }
+        if (origMyAliasDesc) {
+          Object.defineProperty(
+            suiteOrchestratorStore,
+            "peerjsMyAlias",
+            origMyAliasDesc,
+          );
+        } else {
+          delete suiteOrchestratorStore.peerjsMyAlias;
+        }
+      }
+    });
   });
 });

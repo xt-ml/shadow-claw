@@ -167,4 +167,9 @@ export async function loadChannelConfigurations(
     peerjsTrustedPeerIds,
     peerjsServerConfig,
   );
+  orchestrator.peerjs.setMyAlias?.(orchestrator.peerjsMyAlias);
+  orchestrator.events?.emit("peerjs-aliases-changed", {
+    myAlias: orchestrator.peerjsMyAlias,
+    peerAliases: { ...orchestrator.peerjsPeerAliases },
+  });
 }

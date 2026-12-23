@@ -387,7 +387,8 @@ export async function setModel(
 }
 
 export async function setPeerjsMyAlias(
-  state: Pick<OrchestratorState, "peerjsMyAlias">,
+  state: Pick<OrchestratorState, "peerjsMyAlias"> &
+    Partial<Pick<OrchestratorState, "events" | "peerjs">>,
   db: ShadowClawDatabase,
   alias: string,
   _setConfig: SetConfigFn = _defaultSetConfig,
@@ -395,14 +396,21 @@ export async function setPeerjsMyAlias(
   state.peerjsMyAlias = alias.trim();
 
   await _setConfig(db, CONFIG_KEYS.PEERJS_MY_ALIAS, state.peerjsMyAlias);
+
+  state.peerjs?.setMyAlias?.(state.peerjsMyAlias);
+  state.events?.emit("peerjs-aliases-changed", {
+    myAlias: state.peerjsMyAlias,
+  });
 }
 
 export async function setPeerjsPeerAliases(
-  state: Pick<OrchestratorState, "peerjsPeerAliases">,
+  state: Pick<OrchestratorState, "peerjsPeerAliases"> &
+    Partial<Pick<OrchestratorState, "events">>,
   db: ShadowClawDatabase,
   aliases: Record<string, string>,
   _setConfig: SetConfigFn = _defaultSetConfig,
 ): Promise<void> {
+  const previousPeerAliases = { ...(state.peerjsPeerAliases || {}) };
   state.peerjsPeerAliases = { ...aliases };
 
   await _setConfig(
@@ -410,6 +418,11 @@ export async function setPeerjsPeerAliases(
     CONFIG_KEYS.PEERJS_PEER_ALIASES,
     JSON.stringify(state.peerjsPeerAliases),
   );
+
+  state.events?.emit("peerjs-aliases-changed", {
+    peerAliases: { ...state.peerjsPeerAliases },
+    previousPeerAliases,
+  });
 }
 
 export async function autoActivateProfile(

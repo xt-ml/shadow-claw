@@ -1,6 +1,7 @@
 import { joinRoomViaLink } from "../../../core/orchestrator/utils/operations/room.js";
 import { RoomInvitePayload } from "../../../subsystems/channels/peer-protocol.js";
 import { showError, showSuccess } from "../../../ui/toast.js";
+import { resolvePeerDisplayName } from "../../../utils/peer-alias.js";
 import { requestDialog } from "./request-dialog.js";
 import { showPage } from "./show-page.js";
 
@@ -24,7 +25,10 @@ export async function handleOrchestratorRoomInvite(
     return;
   }
 
-  const from = invite.fromAlias || invite.fromPeerId;
+  const from = resolvePeerDisplayName(invite.fromPeerId, {
+    peerAliases: shadowClaw.orchestrator?.peerjsPeerAliases,
+    fallbackAlias: invite.fromAlias,
+  });
   const accepted = await requestDialog(doc, shadow, {
     mode: "confirm",
     title: "Room invitation",

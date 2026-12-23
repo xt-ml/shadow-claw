@@ -1517,6 +1517,7 @@ describe("PeerJsChannel", () => {
         expect.objectContaining({
           groupId: "peer:sender-peer-123",
           sender: "sender-peer-123",
+          senderPeerId: "sender-peer-123",
           content: "Here is the document",
           attachments: [
             {
@@ -1528,6 +1529,67 @@ describe("PeerJsChannel", () => {
           ],
         }),
       );
+    });
+
+    it("setMyAlias updates local AgentCard name and peerCardsVersionSignal increments on card receipt", async () => {
+      const ch = new PeerJsChannel();
+      ch.configure("my-id", []);
+      ch.setMyAlias("edge");
+      ch.start();
+
+      await flushMicrotasks();
+
+      const incomingConn = new MockDataConnection("remote-peer");
+      lastPeerInstance!.emit("connection", incomingConn);
+      incomingConn.emit("open");
+
+      incomingConn.emit("data", {
+        jsonrpc: "2.0",
+        id: "req-card-1",
+        method: "GetAgentCard",
+      });
+      expect(incomingConn.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          jsonrpc: "2.0",
+          id: "req-card-1",
+          result: expect.objectContaining({
+            name: "edge",
+          }),
+        }),
+      );
+
+      // Update alias after start
+      ch.setMyAlias("edge-renamed");
+      incomingConn.emit("data", {
+        jsonrpc: "2.0",
+        id: "req-card-2",
+        method: "GetAgentCard",
+      });
+      expect(incomingConn.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          jsonrpc: "2.0",
+          id: "req-card-2",
+          result: expect.objectContaining({
+            name: "edge-renamed",
+          }),
+        }),
+      );
+
+      // Incoming AgentCard response bumps peerCardsVersionSignal
+      const initialVersion = ch.peerCardsVersionSignal.get();
+      const outgoingCardReq = incomingConn.send.mock.calls
+        .map((c: any[]) => c[0])
+        .find((m: any) => m?.method === "GetAgentCard");
+      expect(outgoingCardReq).toBeDefined();
+
+      incomingConn.emit("data", {
+        jsonrpc: "2.0",
+        id: outgoingCardReq.id,
+        result: { name: "chrome", version: "1.0.0" },
+      });
+
+      expect(ch.peerCards.get("remote-peer")?.name).toBe("chrome");
+      expect(ch.peerCardsVersionSignal.get()).toBeGreaterThan(initialVersion);
     });
   });
 });

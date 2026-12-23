@@ -16,6 +16,10 @@ import { ChannelRegistry } from "../../subsystems/channels/channel-registry.js";
 import { modelRegistry } from "../../subsystems/providers/model-registry.js";
 import { loadDeclarativeTools } from "../../subsystems/tools/declarative.js";
 import { TOOL_DEFINITIONS } from "../../subsystems/tools/tools.js";
+import {
+  findPeerAlias,
+  resolvePeerGroupDisplayName,
+} from "../../utils/peer-alias.js";
 
 import type { LLMProvider } from "../../subsystems/providers/types.js";
 
@@ -116,6 +120,8 @@ export class ShadowClawConversations extends ShadowClawElement {
       orchestratorStore.groups;
       orchestratorStore.activeGroupId;
       orchestratorStore.unreadGroupIds;
+      orchestratorStore.peerjsPeerAliases;
+      orchestratorStore.orchestrator?.peerjs?.peerCardsVersionSignal?.get();
 
       this.render();
     });
@@ -328,18 +334,10 @@ export class ShadowClawConversations extends ShadowClawElement {
           const targetPeer = groupId.replace("peer:", "");
 
           if (connectedPeers.includes(targetPeer)) {
-            let alias = "";
-            if (orchestrator.peerjsPeerAliases) {
-              for (const [a, id] of Object.entries(
-                orchestrator.peerjsPeerAliases,
-              )) {
-                if (id === targetPeer) {
-                  alias = a;
-
-                  break;
-                }
-              }
-            }
+            const alias = findPeerAlias(
+              targetPeer,
+              orchestratorStore.peerjsPeerAliases,
+            );
 
             const displayName = alias
               ? `${alias} (${targetPeer.substring(0, 8)})`
@@ -947,11 +945,23 @@ export class ShadowClawConversations extends ShadowClawElement {
     const activeId = orchestratorStore.activeGroupId;
     const unreadIds = orchestratorStore.unreadGroupIds || new Set();
     const channelRegistry = this.getChannelRegistry();
+    const peerAliases = orchestratorStore.peerjsPeerAliases;
 
     list.replaceChildren();
 
     for (let i = 0; i < groups.length; i++) {
       const group = groups[i];
+      const peerCardName = group.groupId.startsWith("peer:")
+        ? orchestratorStore.orchestrator?.peerjs?.peerCards?.get(
+            group.groupId.slice(5),
+          )?.name
+        : undefined;
+      const displayName = resolvePeerGroupDisplayName(
+        group.groupId,
+        group.name,
+        peerAliases,
+        peerCardName,
+      );
       const isActive = group.groupId === activeId;
       const isUnread = !isActive && unreadIds.has(group.groupId);
       const li = document.createElement("li");
@@ -963,7 +973,7 @@ export class ShadowClawConversations extends ShadowClawElement {
       li.setAttribute("aria-describedby", "reorder-instructions");
       li.setAttribute(
         "aria-label",
-        `${group.name}, position ${i + 1} of ${groups.length}`,
+        `${displayName}, position ${i + 1} of ${groups.length}`,
       );
 
       if (this._keyboardGrabbedId === group.groupId) {
@@ -1004,7 +1014,7 @@ export class ShadowClawConversations extends ShadowClawElement {
 
       const nameEl = document.createElement("span");
       nameEl.className = "conversation-name";
-      nameEl.textContent = group.name;
+      nameEl.textContent = displayName;
 
       const actionsEl = document.createElement("span");
       actionsEl.className = "conversation-actions";
@@ -1012,13 +1022,13 @@ export class ShadowClawConversations extends ShadowClawElement {
       const cloneBtn = document.createElement("button");
       cloneBtn.setAttribute("data-action", "clone");
       cloneBtn.setAttribute("title", "Clone");
-      cloneBtn.setAttribute("aria-label", `Clone ${group.name}`);
+      cloneBtn.setAttribute("aria-label", `Clone ${displayName}`);
       cloneBtn.textContent = "📋";
 
       const detailsBtn = document.createElement("button");
       detailsBtn.setAttribute("data-action", "details");
       detailsBtn.setAttribute("title", "Details");
-      detailsBtn.setAttribute("aria-label", `Details for ${group.name}`);
+      detailsBtn.setAttribute("aria-label", `Details for ${displayName}`);
       detailsBtn.textContent = "⚙️";
 
       actionsEl.append(cloneBtn, detailsBtn);
@@ -1027,7 +1037,7 @@ export class ShadowClawConversations extends ShadowClawElement {
         const deleteBtn = document.createElement("button");
         deleteBtn.setAttribute("data-action", "delete");
         deleteBtn.setAttribute("title", "Delete");
-        deleteBtn.setAttribute("aria-label", `Delete ${group.name}`);
+        deleteBtn.setAttribute("aria-label", `Delete ${displayName}`);
         deleteBtn.textContent = "🗑️";
         actionsEl.append(deleteBtn);
       }
@@ -1037,7 +1047,7 @@ export class ShadowClawConversations extends ShadowClawElement {
       actionsToggleBtn.setAttribute("title", "More actions");
       actionsToggleBtn.setAttribute(
         "aria-label",
-        `More actions for ${group.name}`,
+        `More actions for ${displayName}`,
       );
       actionsToggleBtn.textContent = "⋮";
 

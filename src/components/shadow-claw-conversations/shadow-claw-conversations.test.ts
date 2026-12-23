@@ -54,6 +54,9 @@ const mockOrchStore: any = {
   updateConversationProviderRuntimeOverrides: jest.fn(),
   updateConversationSubagentSettings: jest.fn(),
   updateConversationToolTags: jest.fn(),
+  get peerjsPeerAliases() {
+    return mockOrchStore.orchestrator?.peerjsPeerAliases ?? {};
+  },
   orchestrator: {
     channelRegistry: {
       getBadge: (groupId: string) =>
@@ -3351,5 +3354,55 @@ describe("shadow-claw-conversations dialog submission methods", () => {
     await elDetails._submitCloneDialog();
 
     document.body.removeChild(elDetails);
+  });
+
+  it("displays peer alias in sidebar for auto-generated peer conversation names without touching custom names", async () => {
+    const peerC = "01mahq37k2qy7gzadk42zv4jp3";
+    const peerE = "01mahq3qdf6sh6qay92ye7657k";
+    const origOrch = mockOrchStore.orchestrator;
+    const origGroups = mockOrchStore.groups;
+
+    try {
+      mockOrchStore.orchestrator = {
+        channelRegistry: {
+          getBadge: () => "PeerJS",
+        },
+        peerjsPeerAliases: {
+          ccc: peerC,
+          eee: peerE,
+        },
+        peerjs: {
+          peerCards: { get: () => undefined },
+          peerCardsVersionSignal: { get: () => 0 },
+        },
+      };
+      mockOrchStore.groups = [
+        { groupId: `peer:${peerC}`, name: "Conversation", createdAt: 1 },
+        {
+          groupId: `peer:${peerE}`,
+          name: `Peer: ${peerE.substring(0, 8)}`,
+          createdAt: 2,
+        },
+        {
+          groupId: `peer:01custom000000000000000000`,
+          name: "Design Chat",
+          createdAt: 3,
+        },
+      ];
+
+      const el = new ShadowClawConversations() as any;
+      document.body.appendChild(el);
+      await el.render();
+
+      const names = Array.from(
+        el.shadowRoot.querySelectorAll(".conversation-name"),
+      ).map((n: any) => n.textContent);
+      expect(names).toEqual(["Peer: ccc", "Peer: eee", "Design Chat"]);
+
+      document.body.removeChild(el);
+    } finally {
+      mockOrchStore.orchestrator = origOrch;
+      mockOrchStore.groups = origGroups;
+    }
   });
 });

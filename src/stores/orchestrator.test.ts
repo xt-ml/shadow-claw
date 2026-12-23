@@ -3998,4 +3998,110 @@ describe("OrchestratorStore", () => {
       }
     });
   });
+
+  describe("peerjs aliases and group naming", () => {
+    const peerC = "01mahq37k2qy7gzadk42zv4jp3";
+    const peerE = "01mahq3qdf6sh6qay92ye7657k";
+
+    it("derives group names for peer: and room: conversations", () => {
+      const store = new OrchestratorStore();
+      store.orchestrator = {
+        peerjsPeerAliases: { ccc: peerC },
+        peerjs: {
+          peerCards: {
+            get: (id: string) => (id === peerE ? { name: "edge" } : undefined),
+          },
+        },
+        roomManager: {
+          get: (id: string) =>
+            id === "r1" ? { name: "Team Room" } : undefined,
+        },
+      } as any;
+
+      expect((store as any).deriveGroupName(`peer:${peerC}`)).toBe("Peer: ccc");
+      expect((store as any).deriveGroupName(`peer:${peerE}`)).toBe(
+        "Peer: edge",
+      );
+      expect((store as any).deriveGroupName("peer:01unknown123456")).toBe(
+        "Peer: 01unknow",
+      );
+      expect((store as any).deriveGroupName("room:r1")).toBe("Team Room");
+      expect((store as any).deriveGroupName("room:missing")).toBe("Room");
+    });
+
+    it("ensurePeerConversation creates with alias and upgrades auto-generated existing name", async () => {
+      const store = new OrchestratorStore();
+      store.orchestrator = {
+        peerjsPeerAliases: { ccc: peerC },
+      } as any;
+
+      (mockListGroups as any).mockResolvedValueOnce([]);
+      await store.ensurePeerConversation({} as any, peerC);
+      expect(mockSaveGroupMetadata).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.arrayContaining([
+          expect.objectContaining({
+            groupId: `peer:${peerC}`,
+            name: "Peer: ccc",
+          }),
+        ]),
+      );
+
+      mockSaveGroupMetadata.mockClear();
+      (mockListGroups as any).mockResolvedValueOnce([
+        { groupId: `peer:${peerC}`, name: "Conversation", createdAt: 1 },
+      ]);
+      await store.ensurePeerConversation({} as any, peerC);
+      expect(mockSaveGroupMetadata).toHaveBeenCalledWith(expect.anything(), [
+        expect.objectContaining({
+          groupId: `peer:${peerC}`,
+          name: "Peer: ccc",
+        }),
+      ]);
+    });
+
+    it("updates reactive alias signals and syncs auto-named peer groups without touching custom names", async () => {
+      const store = new OrchestratorStore();
+      const events = createEvents();
+      const orch: any = {
+        events,
+        peerjsMyAlias: "initial",
+        peerjsPeerAliases: { oldC: peerC },
+        getUseProxy: jest.fn().mockReturnValue(false),
+        getProxyUrl: jest.fn().mockReturnValue(""),
+        getGitProxyUrl: jest.fn().mockReturnValue(""),
+        getVMBashFullInternetAccess: jest.fn().mockReturnValue(false),
+        getTaskServerUrl: jest.fn().mockReturnValue("/schedule"),
+        taskServerEnabled: false,
+      };
+      jest.spyOn(store, "loadHistory").mockResolvedValue(undefined);
+      jest.spyOn(store, "loadTasks").mockResolvedValue(undefined);
+      jest.spyOn(store, "loadFiles").mockResolvedValue(undefined);
+
+      await store.init({} as any, orch);
+      expect(store.peerjsMyAlias).toBe("initial");
+      expect(store.peerjsPeerAliases).toEqual({ oldC: peerC });
+
+      store._groups.set([
+        { groupId: `peer:${peerC}`, name: "Peer: oldC", createdAt: 1 },
+        { groupId: `peer:${peerE}`, name: "Design Chat", createdAt: 2 },
+      ]);
+      mockSaveGroupMetadata.mockClear();
+
+      events.emit("peerjs-aliases-changed", {
+        myAlias: "updated-me",
+        peerAliases: { ccc: peerC, eee: peerE },
+        previousPeerAliases: { oldC: peerC },
+      });
+      await new Promise((r) => setTimeout(r, 10));
+
+      expect(store.peerjsMyAlias).toBe("updated-me");
+      expect(store.peerjsPeerAliases).toEqual({ ccc: peerC, eee: peerE });
+      expect(store.groups).toEqual([
+        { groupId: `peer:${peerC}`, name: "Peer: ccc", createdAt: 1 },
+        { groupId: `peer:${peerE}`, name: "Design Chat", createdAt: 2 },
+      ]);
+      expect(mockSaveGroupMetadata).toHaveBeenCalledTimes(1);
+    });
+  });
 });

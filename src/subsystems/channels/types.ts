@@ -41,6 +41,7 @@ export interface InboundMessage {
   id: string;
   groupId: string;
   sender: string;
+  senderPeerId?: string;
   content: string;
   timestamp: number;
   channel: ChannelType;

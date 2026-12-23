@@ -74,6 +74,7 @@ export interface StoredMessage {
   isFromMe: boolean;
   isTrigger: boolean;
   sender: string;
+  senderPeerId?: string;
   timestamp: number;
   freshContext?: boolean;
   subagent?: boolean;

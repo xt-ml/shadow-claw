@@ -568,6 +568,7 @@ export class RoomManager {
       id: payload.broadcastId,
       groupId: roomGroupId(payload.roomId),
       sender: payload.senderPeerId,
+      senderPeerId: payload.senderPeerId,
       content: "",
       timestamp: Date.now(),
       channel: "room",
@@ -635,6 +636,7 @@ export class RoomManager {
       id: payload.broadcastId,
       groupId: roomGroupId(payload.roomId),
       sender: payload.senderAlias || payload.senderPeerId,
+      senderPeerId: payload.senderPeerId,
       content: formatA2UIActionPrompt(
         canonical ?? legacyAction,
         payload.senderAlias,
@@ -733,6 +735,7 @@ export class RoomManager {
       id: envelope.messageId,
       groupId: roomGroupId(envelope.roomId),
       sender: envelope.senderAlias || envelope.senderPeerId,
+      senderPeerId: envelope.senderPeerId,
       content: envelope.text ?? "",
       timestamp: Date.now(),
       channel: "room",

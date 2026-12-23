@@ -24,6 +24,10 @@ import { getDb } from "../../../db/db.js";
 import { roomGroupId } from "../../../db/rooms.js";
 import { orchestratorStore } from "../../../stores/orchestrator.js";
 import { showError, showSuccess } from "../../../ui/toast.js";
+import {
+  findPeerAlias,
+  resolvePeerDisplayName,
+} from "../../../utils/peer-alias.js";
 import { ulid } from "../../../utils/ulid.js";
 
 import type { Orchestrator } from "../../../core/orchestrator/orchestrator.js";
@@ -231,7 +235,8 @@ export class ShadowClawPeerJs extends ShadowClawElement {
     const connectedPeers = new Set(
       orchestrator?.peerjs?.connectedPeersSignal?.get() ?? [],
     );
-    const myPeerId = orchestrator ? getPeerJsConfig(orchestrator).myPeerId : "";
+    const cfg = orchestrator ? getPeerJsConfig(orchestrator) : null;
+    const myPeerId = cfg?.myPeerId ?? "";
 
     listEl.textContent = "";
 
@@ -277,7 +282,11 @@ export class ShadowClawPeerJs extends ShadowClawElement {
         const online = m.peerId === myPeerId || connectedPeers.has(m.peerId);
         const icon = m.kind === "agent" ? "🤖" : "🧑";
         const dot = online ? "🟢" : "⚪️";
-        chip.textContent = `${dot} ${icon} ${m.alias || m.peerId}`;
+        const memberLabel = resolvePeerDisplayName(m.peerId, {
+          peerAliases: cfg?.peerAliases,
+          fallbackAlias: m.alias,
+        });
+        chip.textContent = `${dot} ${icon} ${memberLabel}`;
         chip.title = m.peerId;
         roster.appendChild(chip);
       });
@@ -496,16 +505,7 @@ export class ShadowClawPeerJs extends ShadowClawElement {
       cfg.trustedPeerIds.length > 0
     ) {
       cfg.trustedPeerIds.forEach((id) => {
-        let alias = "";
-        if (cfg.peerAliases) {
-          for (const [a, i] of Object.entries(cfg.peerAliases)) {
-            if (i === id) {
-              alias = a;
-
-              break;
-            }
-          }
-        }
+        const alias = findPeerAlias(id, cfg.peerAliases);
 
         this._appendTrustedPeerRow(id, alias);
       });
@@ -521,16 +521,7 @@ export class ShadowClawPeerJs extends ShadowClawElement {
           document.createTextNode("Connect to Trusted Peers: "),
         );
         cfg.trustedPeerIds.forEach((id) => {
-          let btnText = id;
-          if (cfg.peerAliases) {
-            for (const [a, i] of Object.entries(cfg.peerAliases)) {
-              if (i === id) {
-                btnText = a;
-
-                break;
-              }
-            }
-          }
+          const btnText = findPeerAlias(id, cfg.peerAliases) || id;
 
           const btn = document.createElement("button");
           btn.className = "save-btn save-btn--secondary";
@@ -884,16 +875,8 @@ export class ShadowClawPeerJs extends ShadowClawElement {
     }
 
     return cfg.trustedPeerIds.map((id) => {
-      let label = id;
-      if (cfg.peerAliases) {
-        for (const [alias, mappedId] of Object.entries(cfg.peerAliases)) {
-          if (mappedId === id) {
-            label = `${alias} (${id.substring(0, 8)})`;
-
-            break;
-          }
-        }
-      }
+      const alias = findPeerAlias(id, cfg.peerAliases);
+      const label = alias ? `${alias} (${id.substring(0, 8)})` : id;
 
       return { id, label };
     });

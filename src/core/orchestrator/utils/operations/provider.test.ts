@@ -555,6 +555,25 @@ describe("provider operations", () => {
     await setPeerjsMyAlias(state, mockDb, "my-alias", mockSetConfig);
     expect(state.peerjsMyAlias).toBe("my-alias");
 
+    const emitSpy = jest.fn();
+    const setMyAliasSpy = jest.fn();
+    const stateWithEvents = {
+      ...state,
+      events: { emit: emitSpy } as any,
+      peerjs: { setMyAlias: setMyAliasSpy } as any,
+    };
+    await setPeerjsMyAlias(
+      stateWithEvents,
+      mockDb,
+      " new-alias ",
+      mockSetConfig,
+    );
+    expect(stateWithEvents.peerjsMyAlias).toBe("new-alias");
+    expect(setMyAliasSpy).toHaveBeenCalledWith("new-alias");
+    expect(emitSpy).toHaveBeenCalledWith("peerjs-aliases-changed", {
+      myAlias: "new-alias",
+    });
+
     await setPeerjsPeerAliases(
       state,
       mockDb,
@@ -562,6 +581,22 @@ describe("provider operations", () => {
       mockSetConfig,
     );
     expect(state.peerjsPeerAliases).toEqual({ peer1: "Alias 1" });
+
+    const aliasesEmitSpy = jest.fn();
+    const stateForAliases = {
+      peerjsPeerAliases: { oldAlias: "peer-a" },
+      events: { emit: aliasesEmitSpy } as any,
+    };
+    await setPeerjsPeerAliases(
+      stateForAliases,
+      mockDb,
+      { newAlias: "peer-a" },
+      mockSetConfig,
+    );
+    expect(aliasesEmitSpy).toHaveBeenCalledWith("peerjs-aliases-changed", {
+      peerAliases: { newAlias: "peer-a" },
+      previousPeerAliases: { oldAlias: "peer-a" },
+    });
   });
 
   it("setModel resolves fallback model when Prompt API is unsupported", async () => {

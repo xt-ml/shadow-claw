@@ -69,6 +69,7 @@ export async function configurePeerJs(
     normalizedTrustedPeerIds,
     serverConfig,
   );
+  orchestrator.peerjs.setMyAlias?.(orchestrator.peerjsMyAlias || "");
 
   if (normalizedMyPeerId && getChannelEnabled(orchestrator, "peerjs")) {
     orchestrator.peerjs.start();

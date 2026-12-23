@@ -2740,9 +2740,11 @@ describe("unkernel-vm", () => {
       expect(
         execEnvsTcp[execEnvsTcp.length - 1]?.env?.GDK_CORE_DEVICE_EVENTS,
       ).toBe("1");
+      expect(execEnvsTcp[execEnvsTcp.length - 1]?.env?.NO_AT_BRIDGE).toBe("1");
       expect(spawnEnvsTcp[0]?.DISPLAY).toBe("127.0.0.1:0");
       expect(spawnEnvsTcp[0]?.GSK_RENDERER).toBe("cairo");
       expect(spawnEnvsTcp[0]?.GDK_CORE_DEVICE_EVENTS).toBe("1");
+      expect(spawnEnvsTcp[0]?.NO_AT_BRIDGE).toBe("1");
       tcpSession?.close();
       await vmTcp.destroy();
 
@@ -2851,8 +2853,10 @@ describe("unkernel-vm", () => {
       const session = vm.createTerminalSession?.(() => {});
       expect(execEnvs[execEnvs.length - 1]?.DISPLAY).toBeUndefined();
       expect(execEnvs[execEnvs.length - 1]?.GSK_RENDERER).toBeUndefined();
+      expect(execEnvs[execEnvs.length - 1]?.NO_AT_BRIDGE).toBeUndefined();
       expect(spawnEnvs[0]?.DISPLAY).toBeUndefined();
       expect(spawnEnvs[0]?.GSK_RENDERER).toBeUndefined();
+      expect(spawnEnvs[0]?.NO_AT_BRIDGE).toBeUndefined();
       session?.close();
       await vm.destroy();
     });
@@ -3493,6 +3497,137 @@ describe("unkernel-vm", () => {
       );
       alpineSession.close();
       await alpine.vm.destroy();
+    });
+
+    it("Phase 4: honors minMemoryMiB floor on auto without overriding explicit settings, parallelizes post-readiness boot setup, and skips unchanged files via metadata fast path", async () => {
+      // 1. minMemoryMiB floor
+      const sdkMem = { autoMemoryMiB: () => ({ mib: 512, why: "default" }) };
+      expect(
+        (resolveUnkernelMemoryMiB as any)("auto", sdkMem, {
+          minMemoryMiB: 1024,
+        }),
+      ).toBe(1024);
+      expect(
+        (resolveUnkernelMemoryMiB as any)("auto", sdkMem, {
+          minMemoryMiB: 4096,
+        }),
+      ).toBe(2048);
+      expect(
+        (resolveUnkernelMemoryMiB as any)(512, sdkMem, { minMemoryMiB: 1024 }),
+      ).toBe(512);
+      expect(
+        (resolveUnkernelMemoryMiB as any)(2048, sdkMem, { minMemoryMiB: 1024 }),
+      ).toBe(2048);
+
+      // 2. Parallel post-readiness boot setup (X11 + packages rewrite overlap)
+      let capturedMem: number | undefined;
+      let releaseX11!: () => void;
+      let rewriteStartedWhileX11Pending = false;
+      let x11Pending = false;
+
+      const parallelVm = await (createUnkernelVM as any)({
+        memoryMiB: "auto",
+        minMemoryMiB: 1024,
+        allowFullInternetAccess: true,
+        netMode: "packages",
+        x11Enabled: true,
+        onX11Connection: jest.fn(),
+        loadDistro: async () => new Uint8Array(64),
+        loadSdk: async () => ({
+          MemoryFs: FakeMemoryFs as any,
+          autoMemoryMiB: () => ({ mib: 512, why: "default" }),
+          fetchRoutes: jest.fn(() => ({ kind: "fetchRoutes" })),
+          createKernel: async (opts: any) => {
+            capturedMem = opts.memoryMiB;
+            return {
+              exited: new Promise(() => {}),
+              exec: async (_file: string, args: string[]) => {
+                const cmd = args[1] ?? "";
+                if (cmd === "true") {
+                  return { stdout: "", stderr: "", exitCode: 0, signal: null };
+                }
+                if (cmd.includes("/tmp/x11-up")) {
+                  x11Pending = true;
+                  await new Promise<void>((resolve) => {
+                    releaseX11 = resolve;
+                  });
+                  x11Pending = false;
+                  return { stdout: "", stderr: "", exitCode: 0, signal: null };
+                }
+                if (cmd === ALPINE_PACKAGES_HTTP_REWRITE_CMD) {
+                  if (x11Pending) {
+                    rewriteStartedWhileX11Pending = true;
+                    releaseX11?.();
+                  }
+                  return { stdout: "", stderr: "", exitCode: 0, signal: null };
+                }
+                return { stdout: "", stderr: "", exitCode: 0, signal: null };
+              },
+              spawn: jest.fn(),
+              stop: jest.fn(),
+            };
+          },
+        }),
+      });
+      expect(capturedMem).toBe(1024);
+      expect(rewriteStartedWhileX11Pending).toBe(true);
+      await parallelVm.destroy();
+
+      // 3. UnkernelWorkspaceBridge metadata fast path
+      const origGetGroupDir = (await import("../storage/get-group-dir.js"))
+        .getGroupDir as jest.Mock;
+      let mtime = 1700000000000;
+      let content = new Uint8Array([1, 2, 3, 4]);
+      const arrayBufferSpy = jest.fn(async () => content.slice().buffer);
+      const customDir = {
+        kind: "directory",
+        name: "meta-group",
+        async *entries() {
+          yield ["doc.txt", { kind: "file", name: "doc.txt" }];
+        },
+        async getDirectoryHandle() {
+          throw new Error("unexpected");
+        },
+        async getFileHandle() {
+          return {
+            kind: "file",
+            name: "doc.txt",
+            async getFile() {
+              return {
+                lastModified: mtime,
+                size: content.byteLength,
+                arrayBuffer: arrayBufferSpy,
+              };
+            },
+          };
+        },
+      };
+      origGetGroupDir.mockResolvedValueOnce(customDir);
+      origGetGroupDir.mockResolvedValueOnce(customDir);
+      origGetGroupDir.mockResolvedValueOnce(customDir);
+
+      const memFs = new FakeMemoryFs();
+      const readFileSpy = jest.spyOn(memFs, "readFile");
+      const bridge = new UnkernelWorkspaceBridge(memFs as any);
+      const ctx = { db: {} as any, groupId: "meta-group" };
+
+      await bridge.syncHostToGuest(ctx);
+      expect(arrayBufferSpy).toHaveBeenCalledTimes(1);
+
+      arrayBufferSpy.mockClear();
+      readFileSpy.mockClear();
+      // Second sync with identical (lastModified, size) must skip full byte read
+      await bridge.syncHostToGuest(ctx);
+      expect(arrayBufferSpy).not.toHaveBeenCalled();
+      expect(readFileSpy).not.toHaveBeenCalled();
+
+      // Changing lastModified triggers full re-sync
+      mtime += 1000;
+      content = new Uint8Array([9, 8, 7, 6]);
+      await bridge.syncHostToGuest(ctx);
+      expect(arrayBufferSpy).toHaveBeenCalledTimes(1);
+      expect(Array.from(memFs.readFile("/doc.txt"))).toEqual([9, 8, 7, 6]);
+      bridge.dispose();
     });
   });
 });

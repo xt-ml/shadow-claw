@@ -15,6 +15,9 @@ export type WebVMKioskHandleStyle = "notch" | "floating" | "pill";
 export type WebVMKioskHandleEdge = "top" | "bottom" | "left" | "right";
 export type WebVMKioskTitlebarButton =
   | "audio"
+  | "usb"
+  | "bluetooth"
+  | "serial"
   | "minimize"
   | "maximize"
   | "fullscreen"
@@ -162,6 +165,9 @@ export function resolveEffectiveX11KeyboardConfig(
 
 export interface WebVMKioskTitlebarButtonsConfig {
   audio?: boolean;
+  usb?: boolean;
+  bluetooth?: boolean;
+  serial?: boolean;
   minimize?: boolean;
   maximize?: boolean;
   fullscreen?: boolean;
@@ -186,6 +192,9 @@ export interface SiteConfigWebVMKioskTitlebar {
 
 export interface NormalizedWebVMKioskTitlebarButtons {
   audio: boolean;
+  usb?: boolean;
+  bluetooth?: boolean;
+  serial?: boolean;
   minimize: boolean;
   maximize: boolean;
   fullscreen: boolean;
@@ -361,6 +370,16 @@ export interface SiteConfigWebVM {
   audio?: {
     enabled?: boolean;
   };
+  usb?: {
+    enabled?: boolean;
+  };
+  bluetooth?: {
+    enabled?: boolean;
+    services?: string[];
+  };
+  serial?: {
+    enabled?: boolean;
+  };
   kiosk?: {
     surface?: WebVMKioskSurface;
     chrome?: WebVMKioskChrome;
@@ -425,6 +444,16 @@ export interface NormalizedSiteConfigWebVM {
   audio: {
     enabled: boolean;
   };
+  usb: {
+    enabled: boolean;
+  };
+  bluetooth: {
+    enabled: boolean;
+    services: string[];
+  };
+  serial: {
+    enabled: boolean;
+  };
   kiosk: {
     surface: WebVMKioskSurface;
     chrome: WebVMKioskChrome;
@@ -479,6 +508,22 @@ export function resolveWebVMRecipesDistro(
     resolved = candidate;
   }
   return resolved ?? "alpine";
+}
+
+export function resolveWebVMRecipesMinMemoryMiB(
+  recipes: ReadonlyArray<NormalizedWebVMRecipe>,
+): number | undefined {
+  let maxMin: number | undefined;
+  for (const recipe of recipes) {
+    const val = recipe.requires?.minMemoryMiB;
+    if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+      const floored = Math.floor(val);
+      if (maxMin === undefined || floored > maxMin) {
+        maxMin = floored;
+      }
+    }
+  }
+  return maxMin;
 }
 
 const VALID_ARCHES = new Set(["aarch64", "arm64", "x86_64", "amd64", "x86"]);
@@ -1201,6 +1246,9 @@ function normalizeKioskTitlebar(options: {
       ...(selected.has("keyboard") ? { keyboard: true } : {}),
       ...(selected.has("import") ? { import: true } : {}),
       ...(selected.has("apps") ? { apps: true } : {}),
+      ...(selected.has("usb") ? { usb: true } : {}),
+      ...(selected.has("bluetooth") ? { bluetooth: true } : {}),
+      ...(selected.has("serial") ? { serial: true } : {}),
     };
   } else if (rawButtons && typeof rawButtons === "object") {
     explicitFullscreenTrue = rawButtons.fullscreen === true;
@@ -1232,6 +1280,13 @@ function normalizeKioskTitlebar(options: {
         : {}),
       ...(typeof rawButtons.apps === "boolean"
         ? { apps: rawButtons.apps }
+        : {}),
+      ...(typeof rawButtons.usb === "boolean" ? { usb: rawButtons.usb } : {}),
+      ...(typeof rawButtons.bluetooth === "boolean"
+        ? { bluetooth: rawButtons.bluetooth }
+        : {}),
+      ...(typeof rawButtons.serial === "boolean"
+        ? { serial: rawButtons.serial }
         : {}),
     };
   } else {
@@ -1317,6 +1372,9 @@ export function normalizeSiteConfigWebVM(
           launcher: normalizeDisplayLauncher(undefined),
         },
         audio: { enabled: true },
+        usb: { enabled: true },
+        bluetooth: { enabled: true, services: [] },
+        serial: { enabled: true },
         kiosk: {
           surface: "x11",
           chrome: "window",
@@ -1600,6 +1658,20 @@ export function normalizeSiteConfigWebVM(
     },
     audio: {
       enabled: audioEnabled,
+    },
+    usb: {
+      enabled: rawWebVM.usb?.enabled !== false,
+    },
+    bluetooth: {
+      enabled: rawWebVM.bluetooth?.enabled !== false,
+      services: Array.isArray(rawWebVM.bluetooth?.services)
+        ? rawWebVM.bluetooth.services.filter(
+            (s): s is string => typeof s === "string" && s.trim().length > 0,
+          )
+        : [],
+    },
+    serial: {
+      enabled: rawWebVM.serial?.enabled !== false,
     },
     kiosk: {
       surface,

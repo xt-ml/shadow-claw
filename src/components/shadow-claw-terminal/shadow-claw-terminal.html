@@ -22,6 +22,33 @@
         </div>
         <div class="terminal__controls">
           <button
+            aria-haspopup="dialog"
+            aria-label="WebVM USB devices"
+            class="terminal-dialog__btn terminal-dialog__usb"
+            data-action="open-usb"
+            hidden
+            title="WebVM USB devices"
+            type="button"
+          ></button>
+          <button
+            aria-haspopup="dialog"
+            aria-label="WebVM Bluetooth devices"
+            class="terminal-dialog__btn terminal-dialog__bluetooth"
+            data-action="open-bluetooth"
+            hidden
+            title="WebVM Bluetooth devices"
+            type="button"
+          ></button>
+          <button
+            aria-haspopup="dialog"
+            aria-label="WebVM Serial ports"
+            class="terminal-dialog__btn terminal-dialog__serial"
+            data-action="open-serial"
+            hidden
+            title="WebVM Serial ports"
+            type="button"
+          ></button>
+          <button
             aria-label="Mute WebVM audio"
             aria-pressed="false"
             class="terminal-dialog__btn terminal-dialog__audio"

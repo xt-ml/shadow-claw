@@ -39,6 +39,10 @@ describe("x11-guest-helper", () => {
     expect(script).toContain(
       'export GDK_CORE_DEVICE_EVENTS="${GDK_CORE_DEVICE_EVENTS:-1}"',
     );
+    expect(script).toContain('export NO_AT_BRIDGE="${NO_AT_BRIDGE:-1}"');
+    expect(script).not.toContain("\n  sleep 0.05\n");
+    expect(script).toContain("/proc/net/tcp");
+    expect(script).toContain("1770");
     expect(script).toContain('exec "$@"');
 
     const customPortScript = buildX11GuestHelperScript(6010, "tcp");
@@ -57,13 +61,14 @@ describe("x11-guest-helper", () => {
     expect(script).toContain("sudo -n apk add --no-cache socat");
     expect(script).toContain("apk add --no-cache socat");
     expect(script).toContain(
-      'socat UNIX-LISTEN:/tmp/.X11-unix/X0,fork,mode=777 EXEC:"kwbox vsock connect 6000" </dev/null >/tmp/x11-relay.log 2>&1 &',
+      'socat -b 65536 UNIX-LISTEN:/tmp/.X11-unix/X0,fork,mode=777 EXEC:"kwbox vsock connect 6000" </dev/null >/tmp/x11-relay.log 2>&1 &',
     );
     expect(script).toContain("export DISPLAY=:0");
     expect(script).toContain('export GSK_RENDERER="${GSK_RENDERER:-cairo}"');
     expect(script).toContain(
       'export GDK_CORE_DEVICE_EVENTS="${GDK_CORE_DEVICE_EVENTS:-1}"',
     );
+    expect(script).toContain('export NO_AT_BRIDGE="${NO_AT_BRIDGE:-1}"');
     expect(script).toContain('exec "$@"');
 
     const customPortScript = buildX11GuestHelperScript(6010, "unix");

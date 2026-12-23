@@ -52,14 +52,20 @@ import {
   setVMUnkernelNetModePreference,
   setVMUnkernelWispUrlPreference,
   setVMProvisionNetworkOverride,
+  setVMBluetoothEnabledPreference,
+  setVMSerialEnabledPreference,
   setVMSoundEnabledPreference,
+  setVMUsbEnabledPreference,
   setVMX11EnabledPreference,
   setVMX11TransportPreference,
   shutdownVM,
   stripTerminalQuerySequences,
   subscribeVMAudioConnection,
+  subscribeVMBluetoothConnection,
   subscribeVMBootOutput,
+  subscribeVMSerialConnection,
   subscribeVMStatus,
+  subscribeVMUsbConnection,
   syncVMDataDisk,
   subscribeVMX11Connection,
   syncVMWorkspaceFromHost,
@@ -1168,6 +1174,46 @@ describe("vm wrapper", () => {
 
       // Verify instance is ready and can execute
       expect(isVMReady()).toBe(true);
+    });
+
+    it("does not emit USB, Bluetooth, or Serial connections when booting v86", async () => {
+      await shutdownVM();
+      setVMEnginePreference("v86");
+      setVMBootModePreference("9p");
+      setVMUsbEnabledPreference(true);
+      setVMBluetoothEnabledPreference(true);
+      setVMSerialEnabledPreference(true);
+
+      const usbListener = jest.fn();
+      const btListener = jest.fn();
+      const serialListener = jest.fn();
+      const unsubUsb = subscribeVMUsbConnection(usbListener);
+      const unsubBt = subscribeVMBluetoothConnection(btListener);
+      const unsubSerial = subscribeVMSerialConnection(serialListener);
+
+      try {
+        const testHost = new URL(
+          "./__fixtures__",
+          import.meta.url,
+        ).href.replace(/\/+$/, "");
+        setVMBootHostPreference(testHost);
+        (global as any).fetch = jest.fn(async () => ({ ok: true }));
+
+        const bootPromise = bootVM();
+        await new Promise((r) => setTimeout(r, 60));
+        await bootPromise;
+
+        const status = getVMStatus();
+        expect(status.ready).toBe(true);
+        expect(status.engine).toBe("v86");
+        expect(usbListener).not.toHaveBeenCalled();
+        expect(btListener).not.toHaveBeenCalled();
+        expect(serialListener).not.toHaveBeenCalled();
+      } finally {
+        unsubUsb();
+        unsubBt();
+        unsubSerial();
+      }
     });
 
     it("boots VM in ext2 mode using mock V86 module", async () => {
@@ -2476,14 +2522,17 @@ describe("vm wrapper", () => {
         expect(getVMStatus().distro).toBe("debian");
 
         vmModule.setVMProvisionDistroOverride("alpine");
+        (vmModule as any).setVMProvisionMinMemoryMiB?.(1024);
         await shutdownVM();
         await bootVM();
         expect(capturedBootOpts[1]?.distro).toBe("alpine");
+        expect(capturedBootOpts[1]?.minMemoryMiB).toBe(1024);
         expect(vmModule.getVMUnkernelDistroPreference()).toBe("debian");
         expect(getVMStatus().distro).toBe("alpine");
       } finally {
         (WebAssembly as any).Suspending = originalSuspending;
         (WebAssembly as any).promising = originalPromising;
+        (vmModule as any).setVMProvisionMinMemoryMiB?.(null);
         vmModule.setVMProvisionDistroOverride(null);
         vmModule.setVMUnkernelDistroPreference("alpine");
         __setUnkernelLoaderForTests(null);

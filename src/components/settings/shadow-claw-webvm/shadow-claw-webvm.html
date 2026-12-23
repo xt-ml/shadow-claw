@@ -96,6 +96,133 @@
       </div>
 
       <div data-engine-group="unkernel">
+        <div class="form-group" data-role="vm-usb-settings-group" hidden>
+          <div class="form-toggle">
+            <input
+              checked
+              data-setting="vm-usb-enabled-toggle"
+              id="vm-usb-enabled-toggle"
+              type="checkbox"
+            />
+            <label class="form-label" for="vm-usb-enabled-toggle">
+              USB Passthrough (WebUSB)
+            </label>
+          </div>
+          <div class="form-helper">
+            Exposes an empty 4-port <code>kwusb</code> USB controller inside
+            Unkernel with no browser prompts at boot. Host USB devices are only
+            shared when you explicitly click Connect USB Device… below or from
+            the Terminal / X11 toolbar.
+          </div>
+          <div class="form-helper" data-role="vm-usb-status-summary">
+            WebVM USB controller is not connected.
+          </div>
+          <ul
+            aria-label="Attached WebVM USB devices"
+            class="vm-usb-device-list"
+            data-role="vm-usb-device-list"
+          ></ul>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="connect-vm-usb"
+            type="button"
+          >
+            🔌 Connect USB Device…
+          </button>
+        </div>
+
+        <div class="form-group" data-role="vm-bluetooth-settings-group" hidden>
+          <div class="form-toggle">
+            <input
+              checked
+              data-setting="vm-bluetooth-enabled-toggle"
+              id="vm-bluetooth-enabled-toggle"
+              type="checkbox"
+            />
+            <label class="form-label" for="vm-bluetooth-enabled-toggle">
+              Bluetooth Passthrough (Web Bluetooth)
+            </label>
+          </div>
+          <div class="form-helper">
+            Exposes an emulated LE adapter (<code>hci0</code> via
+            <code>kwbt</code>) inside Unkernel with no browser prompts at boot.
+            BLE peripherals are only shared when you explicitly click Add
+            Bluetooth Device… below or from the Terminal / X11 toolbar.
+          </div>
+          <label
+            class="form-label vm-sub-label"
+            for="vm-bluetooth-services-input"
+          >
+            Custom GATT Service UUIDs (optional)
+          </label>
+          <input
+            class="form-input"
+            data-setting="vm-bluetooth-services-input"
+            id="vm-bluetooth-services-input"
+            placeholder="e.g. 195ae58a-437a-489b-b0cd-b7c9c394bae4"
+            type="text"
+          />
+          <button
+            class="save-btn save-btn--inline"
+            data-action="save-vm-bluetooth-services"
+            type="button"
+          >
+            💾 Save Service UUIDs
+          </button>
+          <div class="form-helper" data-role="vm-bluetooth-status-summary">
+            WebVM Bluetooth controller is not connected.
+          </div>
+          <ul
+            aria-label="Added WebVM Bluetooth devices"
+            class="vm-usb-device-list"
+            data-role="vm-bluetooth-device-list"
+          ></ul>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="connect-vm-bluetooth"
+            type="button"
+          >
+            🔵 Add Bluetooth Device…
+          </button>
+        </div>
+
+        <div class="form-group" data-role="vm-serial-settings-group" hidden>
+          <div class="form-toggle">
+            <input
+              checked
+              data-setting="vm-serial-enabled-toggle"
+              id="vm-serial-enabled-toggle"
+              type="checkbox"
+            />
+            <label class="form-label" for="vm-serial-enabled-toggle">
+              Serial Ports (Web Serial)
+            </label>
+          </div>
+          <div class="form-helper">
+            Exposes 4 serial ports (<code>/dev/ttyACM0</code>–<code
+              >ttyACM3</code
+            >
+            via <code>kwserial</code>) inside Unkernel with no browser prompts
+            at boot. Host serial ports are only shared when you explicitly click
+            Connect Serial Port… below or from the Terminal / X11 toolbar.
+          </div>
+          <div class="form-helper" data-role="vm-serial-status-summary">
+            WebVM serial controller is not connected.
+          </div>
+          <ul
+            aria-label="Attached WebVM serial ports"
+            class="vm-usb-device-list"
+            data-role="vm-serial-device-list"
+          ></ul>
+          <button
+            class="save-btn save-btn--inline"
+            data-action="connect-vm-serial"
+            type="button"
+          >
+            🔌 Connect Serial Port…
+          </button>
+        </div>
+
         <div class="form-group">
           <label class="form-label">Boot Asset Host (Unkernel)</label>
           <input

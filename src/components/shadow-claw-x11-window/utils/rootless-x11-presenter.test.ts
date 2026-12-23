@@ -2269,8 +2269,9 @@ describe("RootlessX11Presenter", () => {
     sendReq(8, 0, [inputOnlyTop]);
     await new Promise((r) => setTimeout(r, 30));
 
-    // Paint mainWin white (0xffffff)
+    // Paint mainWin white (0xffffff) and notify damage (matching X11 drawing requests)
     server.getWindow(mainWin).raster.data.fill(0xffffff);
+    server.damageWindow(server.getWindow(mainWin));
     presenter.syncNow();
 
     // Top-level InputOnly window must NOT be opened as a visible window
@@ -2297,5 +2298,307 @@ describe("RootlessX11Presenter", () => {
     if (origSetImmediate === undefined) {
       delete (globalThis as any).setImmediate;
     }
+  });
+
+  it("tracks per-window dirty rects, skips clean windows, unions multiple damages, preserves child borders, and handles invalidateWindow + null context", () => {
+    const server = makeFakeServer(500, 300);
+    const ctxMap = new Map<number, ReturnType<typeof makeFakeCanvasContext>>();
+    let allowCtxA = true;
+
+    const childWithBorder = makeFakeWindow(101, 20, 20, {
+      x: 40,
+      y: 40,
+      borderWidth: 4,
+      borderPixel: 0xff0000,
+      fill: 0x00ff00,
+    });
+    const winA = makeFakeWindow(100, 100, 100, {
+      x: 0,
+      y: 0,
+      fill: 0x111111,
+      children: [childWithBorder],
+    });
+    const winB = makeFakeWindow(200, 100, 100, {
+      x: 200,
+      y: 0,
+      fill: 0x222222,
+    });
+    server.root.children!.push(winA, winB);
+
+    const presenter = new RootlessX11Presenter(server, {
+      onWindowOpen: (info) => {
+        ctxMap.set(info.id, makeFakeCanvasContext());
+      },
+      onWindowUpdate: jest.fn(),
+      onWindowClose: (id) => ctxMap.delete(id),
+      getCanvasContext: (id) =>
+        id === 100 && !allowCtxA ? null : (ctxMap.get(id)?.ctx ?? null),
+    });
+
+    presenter.syncNow();
+    const ctxA = ctxMap.get(100)!;
+    const ctxB = ctxMap.get(200)!;
+    expect(ctxA.putImageData).toHaveBeenCalledTimes(1);
+    expect(ctxB.putImageData).toHaveBeenCalledTimes(1);
+    expect(ctxA.putImageData).toHaveBeenLastCalledWith(
+      expect.anything(),
+      0,
+      0,
+      0,
+      0,
+      100,
+      100,
+    );
+
+    ctxA.putImageData.mockClear();
+    ctxB.putImageData.mockClear();
+
+    // Update pixel inside winA and emit damage only for that sub-rect
+    winA.raster!.data[20 * 100 + 10] = 0xabcdef;
+    winA.raster!.data[0] = 0xdeadbe; // outside dirty rect, must NOT be recomposited
+    server.emitEvent("damage", { x: 10, y: 20, width: 30, height: 15 });
+    presenter.syncNow();
+
+    expect(ctxB.putImageData).not.toHaveBeenCalled();
+    expect(ctxA.putImageData).toHaveBeenCalledTimes(1);
+    expect(ctxA.putImageData).toHaveBeenLastCalledWith(
+      expect.anything(),
+      0,
+      0,
+      10,
+      20,
+      30,
+      15,
+    );
+    const imgA = ctxA.putImageData.mock.calls[0]![0] as ImageData;
+    const dirtyOff = (20 * 100 + 10) * 4;
+    expect(Array.from(imgA.data.slice(dirtyOff, dirtyOff + 4))).toEqual([
+      0xab, 0xcd, 0xef, 0xff,
+    ]);
+    // Outside dirty rect retains old color 0x111111
+    expect(Array.from(imgA.data.slice(0, 4))).toEqual([0x11, 0x11, 0x11, 0xff]);
+
+    // Multiple damages before sync union into one bounding rect
+    ctxA.putImageData.mockClear();
+    server.emitEvent("damage", { x: 2, y: 3, width: 10, height: 10 });
+    server.emitEvent("damage", { x: 20, y: 15, width: 12, height: 8 });
+    presenter.syncNow();
+    expect(ctxA.putImageData).toHaveBeenCalledTimes(1);
+    expect(ctxA.putImageData).toHaveBeenLastCalledWith(
+      expect.anything(),
+      0,
+      0,
+      2,
+      3,
+      30,
+      20,
+    );
+
+    // Child window border (4px around x=40..60, y=40..60 -> border at x=36..40) touching dirty rect is NOT culled
+    ctxA.putImageData.mockClear();
+    childWithBorder.borderPixel = 0x336699;
+    server.emitEvent("damage", { x: 35, y: 42, width: 3, height: 4 });
+    presenter.syncNow();
+    expect(ctxA.putImageData).toHaveBeenLastCalledWith(
+      expect.anything(),
+      0,
+      0,
+      35,
+      42,
+      3,
+      4,
+    );
+    const borderOff = (42 * 100 + 36) * 4;
+    expect(Array.from(imgA.data.slice(borderOff, borderOff + 4))).toEqual([
+      0x33, 0x66, 0x99, 0xff,
+    ]);
+
+    // Minimized / null context skips upload and preserves dirty state until context returns
+    ctxA.putImageData.mockClear();
+    allowCtxA = false;
+    winA.raster!.data[5 * 100 + 5] = 0x123456;
+    server.emitEvent("damage", { x: 5, y: 5, width: 4, height: 4 });
+    presenter.syncNow();
+    expect(ctxA.putImageData).not.toHaveBeenCalled();
+
+    allowCtxA = true;
+    presenter.syncNow();
+    expect(ctxA.putImageData).toHaveBeenCalledTimes(1);
+    expect(ctxA.putImageData).toHaveBeenLastCalledWith(
+      expect.anything(),
+      0,
+      0,
+      5,
+      5,
+      4,
+      4,
+    );
+    const restoredOff = (5 * 100 + 5) * 4;
+    expect(Array.from(imgA.data.slice(restoredOff, restoredOff + 4))).toEqual([
+      0x12, 0x34, 0x56, 0xff,
+    ]);
+
+    // invalidateWindow forces full repaint even without damage event
+    ctxA.putImageData.mockClear();
+    (presenter as any).invalidateWindow(100);
+    presenter.syncNow();
+    expect(ctxA.putImageData).toHaveBeenCalledTimes(1);
+    expect(ctxA.putImageData).toHaveBeenLastCalledWith(
+      expect.anything(),
+      0,
+      0,
+      0,
+      0,
+      100,
+      100,
+    );
+
+    // Resize resets fullDirty and recreates imageData
+    ctxA.putImageData.mockClear();
+    winA.width = 120;
+    winA.height = 80;
+    winA.raster = {
+      width: 120,
+      height: 80,
+      data: new Uint32Array(120 * 80).fill(0x554433),
+    };
+    server.emitEvent("damage", { x: 0, y: 0, width: 10, height: 10 });
+    presenter.syncNow();
+    expect(ctxA.putImageData).toHaveBeenLastCalledWith(
+      expect.objectContaining({ width: 120, height: 80 }),
+      0,
+      0,
+      0,
+      0,
+      120,
+      80,
+    );
+
+    presenter.dispose();
+  });
+
+  it("uploads only the damaged sub-rect on a real node-x11 XServer PutImage", () => {
+    const server = new XServer({ width: 320, height: 240 });
+    const fakeClient = {
+      alive: true,
+      ready: true,
+      resourceBase: 0x200000,
+      resourceMask: 0x1fffff,
+      seq: 1,
+      sendEvent: jest.fn(),
+      send: jest.fn(),
+      startReply: () => Buffer.alloc(32),
+    };
+    const wid = 0x200001;
+    const gcid = 0x200002;
+    const cw = Buffer.alloc(28);
+    cw.writeUInt32LE(wid, 0);
+    cw.writeUInt32LE(server.root.id, 4);
+    cw.writeUInt16LE(200, 12);
+    cw.writeUInt16LE(150, 14);
+    cw.writeUInt16LE(1, 18);
+    cw.writeUInt32LE(server.rootVisual, 20);
+    server.handlers[1](fakeClient, 24, cw);
+    const mw = Buffer.alloc(4);
+    mw.writeUInt32LE(wid, 0);
+    server.handlers[8](fakeClient, 0, mw);
+    const cg = Buffer.alloc(12);
+    cg.writeUInt32LE(gcid, 0);
+    cg.writeUInt32LE(wid, 4);
+    server.handlers[55](fakeClient, 0, cg);
+
+    const ctx = makeFakeCanvasContext();
+    const presenter = new RootlessX11Presenter(server, {
+      onWindowOpen: jest.fn(),
+      onWindowUpdate: jest.fn(),
+      onWindowClose: jest.fn(),
+      getCanvasContext: () => ctx.ctx,
+    });
+    presenter.syncNow();
+    ctx.putImageData.mockClear();
+
+    const putBody = Buffer.alloc(20 + 16 * 12 * 4);
+    putBody.writeUInt32LE(wid, 0);
+    putBody.writeUInt32LE(gcid, 4);
+    putBody.writeUInt16LE(16, 8);
+    putBody.writeUInt16LE(12, 10);
+    putBody.writeInt16LE(25, 12);
+    putBody.writeInt16LE(35, 14);
+    putBody[17] = 24;
+    server.handlers[72](fakeClient, 2, putBody);
+    presenter.syncNow();
+
+    expect(ctx.putImageData).toHaveBeenCalledTimes(1);
+    expect(ctx.putImageData).toHaveBeenCalledWith(
+      expect.anything(),
+      0,
+      0,
+      25,
+      35,
+      16,
+      12,
+    );
+
+    presenter.dispose();
+  });
+
+  it("matches exact RGBA channels for both aligned Uint32Array fast path and unaligned byte-level fallback", () => {
+    const runWithOffset = (byteOffset: number) => {
+      const server = makeFakeServer(100, 100);
+      const child = makeFakeWindow(101, 12, 10, {
+        x: 6,
+        y: 6,
+        borderWidth: 2,
+        borderPixel: 0x336699,
+        fill: 0x112233,
+      });
+      const top = makeFakeWindow(100, 40, 30, {
+        x: 0,
+        y: 0,
+        fill: 0xaabbcc,
+        children: [child],
+      });
+      server.root.children!.push(top);
+
+      const raw = new Uint8ClampedArray(byteOffset + 40 * 30 * 4);
+      const unalignedOrAligned = raw.subarray(
+        byteOffset,
+        byteOffset + 40 * 30 * 4,
+      );
+      const putImageData = jest.fn();
+      const ctx = {
+        createImageData: (w: number, h: number) => ({
+          width: w,
+          height: h,
+          data: unalignedOrAligned,
+        }),
+        putImageData,
+      } as unknown as CanvasRenderingContext2D;
+
+      const presenter = new RootlessX11Presenter(server, {
+        onWindowOpen: jest.fn(),
+        onWindowUpdate: jest.fn(),
+        onWindowClose: jest.fn(),
+        getCanvasContext: () => ctx,
+      });
+      presenter.syncNow();
+      const snapshot = Array.from(unalignedOrAligned);
+      presenter.dispose();
+      return snapshot;
+    };
+
+    const alignedPixels = runWithOffset(0);
+    const unalignedPixels = runWithOffset(1);
+    expect(alignedPixels).toEqual(unalignedPixels);
+    // Spot-check parent pixel (0,0) = 0xaabbcc, border pixel (4,4) = 0x336699, child pixel (6,6) = 0x112233
+    expect(alignedPixels.slice(0, 4)).toEqual([0xaa, 0xbb, 0xcc, 0xff]);
+    const borderOff = (4 * 40 + 4) * 4;
+    expect(alignedPixels.slice(borderOff, borderOff + 4)).toEqual([
+      0x33, 0x66, 0x99, 0xff,
+    ]);
+    const childOff = (6 * 40 + 6) * 4;
+    expect(alignedPixels.slice(childOff, childOff + 4)).toEqual([
+      0x11, 0x22, 0x33, 0xff,
+    ]);
   });
 });

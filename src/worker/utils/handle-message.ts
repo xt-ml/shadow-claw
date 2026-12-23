@@ -29,6 +29,9 @@ import {
   setVMUnkernelReleaseTagPreference,
   setVMUnkernelWispUrlPreference,
   setVMSoundEnabledPreference,
+  setVMUsbEnabledPreference,
+  setVMBluetoothEnabledPreference,
+  setVMSerialEnabledPreference,
   setVMX11EnabledPreference,
   setVMX11TransportPreference,
   shutdownVM,
@@ -478,6 +481,21 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
     "soundEnabled",
   );
 
+  const hasUsbEnabled = Object.prototype.hasOwnProperty.call(
+    payload || {},
+    "usbEnabled",
+  );
+
+  const hasBluetoothEnabled = Object.prototype.hasOwnProperty.call(
+    payload || {},
+    "bluetoothEnabled",
+  );
+
+  const hasSerialEnabled = Object.prototype.hasOwnProperty.call(
+    payload || {},
+    "serialEnabled",
+  );
+
   const hasX11Enabled = Object.prototype.hasOwnProperty.call(
     payload || {},
     "x11Enabled",
@@ -511,6 +529,9 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
     hasUnkernelDataDiskMode ||
     hasUnkernelDataDiskSizeGiB ||
     hasSoundEnabled ||
+    hasUsbEnabled ||
+    hasBluetoothEnabled ||
+    hasSerialEnabled ||
     hasX11Enabled ||
     hasX11Transport ||
     hasUnkernelDiskNamespace
@@ -583,6 +604,18 @@ INCOMING_MESSAGE_HANDLERS.set("set-vm-mode", async (_db, payload) => {
 
     if (hasSoundEnabled) {
       setVMSoundEnabledPreference(Boolean(payload?.soundEnabled));
+    }
+
+    if (hasUsbEnabled) {
+      setVMUsbEnabledPreference?.(Boolean(payload?.usbEnabled));
+    }
+
+    if (hasBluetoothEnabled) {
+      setVMBluetoothEnabledPreference?.(Boolean(payload?.bluetoothEnabled));
+    }
+
+    if (hasSerialEnabled) {
+      setVMSerialEnabledPreference?.(Boolean(payload?.serialEnabled));
     }
 
     if (hasX11Enabled) {

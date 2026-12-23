@@ -45,6 +45,7 @@ jest.unstable_mockModule("../../../shell/unkernel-asset-cache.js", () => ({
   isUnkernelAssetCacheAvailable: jest.fn(() => false),
   fetchCachedUnkernelResponse: jest.fn(),
   loadCachedUnkernelKernel: jest.fn(async (url: string) => url),
+  loadCachedDistroBlockDevice: jest.fn(async (url: string) => url),
   loadCachedUnkernelSdk: jest.fn(),
   hasCachedUnkernelAssets: jest.fn(async () => false),
   getUnkernelAssetCacheStatus: mockGetUnkernelAssetCacheStatus,
@@ -81,6 +82,10 @@ const mockSetVMUnkernelDataDiskSizeGiB = jest
 const mockResetVMUnkernelDataDisk = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMX11Backdrop = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMSoundEnabled = jest.fn<any>().mockResolvedValue(undefined);
+const mockSetVMUsbEnabled = jest.fn<any>().mockResolvedValue(undefined);
+const mockSetVMBluetoothEnabled = jest.fn<any>().mockResolvedValue(undefined);
+const mockSetVMBluetoothServices = jest.fn<any>().mockResolvedValue(undefined);
+const mockSetVMSerialEnabled = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMX11Enabled = jest.fn<any>().mockResolvedValue(undefined);
 const mockSetVMX11KeyboardConfig = jest.fn<any>().mockResolvedValue({
   virtualKeyboard: "",
@@ -112,6 +117,10 @@ jest.unstable_mockModule(
     setVMUnkernelDataDiskSizeGiB: mockSetVMUnkernelDataDiskSizeGiB,
     setVMX11Backdrop: mockSetVMX11Backdrop,
     setVMSoundEnabled: mockSetVMSoundEnabled,
+    setVMUsbEnabled: mockSetVMUsbEnabled,
+    setVMBluetoothEnabled: mockSetVMBluetoothEnabled,
+    setVMBluetoothServices: mockSetVMBluetoothServices,
+    setVMSerialEnabled: mockSetVMSerialEnabled,
     setVMX11Enabled: mockSetVMX11Enabled,
     setVMX11KeyboardConfig: mockSetVMX11KeyboardConfig,
     setVMX11Transport: mockSetVMX11Transport,
@@ -1714,6 +1723,347 @@ describe("shadow-claw-webvm", () => {
     } finally {
       document.body.removeChild(el);
       (getConfig as any).mockResolvedValue(undefined);
+    }
+  });
+
+  it("hides WebUSB settings group when navigator.usb is unavailable and shows it when supported", async () => {
+    const origUsbDesc = Object.getOwnPropertyDescriptor(navigator, "usb");
+    const origSecureDesc = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "isSecureContext",
+    );
+
+    // 1. Unsupported client (no navigator.usb)
+    Object.defineProperty(navigator, "usb", {
+      configurable: true,
+      value: undefined,
+    });
+    const elUnsupported = document.createElement(
+      "shadow-claw-webvm",
+    ) as unknown as InstanceType<typeof ShadowClawWebvm>;
+    elUnsupported.orchestrator = {
+      vmStatus: {
+        ready: false,
+        booting: false,
+        bootAttempted: false,
+        error: null,
+      },
+      events: { on: jest.fn(), off: jest.fn() },
+    } as any;
+    document.body.appendChild(elUnsupported);
+    await elUnsupported.connectedCallback();
+    await elUnsupported.render();
+    const unsupportedGroup = elUnsupported.shadowRoot?.querySelector(
+      '[data-role="vm-usb-settings-group"]',
+    ) as HTMLElement | null;
+    expect(unsupportedGroup?.hidden).toBe(true);
+    document.body.removeChild(elUnsupported);
+
+    // 2. Supported client (mocked navigator.usb + secure context)
+    Object.defineProperty(globalThis, "isSecureContext", {
+      configurable: true,
+      value: true,
+    });
+    Object.defineProperty(navigator, "usb", {
+      configurable: true,
+      value: {
+        requestDevice: jest.fn(),
+        getDevices: jest.fn(async () => []),
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+      },
+    });
+    const elSupported = document.createElement(
+      "shadow-claw-webvm",
+    ) as unknown as InstanceType<typeof ShadowClawWebvm>;
+    elSupported.orchestrator = {
+      vmStatus: {
+        ready: false,
+        booting: false,
+        bootAttempted: false,
+        error: null,
+      },
+      events: { on: jest.fn(), off: jest.fn() },
+    } as any;
+    document.body.appendChild(elSupported);
+    await elSupported.connectedCallback();
+    await elSupported.render();
+    const supportedGroup = elSupported.shadowRoot?.querySelector(
+      '[data-role="vm-usb-settings-group"]',
+    ) as HTMLElement | null;
+    expect(supportedGroup?.hidden).toBe(false);
+    document.body.removeChild(elSupported);
+
+    if (origUsbDesc) {
+      Object.defineProperty(navigator, "usb", origUsbDesc);
+    } else {
+      delete (navigator as any).usb;
+    }
+    if (origSecureDesc) {
+      Object.defineProperty(globalThis, "isSecureContext", origSecureDesc);
+    } else {
+      delete (globalThis as any).isSecureContext;
+    }
+  });
+
+  it("hides Web Bluetooth settings group when navigator.bluetooth is unavailable and shows it when supported", async () => {
+    const origBtDesc = Object.getOwnPropertyDescriptor(navigator, "bluetooth");
+    const origSecureDesc = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "isSecureContext",
+    );
+
+    Object.defineProperty(navigator, "bluetooth", {
+      configurable: true,
+      value: undefined,
+    });
+    const elUnsupported = document.createElement(
+      "shadow-claw-webvm",
+    ) as unknown as InstanceType<typeof ShadowClawWebvm>;
+    elUnsupported.orchestrator = {
+      vmStatus: {
+        ready: false,
+        booting: false,
+        bootAttempted: false,
+        error: null,
+      },
+      events: { on: jest.fn(), off: jest.fn() },
+    } as any;
+    document.body.appendChild(elUnsupported);
+    await elUnsupported.connectedCallback();
+    await elUnsupported.render();
+    const unsupportedGroup = elUnsupported.shadowRoot?.querySelector(
+      '[data-role="vm-bluetooth-settings-group"]',
+    ) as HTMLElement | null;
+    expect(unsupportedGroup?.hidden).toBe(true);
+    document.body.removeChild(elUnsupported);
+
+    Object.defineProperty(globalThis, "isSecureContext", {
+      configurable: true,
+      value: true,
+    });
+    Object.defineProperty(navigator, "bluetooth", {
+      configurable: true,
+      value: {
+        requestDevice: jest.fn(),
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+      },
+    });
+    const elSupported = document.createElement(
+      "shadow-claw-webvm",
+    ) as unknown as InstanceType<typeof ShadowClawWebvm>;
+    elSupported.orchestrator = {
+      vmStatus: {
+        ready: false,
+        booting: false,
+        bootAttempted: false,
+        error: null,
+      },
+      events: { on: jest.fn(), off: jest.fn() },
+    } as any;
+    document.body.appendChild(elSupported);
+    await elSupported.connectedCallback();
+    await elSupported.render();
+    const supportedGroup = elSupported.shadowRoot?.querySelector(
+      '[data-role="vm-bluetooth-settings-group"]',
+    ) as HTMLElement | null;
+    expect(supportedGroup?.hidden).toBe(false);
+    document.body.removeChild(elSupported);
+
+    if (origBtDesc) {
+      Object.defineProperty(navigator, "bluetooth", origBtDesc);
+    } else {
+      delete (navigator as any).bluetooth;
+    }
+    if (origSecureDesc) {
+      Object.defineProperty(globalThis, "isSecureContext", origSecureDesc);
+    } else {
+      delete (globalThis as any).isSecureContext;
+    }
+  });
+
+  it("hides Web Serial settings group when navigator.serial is unavailable and shows it when supported", async () => {
+    const origSerialDesc = Object.getOwnPropertyDescriptor(navigator, "serial");
+    const origSecureDesc = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "isSecureContext",
+    );
+
+    Object.defineProperty(navigator, "serial", {
+      configurable: true,
+      value: undefined,
+    });
+    const elUnsupported = document.createElement(
+      "shadow-claw-webvm",
+    ) as unknown as InstanceType<typeof ShadowClawWebvm>;
+    elUnsupported.orchestrator = {
+      vmStatus: {
+        ready: false,
+        booting: false,
+        bootAttempted: false,
+        error: null,
+      },
+      events: { on: jest.fn(), off: jest.fn() },
+    } as any;
+    document.body.appendChild(elUnsupported);
+    await elUnsupported.connectedCallback();
+    await elUnsupported.render();
+    const unsupportedGroup = elUnsupported.shadowRoot?.querySelector(
+      '[data-role="vm-serial-settings-group"]',
+    ) as HTMLElement | null;
+    expect(unsupportedGroup?.hidden).toBe(true);
+    document.body.removeChild(elUnsupported);
+
+    Object.defineProperty(globalThis, "isSecureContext", {
+      configurable: true,
+      value: true,
+    });
+    Object.defineProperty(navigator, "serial", {
+      configurable: true,
+      value: {
+        requestPort: jest.fn(),
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+      },
+    });
+    const elSupported = document.createElement(
+      "shadow-claw-webvm",
+    ) as unknown as InstanceType<typeof ShadowClawWebvm>;
+    elSupported.orchestrator = {
+      vmStatus: {
+        ready: false,
+        booting: false,
+        bootAttempted: false,
+        error: null,
+      },
+      events: { on: jest.fn(), off: jest.fn() },
+    } as any;
+    document.body.appendChild(elSupported);
+    await elSupported.connectedCallback();
+    await elSupported.render();
+    const supportedGroup = elSupported.shadowRoot?.querySelector(
+      '[data-role="vm-serial-settings-group"]',
+    ) as HTMLElement | null;
+    expect(supportedGroup?.hidden).toBe(false);
+    document.body.removeChild(elSupported);
+
+    if (origSerialDesc) {
+      Object.defineProperty(navigator, "serial", origSerialDesc);
+    } else {
+      delete (navigator as any).serial;
+    }
+    if (origSecureDesc) {
+      Object.defineProperty(globalThis, "isSecureContext", origSecureDesc);
+    } else {
+      delete (globalThis as any).isSecureContext;
+    }
+  });
+
+  it("hides USB, Bluetooth, and Serial settings groups under v86 even when browser supports them", async () => {
+    const origUsbDesc = Object.getOwnPropertyDescriptor(navigator, "usb");
+    const origBtDesc = Object.getOwnPropertyDescriptor(navigator, "bluetooth");
+    const origSerialDesc = Object.getOwnPropertyDescriptor(navigator, "serial");
+    const origSecureDesc = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "isSecureContext",
+    );
+
+    const el = document.createElement(
+      "shadow-claw-webvm",
+    ) as unknown as InstanceType<typeof ShadowClawWebvm>;
+    el.db = {} as any;
+    el.orchestrator = {
+      vmStatus: {
+        ready: false,
+        booting: false,
+        bootAttempted: false,
+        error: null,
+        engine: "v86",
+      },
+      events: { on: jest.fn(), off: jest.fn() },
+    } as any;
+
+    try {
+      Object.defineProperty(globalThis, "isSecureContext", {
+        configurable: true,
+        value: true,
+      });
+      Object.defineProperty(navigator, "usb", {
+        configurable: true,
+        value: {
+          requestDevice: jest.fn(),
+          getDevices: jest.fn(async () => []),
+          addEventListener: jest.fn(),
+          removeEventListener: jest.fn(),
+        },
+      });
+      Object.defineProperty(navigator, "bluetooth", {
+        configurable: true,
+        value: {
+          requestDevice: jest.fn(),
+          addEventListener: jest.fn(),
+          removeEventListener: jest.fn(),
+        },
+      });
+      Object.defineProperty(navigator, "serial", {
+        configurable: true,
+        value: {
+          requestPort: jest.fn(),
+          addEventListener: jest.fn(),
+          removeEventListener: jest.fn(),
+        },
+      });
+
+      document.body.appendChild(el);
+      await el.connectedCallback();
+      await el.render();
+      el.updateEngineVisibility("v86");
+
+      const unkernelGroup = el.shadowRoot?.querySelector(
+        '[data-engine-group="unkernel"]',
+      ) as HTMLElement | null;
+      const v86Group = el.shadowRoot?.querySelector(
+        '[data-engine-group="v86"]',
+      ) as HTMLElement | null;
+
+      expect(unkernelGroup?.classList.contains("hidden")).toBe(true);
+      expect(v86Group?.classList.contains("hidden")).toBe(false);
+      expect(
+        unkernelGroup?.querySelector('[data-role="vm-usb-settings-group"]'),
+      ).not.toBeNull();
+      expect(
+        unkernelGroup?.querySelector(
+          '[data-role="vm-bluetooth-settings-group"]',
+        ),
+      ).not.toBeNull();
+      expect(
+        unkernelGroup?.querySelector('[data-role="vm-serial-settings-group"]'),
+      ).not.toBeNull();
+    } finally {
+      if (el.parentNode) {
+        el.parentNode.removeChild(el);
+      }
+      if (origUsbDesc) {
+        Object.defineProperty(navigator, "usb", origUsbDesc);
+      } else {
+        delete (navigator as any).usb;
+      }
+      if (origBtDesc) {
+        Object.defineProperty(navigator, "bluetooth", origBtDesc);
+      } else {
+        delete (navigator as any).bluetooth;
+      }
+      if (origSerialDesc) {
+        Object.defineProperty(navigator, "serial", origSerialDesc);
+      } else {
+        delete (navigator as any).serial;
+      }
+      if (origSecureDesc) {
+        Object.defineProperty(globalThis, "isSecureContext", origSecureDesc);
+      } else {
+        delete (globalThis as any).isSecureContext;
+      }
     }
   });
 });

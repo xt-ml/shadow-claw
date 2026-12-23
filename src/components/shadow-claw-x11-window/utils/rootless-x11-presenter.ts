@@ -13,6 +13,7 @@ import {
   resolveX11CursorCss,
   type X11CursorCacheEntry,
 } from "./x11-cursor.js";
+import { installX11FastPathPatch } from "./x11-fast-path-patch.js";
 
 const { keyboardEventToKeysym } = domkeys as {
   keyboardEventToKeysym: (ev: KeyboardEvent) => number;
@@ -159,6 +160,13 @@ export interface XServerLike {
   injectKey(keycode: number, isPress: boolean): void;
 }
 
+export interface X11DamageRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface X11WindowInfo {
   id: number;
   title: string;
@@ -182,6 +190,51 @@ export interface RootlessX11PresenterCallbacks {
 interface TrackedWindow {
   info: X11WindowInfo;
   imageData: ImageData | null;
+  imageData32: Uint32Array | null;
+  dirtyRect: X11DamageRect | null;
+  fullDirty: boolean;
+}
+
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
+function isValidDamageRect(rect: unknown): rect is X11DamageRect {
+  if (!rect || typeof rect !== "object") {
+    return false;
+  }
+  const r = rect as X11DamageRect;
+  return (
+    Number.isFinite(r.x) &&
+    Number.isFinite(r.y) &&
+    Number.isFinite(r.width) &&
+    Number.isFinite(r.height) &&
+    r.width > 0 &&
+    r.height > 0
+  );
+}
+
+function intersectRect(
+  a: X11DamageRect,
+  b: X11DamageRect,
+): X11DamageRect | null {
+  const x0 = Math.max(a.x, b.x);
+  const y0 = Math.max(a.y, b.y);
+  const x1 = Math.min(a.x + a.width, b.x + b.width);
+  const y1 = Math.min(a.y + a.height, b.y + b.height);
+  if (x1 <= x0 || y1 <= y0) {
+    return null;
+  }
+  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+}
+
+function unionRect(a: X11DamageRect | null, b: X11DamageRect): X11DamageRect {
+  if (!a) {
+    return { x: b.x, y: b.y, width: b.width, height: b.height };
+  }
+  const x0 = Math.min(a.x, b.x);
+  const y0 = Math.min(a.y, b.y);
+  const x1 = Math.max(a.x + a.width, b.x + b.width);
+  const y1 = Math.max(a.y + a.height, b.y + b.height);
+  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
 }
 
 function buildExposePacket(
@@ -1067,6 +1120,7 @@ function readPopupRole(
 
 function blitRectRgba(
   dst: Uint8ClampedArray,
+  dst32: Uint32Array | null,
   dstW: number,
   dstH: number,
   src: Uint32Array,
@@ -1074,11 +1128,33 @@ function blitRectRgba(
   srcH: number,
   ox: number,
   oy: number,
+  clipX0 = 0,
+  clipY0 = 0,
+  clipX1 = dstW,
+  clipY1 = dstH,
 ): void {
-  const xStart = Math.max(0, ox);
-  const yStart = Math.max(0, oy);
-  const xEnd = Math.min(dstW, ox + srcW);
-  const yEnd = Math.min(dstH, oy + srcH);
+  const xStart = Math.max(0, clipX0, ox);
+  const yStart = Math.max(0, clipY0, oy);
+  const xEnd = Math.min(dstW, clipX1, ox + srcW);
+  const yEnd = Math.min(dstH, clipY1, oy + srcH);
+
+  if (dst32) {
+    for (let y = yStart; y < yEnd; y++) {
+      const sy = y - oy;
+      const dstRow = y * dstW;
+      const srcRow = sy * srcW - ox;
+      for (let x = xStart; x < xEnd; x++) {
+        const px = src[srcRow + x];
+        dst32[dstRow + x] =
+          (0xff000000 |
+            ((px & 0x0000ff) << 16) |
+            (px & 0x00ff00) |
+            ((px >>> 16) & 0x0000ff)) >>>
+          0;
+      }
+    }
+    return;
+  }
 
   for (let y = yStart; y < yEnd; y++) {
     const sy = y - oy;
@@ -1097,6 +1173,7 @@ function blitRectRgba(
 
 function fillSolidRectRgba(
   dst: Uint8ClampedArray,
+  dst32: Uint32Array | null,
   dstW: number,
   dstH: number,
   rx: number,
@@ -1104,11 +1181,33 @@ function fillSolidRectRgba(
   rw: number,
   rh: number,
   pixel: number,
+  clipX0 = 0,
+  clipY0 = 0,
+  clipX1 = dstW,
+  clipY1 = dstH,
 ): void {
-  const xStart = Math.max(0, rx);
-  const yStart = Math.max(0, ry);
-  const xEnd = Math.min(dstW, rx + rw);
-  const yEnd = Math.min(dstH, ry + rh);
+  const xStart = Math.max(0, clipX0, rx);
+  const yStart = Math.max(0, clipY0, ry);
+  const xEnd = Math.min(dstW, clipX1, rx + rw);
+  const yEnd = Math.min(dstH, clipY1, ry + rh);
+  if (xEnd <= xStart || yEnd <= yStart) {
+    return;
+  }
+
+  if (dst32) {
+    const packed =
+      (0xff000000 |
+        ((pixel & 0x0000ff) << 16) |
+        (pixel & 0x00ff00) |
+        ((pixel >>> 16) & 0x0000ff)) >>>
+      0;
+    for (let y = yStart; y < yEnd; y++) {
+      const rowOff = y * dstW;
+      dst32.fill(packed, rowOff + xStart, rowOff + xEnd);
+    }
+    return;
+  }
+
   const r = (pixel >>> 16) & 0xff;
   const g = (pixel >>> 8) & 0xff;
   const b = pixel & 0xff;
@@ -1130,15 +1229,21 @@ function compositeWindowSubtree(
   ox: number,
   oy: number,
   dst: Uint8ClampedArray,
+  dst32: Uint32Array | null,
   dstW: number,
   dstH: number,
+  clipX0 = 0,
+  clipY0 = 0,
+  clipX1 = dstW,
+  clipY1 = dstH,
 ): void {
-  if (win.class === INPUT_ONLY_CLASS) {
+  if (win.class === INPUT_ONLY_CLASS || clipX1 <= clipX0 || clipY1 <= clipY0) {
     return;
   }
   if (win.raster?.data) {
     blitRectRgba(
       dst,
+      dst32,
       dstW,
       dstH,
       win.raster.data,
@@ -1146,6 +1251,10 @@ function compositeWindowSubtree(
       win.raster.height,
       ox,
       oy,
+      clipX0,
+      clipY0,
+      clipX1,
+      clipY1,
     );
   }
 
@@ -1156,31 +1265,63 @@ function compositeWindowSubtree(
     const cx = ox + child.x;
     const cy = oy + child.y;
     const bw = child.borderWidth ?? 0;
+    const bx0 = cx - bw;
+    const by0 = cy - bw;
+    const bx1 = cx + child.width + bw;
+    const by1 = cy + child.height + bw;
+    if (bx1 <= clipX0 || bx0 >= clipX1 || by1 <= clipY0 || by0 >= clipY1) {
+      continue;
+    }
     if (bw > 0) {
       const bp = child.borderPixel ?? 0;
       fillSolidRectRgba(
         dst,
+        dst32,
         dstW,
         dstH,
-        cx - bw,
-        cy - bw,
+        bx0,
+        by0,
         child.width + 2 * bw,
         bw,
         bp,
+        clipX0,
+        clipY0,
+        clipX1,
+        clipY1,
       );
       fillSolidRectRgba(
         dst,
+        dst32,
         dstW,
         dstH,
-        cx - bw,
+        bx0,
         cy + child.height,
         child.width + 2 * bw,
         bw,
         bp,
+        clipX0,
+        clipY0,
+        clipX1,
+        clipY1,
       );
-      fillSolidRectRgba(dst, dstW, dstH, cx - bw, cy, bw, child.height, bp);
       fillSolidRectRgba(
         dst,
+        dst32,
+        dstW,
+        dstH,
+        bx0,
+        cy,
+        bw,
+        child.height,
+        bp,
+        clipX0,
+        clipY0,
+        clipX1,
+        clipY1,
+      );
+      fillSolidRectRgba(
+        dst,
+        dst32,
         dstW,
         dstH,
         cx + child.width,
@@ -1188,9 +1329,31 @@ function compositeWindowSubtree(
         bw,
         child.height,
         bp,
+        clipX0,
+        clipY0,
+        clipX1,
+        clipY1,
       );
     }
-    compositeWindowSubtree(child, cx, cy, dst, dstW, dstH);
+    const childClipX0 = Math.max(clipX0, cx);
+    const childClipY0 = Math.max(clipY0, cy);
+    const childClipX1 = Math.min(clipX1, cx + child.width);
+    const childClipY1 = Math.min(clipY1, cy + child.height);
+    if (childClipX1 > childClipX0 && childClipY1 > childClipY0) {
+      compositeWindowSubtree(
+        child,
+        cx,
+        cy,
+        dst,
+        dst32,
+        dstW,
+        dstH,
+        childClipX0,
+        childClipY0,
+        childClipX1,
+        childClipY1,
+      );
+    }
   }
 }
 
@@ -1246,10 +1409,45 @@ export class RootlessX11Presenter {
   private unicodeKeymapEnabled = true;
   private pendingFrame = 0;
   private pendingIsTimeout = false;
+  private pendingFullDamage = true;
   private disposed = false;
 
-  private readonly onDamage = () => this.scheduleSync();
-  private readonly onClientDisconnect = () => this.scheduleSync();
+  private readonly onDamage = (rect?: X11DamageRect) => {
+    if (isValidDamageRect(rect)) {
+      for (const win of this.server.root.children ?? []) {
+        if (!win.mapped || win.width <= 0 || win.height <= 0) {
+          continue;
+        }
+        const tracked = this.windows.get(win.id);
+        if (!tracked || tracked.fullDirty) {
+          continue;
+        }
+        const wx = win.x ?? 0;
+        const wy = win.y ?? 0;
+        const hit = intersectRect(rect, {
+          x: wx,
+          y: wy,
+          width: win.width,
+          height: win.height,
+        });
+        if (hit) {
+          tracked.dirtyRect = unionRect(tracked.dirtyRect, {
+            x: hit.x - wx,
+            y: hit.y - wy,
+            width: hit.width,
+            height: hit.height,
+          });
+        }
+      }
+    } else {
+      this.pendingFullDamage = true;
+    }
+    this.scheduleSync();
+  };
+  private readonly onClientDisconnect = () => {
+    this.pendingFullDamage = true;
+    this.scheduleSync();
+  };
   private readonly onCursorChangeEvent = (win?: X11WindowLike) => {
     const top = resolveTopLevelWindow(this.server, win);
     this.syncPointerCursor(top?.id);
@@ -1262,6 +1460,7 @@ export class RootlessX11Presenter {
     installDescendantExposePatch(server);
     installForgetGravityResizePatch(server);
     installFocusAndEwmhPatch(server);
+    installX11FastPathPatch(server);
     installX11CursorPatch(server, (wid) => {
       const win = wid !== undefined ? lookupWindowSafe(server, wid) : undefined;
       const top = resolveTopLevelWindow(server, win);
@@ -1280,6 +1479,15 @@ export class RootlessX11Presenter {
 
   getWindowInfo(windowId: number): X11WindowInfo | undefined {
     return this.windows.get(windowId)?.info;
+  }
+
+  invalidateWindow(windowId: number): void {
+    if (this.disposed) return;
+    const tracked = this.windows.get(windowId);
+    if (!tracked) return;
+    tracked.fullDirty = true;
+    tracked.dirtyRect = null;
+    this.scheduleSync();
   }
 
   private findTopWindow(windowId: number): X11WindowLike | undefined {
@@ -1747,6 +1955,11 @@ export class RootlessX11Presenter {
       dv.setUint16(8, nextW, true);
       dv.setUint16(12, nextH, true);
       this.server.handlers[12](null, 0, makeX11BodyBuffer(buf));
+      const tracked = this.windows.get(windowId);
+      if (tracked) {
+        tracked.fullDirty = true;
+        tracked.dirtyRect = null;
+      }
       this.syncNow();
       return;
     }
@@ -1774,6 +1987,11 @@ export class RootlessX11Presenter {
         height: nextH,
         data: nextData,
       };
+    }
+    const tracked = this.windows.get(windowId);
+    if (tracked) {
+      tracked.fullDirty = true;
+      tracked.dirtyRect = null;
     }
     this.syncNow();
   }
@@ -1859,7 +2077,13 @@ export class RootlessX11Presenter {
 
       let tracked = this.windows.get(win.id);
       if (!tracked) {
-        tracked = { info: nextInfo, imageData: null };
+        tracked = {
+          info: nextInfo,
+          imageData: null,
+          imageData32: null,
+          dirtyRect: null,
+          fullDirty: true,
+        };
         this.windows.set(win.id, tracked);
         this.callbacks.onWindowOpen(nextInfo);
       } else if (
@@ -1876,20 +2100,55 @@ export class RootlessX11Presenter {
           tracked.info.height !== nextInfo.height
         ) {
           tracked.imageData = null;
+          tracked.imageData32 = null;
+          tracked.fullDirty = true;
+          tracked.dirtyRect = null;
         }
         tracked.info = nextInfo;
         this.callbacks.onWindowUpdate(nextInfo);
       }
 
+      if (this.pendingFullDamage) {
+        tracked.fullDirty = true;
+        tracked.dirtyRect = null;
+      }
+
+      const dirty = tracked.fullDirty
+        ? { x: 0, y: 0, width: win.width, height: win.height }
+        : tracked.dirtyRect
+          ? intersectRect(tracked.dirtyRect, {
+              x: 0,
+              y: 0,
+              width: win.width,
+              height: win.height,
+            })
+          : null;
+      if (!dirty) {
+        continue;
+      }
+
       const ctx = this.callbacks.getCanvasContext(win.id);
       if (!ctx) continue;
 
+      let effectiveDirty = dirty;
       if (
         !tracked.imageData ||
         tracked.imageData.width !== win.width ||
         tracked.imageData.height !== win.height
       ) {
         tracked.imageData = ctx.createImageData(win.width, win.height);
+        const data = tracked.imageData.data;
+        tracked.imageData32 =
+          IS_LITTLE_ENDIAN &&
+          (data.byteOffset & 3) === 0 &&
+          (data.byteLength & 3) === 0
+            ? new Uint32Array(
+                data.buffer,
+                data.byteOffset,
+                data.byteLength >>> 2,
+              )
+            : null;
+        effectiveDirty = { x: 0, y: 0, width: win.width, height: win.height };
       }
 
       compositeWindowSubtree(
@@ -1897,11 +2156,27 @@ export class RootlessX11Presenter {
         0,
         0,
         tracked.imageData.data,
+        tracked.imageData32,
         win.width,
         win.height,
+        effectiveDirty.x,
+        effectiveDirty.y,
+        effectiveDirty.x + effectiveDirty.width,
+        effectiveDirty.y + effectiveDirty.height,
       );
-      ctx.putImageData(tracked.imageData, 0, 0);
+      ctx.putImageData(
+        tracked.imageData,
+        0,
+        0,
+        effectiveDirty.x,
+        effectiveDirty.y,
+        effectiveDirty.width,
+        effectiveDirty.height,
+      );
+      tracked.dirtyRect = null;
+      tracked.fullDirty = false;
     }
+    this.pendingFullDamage = false;
   }
 
   private scheduleSync(): void {

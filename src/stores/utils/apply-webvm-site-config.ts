@@ -198,6 +198,37 @@ export async function applyWebVMSiteConfig(
         CONFIG_KEYS.VM_SOUND_ENABLED,
         normalized.audio.enabled ? "true" : "false",
       )) || changed;
+    if (CONFIG_KEYS.VM_USB_ENABLED) {
+      changed =
+        (await seedOrEnforce(
+          CONFIG_KEYS.VM_USB_ENABLED,
+          normalized.usb.enabled ? "true" : "false",
+        )) || changed;
+    }
+    if (CONFIG_KEYS.VM_BLUETOOTH_ENABLED) {
+      changed =
+        (await seedOrEnforce(
+          CONFIG_KEYS.VM_BLUETOOTH_ENABLED,
+          normalized.bluetooth.enabled ? "true" : "false",
+        )) || changed;
+    }
+    if (CONFIG_KEYS.VM_SERIAL_ENABLED) {
+      changed =
+        (await seedOrEnforce(
+          CONFIG_KEYS.VM_SERIAL_ENABLED,
+          normalized.serial.enabled ? "true" : "false",
+        )) || changed;
+    }
+    if (
+      CONFIG_KEYS.VM_BLUETOOTH_SERVICES &&
+      normalized.bluetooth.services.length > 0
+    ) {
+      changed =
+        (await seedOrEnforce(
+          CONFIG_KEYS.VM_BLUETOOTH_SERVICES,
+          normalized.bluetooth.services.join(", "),
+        )) || changed;
+    }
   }
 
   if (orchestrator && hasExplicitWebVM) {
@@ -222,6 +253,9 @@ export async function applyWebVMSiteConfig(
             ? { unkernelDiskNamespace: normalized.storage.diskNamespace }
             : {}),
           soundEnabled: normalized.audio.enabled,
+          usbEnabled: normalized.usb.enabled,
+          bluetoothEnabled: normalized.bluetooth.enabled,
+          serialEnabled: normalized.serial.enabled,
           x11Enabled: normalized.display.x11,
           x11Transport: normalized.display.x11Transport,
           ...(normalized.runtime.assetBaseUrl

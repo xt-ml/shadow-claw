@@ -1604,4 +1604,368 @@ describe("shadow-claw-terminal", () => {
 
     document.body.removeChild(element);
   });
+
+  it("hides USB button without errors when WebUSB is unsupported and shows it when supported and connected", async () => {
+    const { getSharedVmUsbHost, resetSharedVmUsbHostForTests } =
+      await import("../../utils/vm-usb-host.js");
+    const origUsbDesc = Object.getOwnPropertyDescriptor(navigator, "usb");
+    const origSecureDesc = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "isSecureContext",
+    );
+
+    const element = document.createElement(
+      "shadow-claw-terminal",
+    ) as InstanceType<typeof ShadowClawTerminal>;
+    document.body.appendChild(element);
+
+    try {
+      const usbBtn = element.shadowRoot?.querySelector(
+        '[data-action="open-usb"]',
+      ) as HTMLButtonElement | null;
+      expect(usbBtn).not.toBeNull();
+
+      // Unsupported client
+      Object.defineProperty(navigator, "usb", {
+        configurable: true,
+        value: undefined,
+      });
+      element.updateUsbControlButton();
+      expect(usbBtn?.hidden).toBe(true);
+
+      // Supported client + connected kwusb port
+      Object.defineProperty(globalThis, "isSecureContext", {
+        configurable: true,
+        value: true,
+      });
+      Object.defineProperty(navigator, "usb", {
+        configurable: true,
+        value: {
+          requestDevice: jest.fn(),
+          getDevices: jest.fn(async () => []),
+          addEventListener: jest.fn(),
+          removeEventListener: jest.fn(),
+        },
+      });
+      const host = getSharedVmUsbHost();
+      host.attachMessagePort(
+        {
+          onmessage: null,
+          postMessage: jest.fn(),
+          start: jest.fn(),
+          close: jest.fn(),
+        } as any,
+        { connectionId: "c1", engine: "unkernel", ports: 4 },
+      );
+      await new Promise((r) => setTimeout(r, 0));
+      element.updateUsbControlButton();
+      expect(usbBtn?.hidden).toBe(false);
+      expect(element.toggleUsbPopover()).toBe(true);
+      expect(element.toggleUsbPopover()).toBe(false);
+    } finally {
+      resetSharedVmUsbHostForTests(null);
+      if (origUsbDesc) {
+        Object.defineProperty(navigator, "usb", origUsbDesc);
+      } else {
+        delete (navigator as any).usb;
+      }
+      if (origSecureDesc) {
+        Object.defineProperty(globalThis, "isSecureContext", origSecureDesc);
+      } else {
+        delete (globalThis as any).isSecureContext;
+      }
+      document.body.removeChild(element);
+    }
+  });
+
+  it("hides Bluetooth button without errors when Web Bluetooth is unsupported and shows it when supported and connected", async () => {
+    const { getSharedVmBluetoothHost, resetSharedVmBluetoothHostForTests } =
+      await import("../../utils/vm-bluetooth-host.js");
+    const origBtDesc = Object.getOwnPropertyDescriptor(navigator, "bluetooth");
+    const origSecureDesc = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "isSecureContext",
+    );
+
+    const element = document.createElement(
+      "shadow-claw-terminal",
+    ) as InstanceType<typeof ShadowClawTerminal>;
+    document.body.appendChild(element);
+
+    try {
+      const btBtn = element.shadowRoot?.querySelector(
+        '[data-action="open-bluetooth"]',
+      ) as HTMLButtonElement | null;
+      expect(btBtn).not.toBeNull();
+
+      Object.defineProperty(navigator, "bluetooth", {
+        configurable: true,
+        value: undefined,
+      });
+      element.updateBluetoothControlButton();
+      expect(btBtn?.hidden).toBe(true);
+
+      Object.defineProperty(globalThis, "isSecureContext", {
+        configurable: true,
+        value: true,
+      });
+      Object.defineProperty(navigator, "bluetooth", {
+        configurable: true,
+        value: {
+          requestDevice: jest.fn(),
+          addEventListener: jest.fn(),
+          removeEventListener: jest.fn(),
+        },
+      });
+      const host = getSharedVmBluetoothHost();
+      host.attachMessagePort(
+        {
+          onmessage: null,
+          postMessage: jest.fn(),
+          start: jest.fn(),
+          close: jest.fn(),
+        } as any,
+        {
+          connectionId: "bt1",
+          engine: "unkernel",
+          address: "AA:BB:CC:DD:EE:01",
+        },
+      );
+      await new Promise((r) => setTimeout(r, 0));
+      element.updateBluetoothControlButton();
+      expect(btBtn?.hidden).toBe(false);
+      expect(element.toggleBluetoothPopover()).toBe(true);
+      expect(element.toggleBluetoothPopover()).toBe(false);
+    } finally {
+      resetSharedVmBluetoothHostForTests(null);
+      if (origBtDesc) {
+        Object.defineProperty(navigator, "bluetooth", origBtDesc);
+      } else {
+        delete (navigator as any).bluetooth;
+      }
+      if (origSecureDesc) {
+        Object.defineProperty(globalThis, "isSecureContext", origSecureDesc);
+      } else {
+        delete (globalThis as any).isSecureContext;
+      }
+      document.body.removeChild(element);
+    }
+  });
+
+  it("hides Serial button without errors when Web Serial is unsupported and shows it when supported and connected", async () => {
+    const { getSharedVmSerialHost, resetSharedVmSerialHostForTests } =
+      await import("../../utils/vm-serial-host.js");
+    const origSerialDesc = Object.getOwnPropertyDescriptor(navigator, "serial");
+    const origSecureDesc = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "isSecureContext",
+    );
+
+    const element = document.createElement(
+      "shadow-claw-terminal",
+    ) as InstanceType<typeof ShadowClawTerminal>;
+    document.body.appendChild(element);
+
+    try {
+      const serialBtn = element.shadowRoot?.querySelector(
+        '[data-action="open-serial"]',
+      ) as HTMLButtonElement | null;
+      expect(serialBtn).not.toBeNull();
+
+      Object.defineProperty(navigator, "serial", {
+        configurable: true,
+        value: undefined,
+      });
+      element.updateSerialControlButton();
+      expect(serialBtn?.hidden).toBe(true);
+
+      Object.defineProperty(globalThis, "isSecureContext", {
+        configurable: true,
+        value: true,
+      });
+      Object.defineProperty(navigator, "serial", {
+        configurable: true,
+        value: {
+          requestPort: jest.fn(),
+          addEventListener: jest.fn(),
+          removeEventListener: jest.fn(),
+        },
+      });
+      const host = getSharedVmSerialHost();
+      host.attachMessagePort(
+        {
+          onmessage: null,
+          postMessage: jest.fn(),
+          start: jest.fn(),
+          close: jest.fn(),
+        } as any,
+        { connectionId: "s1", engine: "unkernel", ports: 4 },
+      );
+      await new Promise((r) => setTimeout(r, 0));
+      element.updateSerialControlButton();
+      expect(serialBtn?.hidden).toBe(false);
+      expect(element.toggleSerialPopover()).toBe(true);
+      expect(element.toggleSerialPopover()).toBe(false);
+    } finally {
+      resetSharedVmSerialHostForTests(null);
+      if (origSerialDesc) {
+        Object.defineProperty(navigator, "serial", origSerialDesc);
+      } else {
+        delete (navigator as any).serial;
+      }
+      if (origSecureDesc) {
+        Object.defineProperty(globalThis, "isSecureContext", origSecureDesc);
+      } else {
+        delete (globalThis as any).isSecureContext;
+      }
+      document.body.removeChild(element);
+    }
+  });
+
+  it("hides USB, Bluetooth, and Serial buttons and auto-closes open popovers when hosts disconnect", async () => {
+    const { getSharedVmUsbHost, resetSharedVmUsbHostForTests } =
+      await import("../../utils/vm-usb-host.js");
+    const { getSharedVmBluetoothHost, resetSharedVmBluetoothHostForTests } =
+      await import("../../utils/vm-bluetooth-host.js");
+    const { getSharedVmSerialHost, resetSharedVmSerialHostForTests } =
+      await import("../../utils/vm-serial-host.js");
+
+    const origUsbDesc = Object.getOwnPropertyDescriptor(navigator, "usb");
+    const origBtDesc = Object.getOwnPropertyDescriptor(navigator, "bluetooth");
+    const origSerialDesc = Object.getOwnPropertyDescriptor(navigator, "serial");
+    const origSecureDesc = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "isSecureContext",
+    );
+
+    const element = document.createElement(
+      "shadow-claw-terminal",
+    ) as InstanceType<typeof ShadowClawTerminal>;
+    document.body.appendChild(element);
+
+    try {
+      Object.defineProperty(globalThis, "isSecureContext", {
+        configurable: true,
+        value: true,
+      });
+      Object.defineProperty(navigator, "usb", {
+        configurable: true,
+        value: {
+          requestDevice: jest.fn(),
+          getDevices: jest.fn(async () => []),
+          addEventListener: jest.fn(),
+          removeEventListener: jest.fn(),
+        },
+      });
+      Object.defineProperty(navigator, "bluetooth", {
+        configurable: true,
+        value: {
+          requestDevice: jest.fn(),
+          addEventListener: jest.fn(),
+          removeEventListener: jest.fn(),
+        },
+      });
+      Object.defineProperty(navigator, "serial", {
+        configurable: true,
+        value: {
+          requestPort: jest.fn(),
+          addEventListener: jest.fn(),
+          removeEventListener: jest.fn(),
+        },
+      });
+
+      const makePort = () => ({
+        onmessage: null,
+        postMessage: jest.fn(),
+        start: jest.fn(),
+        close: jest.fn(),
+      });
+
+      const usbHost = getSharedVmUsbHost();
+      const btHost = getSharedVmBluetoothHost();
+      const serialHost = getSharedVmSerialHost();
+
+      usbHost.attachMessagePort(makePort() as any, {
+        connectionId: "u-close",
+        engine: "unkernel",
+        ports: 4,
+      });
+      btHost.attachMessagePort(makePort() as any, {
+        connectionId: "b-close",
+        engine: "unkernel",
+        address: "AA:BB:CC:DD:EE:01",
+      });
+      serialHost.attachMessagePort(makePort() as any, {
+        connectionId: "s-close",
+        engine: "unkernel",
+        ports: 4,
+      });
+
+      // Jest maps `signal-polyfill` to a non-reactive mock; trigger sync directly.
+      element.updateUsbControlButton();
+      element.updateBluetoothControlButton();
+      element.updateSerialControlButton();
+
+      const usbBtn = element.shadowRoot?.querySelector(
+        '[data-action="open-usb"]',
+      ) as HTMLButtonElement | null;
+      const btBtn = element.shadowRoot?.querySelector(
+        '[data-action="open-bluetooth"]',
+      ) as HTMLButtonElement | null;
+      const serialBtn = element.shadowRoot?.querySelector(
+        '[data-action="open-serial"]',
+      ) as HTMLButtonElement | null;
+
+      expect(usbBtn?.hidden).toBe(false);
+      expect(btBtn?.hidden).toBe(false);
+      expect(serialBtn?.hidden).toBe(false);
+
+      expect(element.toggleUsbPopover()).toBe(true);
+      expect(element.toggleBluetoothPopover()).toBe(true);
+      expect(element.toggleSerialPopover()).toBe(true);
+      expect(element.usbPopover?.element.hidden).toBe(false);
+      expect(element.bluetoothPopover?.element.hidden).toBe(false);
+      expect(element.serialPopover?.element.hidden).toBe(false);
+
+      // Simulate Unkernel teardown / switch to v86.
+      usbHost.dispose();
+      btHost.dispose();
+      serialHost.dispose();
+      element.updateUsbControlButton();
+      element.updateBluetoothControlButton();
+      element.updateSerialControlButton();
+
+      expect(usbBtn?.hidden).toBe(true);
+      expect(btBtn?.hidden).toBe(true);
+      expect(serialBtn?.hidden).toBe(true);
+      expect(element.usbPopover?.element.hidden).toBe(true);
+      expect(element.bluetoothPopover?.element.hidden).toBe(true);
+      expect(element.serialPopover?.element.hidden).toBe(true);
+    } finally {
+      resetSharedVmUsbHostForTests(null);
+      resetSharedVmBluetoothHostForTests(null);
+      resetSharedVmSerialHostForTests(null);
+      if (origUsbDesc) {
+        Object.defineProperty(navigator, "usb", origUsbDesc);
+      } else {
+        delete (navigator as any).usb;
+      }
+      if (origBtDesc) {
+        Object.defineProperty(navigator, "bluetooth", origBtDesc);
+      } else {
+        delete (navigator as any).bluetooth;
+      }
+      if (origSerialDesc) {
+        Object.defineProperty(navigator, "serial", origSerialDesc);
+      } else {
+        delete (navigator as any).serial;
+      }
+      if (origSecureDesc) {
+        Object.defineProperty(globalThis, "isSecureContext", origSecureDesc);
+      } else {
+        delete (globalThis as any).isSecureContext;
+      }
+      document.body.removeChild(element);
+    }
+  });
 });

@@ -44,6 +44,9 @@ export type WorkerInbound =
         networkRelayUrl?: string;
         unkernelAssetBaseUrl?: string;
         soundEnabled?: boolean;
+        usbEnabled?: boolean;
+        bluetoothEnabled?: boolean;
+        serialEnabled?: boolean;
         x11Enabled?: boolean;
         x11Transport?: X11Transport;
         unkernelDiskNamespace?: string;
@@ -172,6 +175,9 @@ export type WorkerOutbound =
       };
     }
   | { type: "vm-audio-connection"; payload: VMAudioConnectionPayload }
+  | { type: "vm-usb-connection"; payload: VMUsbConnectionPayload }
+  | { type: "vm-bluetooth-connection"; payload: VMBluetoothConnectionPayload }
+  | { type: "vm-serial-connection"; payload: VMSerialConnectionPayload }
   | { type: "vm-kiosk-process-exit"; payload: VMKioskProcessExitPayload }
   | { type: "vm-kiosk-stage"; payload: VMKioskStagePayload }
   | { type: "vm-x11-connection"; payload: VMX11ConnectionPayload }
@@ -366,6 +372,27 @@ export interface VMAudioConnectionPayload {
   connectionId: string;
   engine: "unkernel" | "v86";
   sampleRate?: number;
+  port: MessagePort;
+}
+
+export interface VMUsbConnectionPayload {
+  connectionId: string;
+  engine: "unkernel";
+  ports: number;
+  port: MessagePort;
+}
+
+export interface VMBluetoothConnectionPayload {
+  connectionId: string;
+  engine: "unkernel";
+  address?: string;
+  port: MessagePort;
+}
+
+export interface VMSerialConnectionPayload {
+  connectionId: string;
+  engine: "unkernel";
+  ports: number;
   port: MessagePort;
 }
 

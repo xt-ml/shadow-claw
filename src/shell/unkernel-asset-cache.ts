@@ -38,6 +38,14 @@ const STATIC_BARE_IMPORT_RE =
 const RELEASE_TAG_PATH_RE = /\/assets\/(v\d+\.\d+\.\d+[^/]*)\//;
 
 const loadedSdkCache = new Map<string, Promise<unknown>>();
+let compiledKernelModuleCache: {
+  url: string;
+  module: WebAssembly.Module;
+} | null = null;
+let cachedDistroDeviceCache: {
+  url: string;
+  device: unknown;
+} | null = null;
 
 function resolveCacheStorage(
   explicit?: CacheStorage | null,
@@ -63,6 +71,8 @@ export function isUnkernelAssetCacheAvailable(
 
 export function resetLoadedUnkernelSdkCacheForTests(): void {
   loadedSdkCache.clear();
+  compiledKernelModuleCache = null;
+  cachedDistroDeviceCache = null;
 }
 
 export function extractRelativeEsmSpecifiers(source: string): string[] {
@@ -287,11 +297,65 @@ export async function loadCachedUnkernelSdk<T = unknown>(
 export async function loadCachedUnkernelKernel(
   kernelUrl: string,
   options: UnkernelAssetCacheOptions = {},
-): Promise<Response | string> {
+): Promise<Response | WebAssembly.Module | string> {
   if (!isUnkernelAssetCacheAvailable(options.cacheStorage)) {
     return kernelUrl;
   }
-  return fetchCachedUnkernelResponse(kernelUrl, options);
+  if (
+    compiledKernelModuleCache &&
+    compiledKernelModuleCache.url === kernelUrl
+  ) {
+    return compiledKernelModuleCache.module;
+  }
+  const response = await fetchCachedUnkernelResponse(kernelUrl, options);
+  if (typeof WebAssembly !== "object") {
+    return response;
+  }
+  try {
+    const clonedForCompile =
+      typeof response.clone === "function" ? response.clone() : null;
+    if (!clonedForCompile) {
+      return response;
+    }
+    let compiled: WebAssembly.Module | null = null;
+    if (
+      typeof WebAssembly.compileStreaming === "function" &&
+      response.headers?.get?.("content-type")?.includes("application/wasm")
+    ) {
+      try {
+        compiled = await WebAssembly.compileStreaming(clonedForCompile);
+      } catch {
+        compiled = null;
+      }
+    }
+    if (!compiled && typeof WebAssembly.compile === "function") {
+      const retryClone =
+        typeof response.clone === "function" ? response.clone() : null;
+      if (retryClone) {
+        const bytes = await retryClone.arrayBuffer();
+        compiled = await WebAssembly.compile(bytes);
+      }
+    }
+    if (compiled) {
+      compiledKernelModuleCache = { url: kernelUrl, module: compiled };
+      return compiled;
+    }
+  } catch {
+    /* fall back to returning unconsumed Response */
+  }
+  return response;
+}
+
+export async function loadCachedDistroBlockDevice<T>(
+  distroUrl: string,
+  buildDevice: () => Promise<T>,
+): Promise<T> {
+  if (cachedDistroDeviceCache && cachedDistroDeviceCache.url === distroUrl) {
+    return cachedDistroDeviceCache.device as T;
+  }
+  const device = await buildDevice();
+  cachedDistroDeviceCache = { url: distroUrl, device };
+  return device;
 }
 
 async function collectCachedSdkGraphUrls(
@@ -484,6 +548,8 @@ export async function clearUnkernelAssetCache(
   options: Pick<UnkernelAssetCacheOptions, "cacheStorage"> = {},
 ): Promise<boolean> {
   loadedSdkCache.clear();
+  compiledKernelModuleCache = null;
+  cachedDistroDeviceCache = null;
   const storage = resolveCacheStorage(options.cacheStorage);
   if (!storage || typeof storage.delete !== "function") {
     return false;

@@ -13,6 +13,21 @@ import { type ResolvedTheme, themeStore } from "../../stores/theme.js";
 import { VMStatusPayload } from "../../subsystems/worker/types.js";
 import { getSharedAudioHost } from "../../utils/audio.js";
 import { effect } from "../../utils/signals.js";
+import {
+  getSharedVmUsbHost,
+  isWebUsbSupported,
+} from "../../utils/vm-usb-host.js";
+import { VmUsbPopover } from "../common/vm-usb-popover.js";
+import {
+  getSharedVmBluetoothHost,
+  isWebBluetoothSupported,
+} from "../../utils/vm-bluetooth-host.js";
+import { VmBluetoothPopover } from "../common/vm-bluetooth-popover.js";
+import {
+  getSharedVmSerialHost,
+  isWebSerialSupported,
+} from "../../utils/vm-serial-host.js";
+import { VmSerialPopover } from "../common/vm-serial-popover.js";
 import type { NormalizedWebVMKioskTitlebar } from "../../utils/webvm-config.js";
 
 import { fitTerminal } from "./utils/fit-terminal.js";
@@ -123,6 +138,12 @@ export class ShadowClawTerminal extends ShadowClawElement {
   orchestrator: any | null;
   orchestratorListenerCleanup: Array<() => void>;
   audioEffectCleanup: (() => void) | null;
+  usbEffectCleanup: (() => void) | null;
+  usbPopover: VmUsbPopover | null;
+  bluetoothEffectCleanup: (() => void) | null;
+  bluetoothPopover: VmBluetoothPopover | null;
+  serialEffectCleanup: (() => void) | null;
+  serialPopover: VmSerialPopover | null;
   pendingFitFrame: number | null;
   pendingOutputBuffer: string;
   pendingResizeTimer: ReturnType<typeof setTimeout> | null;
@@ -171,6 +192,12 @@ export class ShadowClawTerminal extends ShadowClawElement {
     this.needsClearOnNextAttach = false;
     this.orchestratorListenerCleanup = [];
     this.audioEffectCleanup = null;
+    this.usbEffectCleanup = null;
+    this.usbPopover = null;
+    this.bluetoothEffectCleanup = null;
+    this.bluetoothPopover = null;
+    this.serialEffectCleanup = null;
+    this.serialPopover = null;
     this.pendingFitFrame = null;
     this.pendingOutputBuffer = "";
     this.pendingResizeTimer = null;
@@ -362,6 +389,36 @@ export class ShadowClawTerminal extends ShadowClawElement {
     if (this.audioEffectCleanup) {
       this.audioEffectCleanup();
       this.audioEffectCleanup = null;
+    }
+
+    if (this.usbEffectCleanup) {
+      this.usbEffectCleanup();
+      this.usbEffectCleanup = null;
+    }
+
+    if (this.usbPopover) {
+      this.usbPopover.dispose();
+      this.usbPopover = null;
+    }
+
+    if (this.bluetoothEffectCleanup) {
+      this.bluetoothEffectCleanup();
+      this.bluetoothEffectCleanup = null;
+    }
+
+    if (this.bluetoothPopover) {
+      this.bluetoothPopover.dispose();
+      this.bluetoothPopover = null;
+    }
+
+    if (this.serialEffectCleanup) {
+      this.serialEffectCleanup();
+      this.serialEffectCleanup = null;
+    }
+
+    if (this.serialPopover) {
+      this.serialPopover.dispose();
+      this.serialPopover = null;
     }
 
     this.teardownTitlebarAutoHide();
@@ -1072,6 +1129,9 @@ export class ShadowClawTerminal extends ShadowClawElement {
     }
 
     this.updateAudioControlButton();
+    this.updateUsbControlButton();
+    this.updateBluetoothControlButton();
+    this.updateSerialControlButton();
   }
 
   bindAudioStateEffect() {
@@ -1095,6 +1155,181 @@ export class ShadowClawTerminal extends ShadowClawElement {
       disposeEffect();
       unsubHost();
     };
+
+    if (this.usbEffectCleanup) {
+      this.usbEffectCleanup();
+      this.usbEffectCleanup = null;
+    }
+    const usbHost = getSharedVmUsbHost();
+    this.usbEffectCleanup = effect(() => {
+      usbHost.connected.get();
+      usbHost.ports.get();
+      this.updateUsbControlButton();
+    });
+    this.updateUsbControlButton();
+
+    if (this.bluetoothEffectCleanup) {
+      this.bluetoothEffectCleanup();
+      this.bluetoothEffectCleanup = null;
+    }
+    const btHost = getSharedVmBluetoothHost();
+    this.bluetoothEffectCleanup = effect(() => {
+      btHost.connected.get();
+      btHost.scanning.get();
+      btHost.connectedIds.get();
+      this.updateBluetoothControlButton();
+    });
+    this.updateBluetoothControlButton();
+
+    if (this.serialEffectCleanup) {
+      this.serialEffectCleanup();
+      this.serialEffectCleanup = null;
+    }
+    const serialHost = getSharedVmSerialHost();
+    this.serialEffectCleanup = effect(() => {
+      serialHost.connected.get();
+      serialHost.ports.get();
+      this.updateSerialControlButton();
+    });
+    this.updateSerialControlButton();
+  }
+
+  updateSerialControlButton() {
+    const btn = this.shadowRoot?.querySelector('[data-action="open-serial"]');
+    if (!(btn instanceof HTMLButtonElement)) {
+      return;
+    }
+    const supported = isWebSerialSupported();
+    const host = getSharedVmSerialHost();
+    const connected = host.connected.get();
+    const tb = this.kioskModeEnabled ? this.resolveEffectiveTitlebar() : null;
+    const visible =
+      supported && connected && (!tb || tb.buttons.serial !== false);
+    btn.hidden = !visible;
+    if (!visible) {
+      this.serialPopover?.close();
+    }
+    setFloatingWindowControlIcon(btn, "serial");
+    const attachedCount = host.ports.get().filter((p) => p.attached).length;
+    btn.dataset.serialActive = attachedCount > 0 ? "true" : "false";
+    btn.dataset.serialCount = String(attachedCount);
+    const label =
+      attachedCount > 0
+        ? `WebVM Serial ports (${attachedCount} attached)`
+        : "WebVM Serial ports";
+    btn.setAttribute("aria-label", label);
+    btn.title = label;
+  }
+
+  toggleSerialPopover(): boolean {
+    if (!isWebSerialSupported() || !this.shadowRoot) {
+      return false;
+    }
+    const host = getSharedVmSerialHost();
+    if (!host.connected.get()) {
+      return false;
+    }
+    if (!this.serialPopover) {
+      this.serialPopover = new VmSerialPopover({
+        doc: document,
+        host,
+      });
+      this.shadowRoot.appendChild(this.serialPopover.element);
+    }
+    return this.serialPopover.toggle();
+  }
+
+  updateBluetoothControlButton() {
+    const btn = this.shadowRoot?.querySelector(
+      '[data-action="open-bluetooth"]',
+    );
+    if (!(btn instanceof HTMLButtonElement)) {
+      return;
+    }
+    const supported = isWebBluetoothSupported();
+    const host = getSharedVmBluetoothHost();
+    const connected = host.connected.get();
+    const tb = this.kioskModeEnabled ? this.resolveEffectiveTitlebar() : null;
+    const visible =
+      supported && connected && (!tb || tb.buttons.bluetooth !== false);
+    btn.hidden = !visible;
+    if (!visible) {
+      this.bluetoothPopover?.close();
+    }
+    setFloatingWindowControlIcon(btn, "bluetooth");
+    const scanning = host.scanning.get();
+    const connectedCount = host.connectedIds.get().length;
+    btn.dataset.btActive = scanning || connectedCount > 0 ? "true" : "false";
+    btn.dataset.btCount = String(connectedCount);
+    const label = scanning
+      ? "WebVM Bluetooth devices (scanning…)"
+      : connectedCount > 0
+        ? `WebVM Bluetooth devices (${connectedCount} connected)`
+        : "WebVM Bluetooth devices";
+    btn.setAttribute("aria-label", label);
+    btn.title = label;
+  }
+
+  toggleBluetoothPopover(): boolean {
+    if (!isWebBluetoothSupported() || !this.shadowRoot) {
+      return false;
+    }
+    const host = getSharedVmBluetoothHost();
+    if (!host.connected.get()) {
+      return false;
+    }
+    if (!this.bluetoothPopover) {
+      this.bluetoothPopover = new VmBluetoothPopover({
+        doc: document,
+        host,
+      });
+      this.shadowRoot.appendChild(this.bluetoothPopover.element);
+    }
+    return this.bluetoothPopover.toggle();
+  }
+
+  updateUsbControlButton() {
+    const btn = this.shadowRoot?.querySelector('[data-action="open-usb"]');
+    if (!(btn instanceof HTMLButtonElement)) {
+      return;
+    }
+    const supported = isWebUsbSupported();
+    const host = getSharedVmUsbHost();
+    const connected = host.connected.get();
+    const tb = this.kioskModeEnabled ? this.resolveEffectiveTitlebar() : null;
+    const visible = supported && connected && (!tb || tb.buttons.usb !== false);
+    btn.hidden = !visible;
+    if (!visible) {
+      this.usbPopover?.close();
+    }
+    setFloatingWindowControlIcon(btn, "usb");
+    const attachedCount = host.ports.get().filter((p) => p.attached).length;
+    btn.dataset.usbActive = attachedCount > 0 ? "true" : "false";
+    btn.dataset.usbCount = String(attachedCount);
+    const label =
+      attachedCount > 0
+        ? `WebVM USB devices (${attachedCount} attached)`
+        : "WebVM USB devices";
+    btn.setAttribute("aria-label", label);
+    btn.title = label;
+  }
+
+  toggleUsbPopover(): boolean {
+    if (!isWebUsbSupported() || !this.shadowRoot) {
+      return false;
+    }
+    const host = getSharedVmUsbHost();
+    if (!host.connected.get()) {
+      return false;
+    }
+    if (!this.usbPopover) {
+      this.usbPopover = new VmUsbPopover({
+        doc: document,
+        host,
+      });
+      this.shadowRoot.appendChild(this.usbPopover.element);
+    }
+    return this.usbPopover.toggle();
   }
 
   updateAudioControlButton() {
@@ -1359,6 +1594,30 @@ export class ShadowClawTerminal extends ShadowClawElement {
       "pointerdown",
       () => {
         this.bringToFront();
+      },
+      { signal },
+    );
+
+    root.querySelector('[data-action="open-usb"]')?.addEventListener(
+      "click",
+      () => {
+        this.toggleUsbPopover();
+      },
+      { signal },
+    );
+
+    root.querySelector('[data-action="open-bluetooth"]')?.addEventListener(
+      "click",
+      () => {
+        this.toggleBluetoothPopover();
+      },
+      { signal },
+    );
+
+    root.querySelector('[data-action="open-serial"]')?.addEventListener(
+      "click",
+      () => {
+        this.toggleSerialPopover();
       },
       { signal },
     );

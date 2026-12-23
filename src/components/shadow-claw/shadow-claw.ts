@@ -36,6 +36,19 @@ import {
   disposeActiveVmAudioConnection,
   handleOrchestratorAudioConnection,
 } from "./utils/handle-orchestrator-audio-connection.js";
+import {
+  disposeActiveVmUsbConnection,
+  handleOrchestratorUsbConnection,
+} from "./utils/handle-orchestrator-usb-connection.js";
+import {
+  disposeActiveVmBluetoothConnection,
+  handleOrchestratorBluetoothConnection,
+} from "./utils/handle-orchestrator-bluetooth-connection.js";
+import {
+  disposeActiveVmSerialConnection,
+  handleOrchestratorSerialConnection,
+} from "./utils/handle-orchestrator-serial-connection.js";
+import { getSharedVmBluetoothHost } from "../../utils/vm-bluetooth-host.js";
 import { handleOrchestratorX11Connection } from "./utils/handle-orchestrator-x11-connection.js";
 import { handleOrchestratorX11Request } from "./utils/handle-orchestrator-x11-request.js";
 import { buildX11Launcher } from "./utils/build-x11-launcher.js";
@@ -63,6 +76,9 @@ import type { RoomInvitePayload } from "../../subsystems/channels/peer-protocol.
 import type {
   OpenFilePayload,
   VMAudioConnectionPayload,
+  VMBluetoothConnectionPayload,
+  VMSerialConnectionPayload,
+  VMUsbConnectionPayload,
   VMX11ConnectionPayload,
 } from "../../subsystems/worker/types.js";
 import type { AppDialogOptions } from "../../ui/types.js";
@@ -115,6 +131,9 @@ export class ShadowClaw extends ShadowClawElement {
 
   vmStatusCleanup: (() => void) | null = null;
   vmAudioCleanup: (() => void) | null = null;
+  vmUsbCleanup: (() => void) | null = null;
+  vmBluetoothCleanup: (() => void) | null = null;
+  vmSerialCleanup: (() => void) | null = null;
   vmX11Cleanup: (() => void) | null = null;
   kioskCleanup: (() => void) | null = null;
 
@@ -372,6 +391,21 @@ export class ShadowClaw extends ShadowClawElement {
       this.vmAudioCleanup = null;
     }
 
+    if (this.vmUsbCleanup) {
+      this.vmUsbCleanup();
+      this.vmUsbCleanup = null;
+    }
+
+    if (this.vmBluetoothCleanup) {
+      this.vmBluetoothCleanup();
+      this.vmBluetoothCleanup = null;
+    }
+
+    if (this.vmSerialCleanup) {
+      this.vmSerialCleanup();
+      this.vmSerialCleanup = null;
+    }
+
     if (this.appLifecycleCleanup) {
       this.appLifecycleCleanup();
       this.appLifecycleCleanup = null;
@@ -597,6 +631,51 @@ export class ShadowClaw extends ShadowClawElement {
     this.vmAudioCleanup = () => {
       this.orchestrator.events.off?.("vm-audio-connection", vmAudioListener);
       disposeActiveVmAudioConnection();
+    };
+
+    const vmUsbListener = (payload: VMUsbConnectionPayload) => {
+      handleOrchestratorUsbConnection(payload);
+    };
+
+    this.orchestrator.events.on?.("vm-usb-connection", vmUsbListener);
+    this.vmUsbCleanup = () => {
+      this.orchestrator.events.off?.("vm-usb-connection", vmUsbListener);
+      disposeActiveVmUsbConnection();
+    };
+
+    const vmBluetoothListener = (payload: VMBluetoothConnectionPayload) => {
+      const host = handleOrchestratorBluetoothConnection(payload);
+      if (host && this.db && CONFIG_KEYS.VM_BLUETOOTH_SERVICES) {
+        void getConfig(this.db, CONFIG_KEYS.VM_BLUETOOTH_SERVICES)
+          .then((raw) => {
+            if (typeof raw === "string" && raw.trim()) {
+              getSharedVmBluetoothHost().setCustomServices(raw);
+            }
+          })
+          .catch(() => {});
+      }
+    };
+
+    this.orchestrator.events.on?.(
+      "vm-bluetooth-connection",
+      vmBluetoothListener,
+    );
+    this.vmBluetoothCleanup = () => {
+      this.orchestrator.events.off?.(
+        "vm-bluetooth-connection",
+        vmBluetoothListener,
+      );
+      disposeActiveVmBluetoothConnection();
+    };
+
+    const vmSerialListener = (payload: VMSerialConnectionPayload) => {
+      handleOrchestratorSerialConnection(payload);
+    };
+
+    this.orchestrator.events.on?.("vm-serial-connection", vmSerialListener);
+    this.vmSerialCleanup = () => {
+      this.orchestrator.events.off?.("vm-serial-connection", vmSerialListener);
+      disposeActiveVmSerialConnection();
     };
 
     const readStoredKeyboardOverrides =

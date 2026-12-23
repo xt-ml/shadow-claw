@@ -336,4 +336,59 @@ describe("unkernel-x11-bridge", () => {
     await bridge!.dispose();
     expect(host.listener.close).toHaveBeenCalledTimes(1);
   });
+
+  it("coalesces multiple queued outbound x11-data writes into a single concatenated write and preserves x11-end ordering", async () => {
+    const host = createFakeVsockHost();
+    const pairs: ReturnType<typeof createFakePortPair>[] = [];
+    let releaseFirstWrite!: () => void;
+    let writeCount = 0;
+
+    const bridge = attachUnkernelX11Bridge({ vsock: host.vsock }, () => {}, {
+      createMessageChannel: () => {
+        const p = createFakePortPair();
+        pairs.push(p);
+        return { port1: p.port1, port2: p.port2 };
+      },
+    });
+
+    const conn = createFakeVsockConnection({
+      onWrite: async () => {
+        writeCount += 1;
+        if (writeCount === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirstWrite = resolve;
+          });
+        }
+      },
+    });
+    host.emitConnection(conn.conn);
+    await flushMicrotasks();
+
+    // First write starts and blocks; next 3 messages queue while in flight
+    const p1 = new Uint8Array([1, 2]).buffer;
+    const p2 = new Uint8Array([3, 4]).buffer;
+    const p3 = new Uint8Array([5]).buffer;
+    const p4 = new Uint8Array([6, 7, 8]).buffer;
+    pairs[0].port2.postMessage({ type: "x11-data", data: p1 }, [p1]);
+    await flushMicrotasks(4);
+    pairs[0].port2.postMessage({ type: "x11-data", data: p2 }, [p2]);
+    pairs[0].port2.postMessage({ type: "x11-data", data: p3 }, [p3]);
+    pairs[0].port2.postMessage({ type: "x11-data", data: p4 }, [p4]);
+    pairs[0].port2.postMessage({ type: "x11-end" });
+    await flushMicrotasks(8);
+
+    // Must not have closed the vsock connection before queued writes flush
+    expect(conn.closeSpy).not.toHaveBeenCalled();
+
+    releaseFirstWrite();
+    await flushMicrotasks(20);
+
+    // 1st write = [1,2], 2nd write = concatenated [3,4,5,6,7,8]
+    expect(conn.writtenToGuest).toHaveLength(2);
+    expect(Array.from(conn.writtenToGuest[0]!)).toEqual([1, 2]);
+    expect(Array.from(conn.writtenToGuest[1]!)).toEqual([3, 4, 5, 6, 7, 8]);
+    expect(conn.closeSpy).toHaveBeenCalledTimes(1);
+
+    await bridge!.dispose();
+  });
 });

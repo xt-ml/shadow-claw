@@ -18,6 +18,9 @@ import {
   WEBVM_DISABLED_MESSAGE,
 } from "../config/config.js";
 import type { VmAudioConnectionMeta } from "../utils/audio-pcm-stream.js";
+import type { VmUsbConnectionMeta } from "../utils/vm-usb-host.js";
+import type { VmBtConnectionMeta } from "../utils/vm-bluetooth-host.js";
+import type { VmSerialConnectionMeta } from "../utils/vm-serial-host.js";
 import {
   attachV86AudioBridge,
   type V86AudioBridgeHandle,
@@ -184,6 +187,15 @@ const statusListeners = new Set<(status: VMStatus) => void>();
 const audioConnectionListeners = new Set<
   (port: MessagePort, meta: VmAudioConnectionMeta) => void
 >();
+const usbConnectionListeners = new Set<
+  (port: MessagePort, meta: VmUsbConnectionMeta) => void
+>();
+const bluetoothConnectionListeners = new Set<
+  (port: MessagePort, meta: VmBtConnectionMeta) => void
+>();
+const serialConnectionListeners = new Set<
+  (port: MessagePort, meta: VmSerialConnectionMeta) => void
+>();
 const x11ConnectionListeners = new Set<
   (port: MessagePort, meta: VMX11ConnectionMeta) => void
 >();
@@ -240,6 +252,7 @@ let preferredUnkernelAssetBaseUrl: string | null =
 let preferredUnkernelReleaseTag: string = UNKERNEL_RELEASE_TAG;
 let preferredUnkernelDistro: UnkernelDistro = DEFAULT_UNKERNEL_DISTRO;
 let provisionDistroOverride: UnkernelDistro | null = null;
+let provisionMinMemoryMiB: number | null = null;
 let preferredAllowFullInternetAccess = false;
 let preferredUnkernelNetMode: UnkernelNetMode =
   normalizeUnkernelNetMode("auto");
@@ -259,6 +272,9 @@ let provisionNetworkOverride: {
   alpineCacheMirror?: string;
 } | null = null;
 let preferredSoundEnabled = true;
+let preferredUsbEnabled = true;
+let preferredBluetoothEnabled = true;
+let preferredSerialEnabled = true;
 let preferredX11Enabled = true;
 let preferredX11Transport: X11Transport = DEFAULT_X11_TRANSPORT;
 let unkernelResetterOverride: typeof resetUnkernelDataDisk | null = null;
@@ -749,9 +765,24 @@ export function setVMProvisionDistroOverride(
 ): void {
   if (distro === null || distro === undefined || distro === "") {
     provisionDistroOverride = null;
+    provisionMinMemoryMiB = null;
     return;
   }
   provisionDistroOverride = normalizeUnkernelDistro(distro);
+}
+
+export function setVMProvisionMinMemoryMiB(
+  minMiB: number | null | undefined,
+): void {
+  if (typeof minMiB === "number" && Number.isFinite(minMiB) && minMiB > 0) {
+    provisionMinMemoryMiB = Math.floor(minMiB);
+    return;
+  }
+  provisionMinMemoryMiB = null;
+}
+
+export function getVMProvisionMinMemoryMiB(): number | null {
+  return provisionMinMemoryMiB;
 }
 
 export function getVMProvisionDistroOverride(): UnkernelDistro | null {
@@ -858,6 +889,30 @@ export function setVMSoundEnabledPreference(enabled: boolean): void {
 
 export function getVMSoundEnabledPreference(): boolean {
   return preferredSoundEnabled;
+}
+
+export function setVMUsbEnabledPreference(enabled: boolean): void {
+  preferredUsbEnabled = Boolean(enabled);
+}
+
+export function getVMUsbEnabledPreference(): boolean {
+  return preferredUsbEnabled;
+}
+
+export function setVMBluetoothEnabledPreference(enabled: boolean): void {
+  preferredBluetoothEnabled = Boolean(enabled);
+}
+
+export function getVMBluetoothEnabledPreference(): boolean {
+  return preferredBluetoothEnabled;
+}
+
+export function setVMSerialEnabledPreference(enabled: boolean): void {
+  preferredSerialEnabled = Boolean(enabled);
+}
+
+export function getVMSerialEnabledPreference(): boolean {
+  return preferredSerialEnabled;
 }
 
 export function setVMX11EnabledPreference(enabled: boolean): void {
@@ -1188,6 +1243,75 @@ function emitVMAudioConnection(
       listener(port, meta);
     } catch (err) {
       console.warn("[WebVM] Audio connection listener error:", err);
+    }
+  }
+}
+
+export function subscribeVMUsbConnection(
+  listener: (port: MessagePort, meta: VmUsbConnectionMeta) => void,
+) {
+  usbConnectionListeners.add(listener);
+
+  return () => {
+    usbConnectionListeners.delete(listener);
+  };
+}
+
+function emitVMUsbConnection(
+  port: MessagePort,
+  meta: VmUsbConnectionMeta,
+): void {
+  for (const listener of usbConnectionListeners) {
+    try {
+      listener(port, meta);
+    } catch (err) {
+      console.warn("[WebVM] USB connection listener error:", err);
+    }
+  }
+}
+
+export function subscribeVMBluetoothConnection(
+  listener: (port: MessagePort, meta: VmBtConnectionMeta) => void,
+) {
+  bluetoothConnectionListeners.add(listener);
+
+  return () => {
+    bluetoothConnectionListeners.delete(listener);
+  };
+}
+
+function emitVMBluetoothConnection(
+  port: MessagePort,
+  meta: VmBtConnectionMeta,
+): void {
+  for (const listener of bluetoothConnectionListeners) {
+    try {
+      listener(port, meta);
+    } catch (err) {
+      console.warn("[WebVM] Bluetooth connection listener error:", err);
+    }
+  }
+}
+
+export function subscribeVMSerialConnection(
+  listener: (port: MessagePort, meta: VmSerialConnectionMeta) => void,
+) {
+  serialConnectionListeners.add(listener);
+
+  return () => {
+    serialConnectionListeners.delete(listener);
+  };
+}
+
+function emitVMSerialConnection(
+  port: MessagePort,
+  meta: VmSerialConnectionMeta,
+): void {
+  for (const listener of serialConnectionListeners) {
+    try {
+      listener(port, meta);
+    } catch (err) {
+      console.warn("[WebVM] Serial connection listener error:", err);
     }
   }
 }
@@ -1876,6 +2000,9 @@ async function bootUnkernelVM(bootToken: number): Promise<void> {
       debianMirror: preferredUnkernelDebianMirror,
       allowLoopbackProxy: true,
       memoryMiB: preferredUnkernelMemoryMiB,
+      ...(provisionMinMemoryMiB !== null
+        ? { minMemoryMiB: provisionMinMemoryMiB }
+        : {}),
       dataDiskMode: preferredUnkernelDataDiskMode,
       dataDiskSizeGiB: preferredUnkernelDataDiskSizeGiB,
       ...(preferredUnkernelDiskNamespace
@@ -1892,6 +2019,42 @@ async function bootUnkernelVM(bootToken: number): Promise<void> {
           return;
         }
         emitVMAudioConnection(port, meta);
+      },
+      usbEnabled: preferredUsbEnabled,
+      onUsbConnection: (port, meta) => {
+        if (!isCurrentBoot(bootToken)) {
+          try {
+            port.close?.();
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
+        emitVMUsbConnection(port, meta);
+      },
+      bluetoothEnabled: preferredBluetoothEnabled,
+      onBluetoothConnection: (port, meta) => {
+        if (!isCurrentBoot(bootToken)) {
+          try {
+            port.close?.();
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
+        emitVMBluetoothConnection(port, meta);
+      },
+      serialEnabled: preferredSerialEnabled,
+      onSerialConnection: (port, meta) => {
+        if (!isCurrentBoot(bootToken)) {
+          try {
+            port.close?.();
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
+        emitVMSerialConnection(port, meta);
       },
       x11Enabled: preferredX11Enabled,
       x11Transport: preferredX11Transport,

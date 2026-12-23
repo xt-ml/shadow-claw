@@ -797,4 +797,25 @@ describe("vm-recipe-runner", () => {
     expect(alpRes.ok).toBe(true);
     expect(alpFake.distroOverrides[0]).toBe("alpine");
   });
+
+  it("threads recipe requires.minMemoryMiB to setMinMemoryMiBOverride", async () => {
+    const config = makeKioskConfig({
+      recipes: [
+        {
+          id: "heavy-app",
+          name: "Heavy App",
+          requires: { minMemoryMiB: 1024 },
+          packages: { apk: ["xeyes"] },
+          check: "command -v xeyes >/dev/null 2>&1",
+          entrypoint: ["xeyes"],
+        },
+      ],
+    });
+    const fake = makeFakeDeps();
+    const minMemSpy = jest.fn();
+    (fake.deps as any).setMinMemoryMiBOverride = minMemSpy;
+    const res = await runWebVMKioskPipeline({ config, deps: fake.deps });
+    expect(res.ok).toBe(true);
+    expect(minMemSpy).toHaveBeenCalledWith(1024);
+  });
 });

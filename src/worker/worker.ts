@@ -37,10 +37,16 @@ import {
   setVMUnkernelReleaseTagPreference,
   setVMUnkernelWispUrlPreference,
   setVMSoundEnabledPreference,
+  setVMUsbEnabledPreference,
+  setVMBluetoothEnabledPreference,
+  setVMSerialEnabledPreference,
   setVMX11EnabledPreference,
   setVMX11TransportPreference,
   shutdownVM,
   subscribeVMAudioConnection,
+  subscribeVMUsbConnection,
+  subscribeVMBluetoothConnection,
+  subscribeVMSerialConnection,
   subscribeVMStatus,
   subscribeVMX11Connection,
 } from "../shell/vm.js";
@@ -74,6 +80,45 @@ subscribeVMAudioConnection?.((port, meta) => {
   (self.postMessage as (message: unknown, transfer?: Transferable[]) => void)(
     {
       type: "vm-audio-connection",
+      payload: {
+        ...meta,
+        port,
+      },
+    },
+    [port],
+  );
+});
+
+subscribeVMUsbConnection?.((port, meta) => {
+  (self.postMessage as (message: unknown, transfer?: Transferable[]) => void)(
+    {
+      type: "vm-usb-connection",
+      payload: {
+        ...meta,
+        port,
+      },
+    },
+    [port],
+  );
+});
+
+subscribeVMBluetoothConnection?.((port, meta) => {
+  (self.postMessage as (message: unknown, transfer?: Transferable[]) => void)(
+    {
+      type: "vm-bluetooth-connection",
+      payload: {
+        ...meta,
+        port,
+      },
+    },
+    [port],
+  );
+});
+
+subscribeVMSerialConnection?.((port, meta) => {
+  (self.postMessage as (message: unknown, transfer?: Transferable[]) => void)(
+    {
+      type: "vm-serial-connection",
       payload: {
         ...meta,
         port,
@@ -123,6 +168,9 @@ const vmConfigReady: Promise<VMBootMode | null> = (async () => {
       unkernelDataDiskSizeGiB,
       unkernelDiskNamespace,
       soundEnabledRaw,
+      usbEnabledRaw,
+      bluetoothEnabledRaw,
+      serialEnabledRaw,
       x11EnabledRaw,
       x11TransportRaw,
     ] = await Promise.all([
@@ -167,6 +215,15 @@ const vmConfigReady: Promise<VMBootMode | null> = (async () => {
         : Promise.resolve(undefined),
       CONFIG_KEYS.VM_SOUND_ENABLED
         ? getConfig(db, CONFIG_KEYS.VM_SOUND_ENABLED)
+        : Promise.resolve(undefined),
+      CONFIG_KEYS.VM_USB_ENABLED
+        ? getConfig(db, CONFIG_KEYS.VM_USB_ENABLED)
+        : Promise.resolve(undefined),
+      CONFIG_KEYS.VM_BLUETOOTH_ENABLED
+        ? getConfig(db, CONFIG_KEYS.VM_BLUETOOTH_ENABLED)
+        : Promise.resolve(undefined),
+      CONFIG_KEYS.VM_SERIAL_ENABLED
+        ? getConfig(db, CONFIG_KEYS.VM_SERIAL_ENABLED)
         : Promise.resolve(undefined),
       CONFIG_KEYS.VM_X11_ENABLED
         ? getConfig(db, CONFIG_KEYS.VM_X11_ENABLED)
@@ -265,6 +322,19 @@ const vmConfigReady: Promise<VMBootMode | null> = (async () => {
     if (!explicitSetVmModeKeys.has("soundEnabled")) {
       setVMSoundEnabledPreference?.(
         parseBooleanConfig(soundEnabledRaw) !== false,
+      );
+    }
+    if (!explicitSetVmModeKeys.has("usbEnabled")) {
+      setVMUsbEnabledPreference?.(parseBooleanConfig(usbEnabledRaw) !== false);
+    }
+    if (!explicitSetVmModeKeys.has("bluetoothEnabled")) {
+      setVMBluetoothEnabledPreference?.(
+        parseBooleanConfig(bluetoothEnabledRaw) !== false,
+      );
+    }
+    if (!explicitSetVmModeKeys.has("serialEnabled")) {
+      setVMSerialEnabledPreference?.(
+        parseBooleanConfig(serialEnabledRaw) !== false,
       );
     }
     if (!explicitSetVmModeKeys.has("x11Enabled")) {

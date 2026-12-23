@@ -7,6 +7,7 @@ import {
   getUnkernelAssetCacheStatus,
   hasCachedUnkernelAssets,
   isUnkernelAssetCacheAvailable,
+  loadCachedDistroBlockDevice,
   loadCachedUnkernelKernel,
   loadCachedUnkernelSdk,
   precacheUnkernelAssets,
@@ -455,5 +456,98 @@ describe("unkernel-asset-cache", () => {
         .get(UNKERNEL_ASSET_CACHE_NAME)
         ?.has(`${releaseBase}debian.erofs`),
     ).toBe(true);
+  });
+
+  it("caches compiled WebAssembly.Module and read-only distro BlockDevice, falls back on invalid wasm, and evicts on clear or URL switch", async () => {
+    const cacheStorage = createFakeCacheStorage();
+    const minimalWasm = new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    ]);
+    const validKernelUrl = `https://xt-ml.github.io/unkernel/assets/${UNKERNEL_RELEASE_TAG}/unkernel.wasm`;
+    const invalidKernelUrl = `https://xt-ml.github.io/unkernel/assets/v0.9.9-000000-bad/unkernel.wasm`;
+
+    const fetchImpl = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === validKernelUrl) {
+        return createFakeResponse(minimalWasm, {
+          headers: { "content-type": "application/wasm" },
+        });
+      }
+      if (url === invalidKernelUrl) {
+        return createFakeResponse(new Uint8Array([0, 97, 115, 109]), {
+          headers: { "content-type": "application/wasm" },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    // Valid WASM compiles once and returns the exact cached WebAssembly.Module
+    const mod1 = await loadCachedUnkernelKernel(validKernelUrl, {
+      cacheStorage,
+      fetchImpl: fetchImpl as any,
+    });
+    expect(mod1).toBeInstanceOf(WebAssembly.Module);
+    const mod2 = await loadCachedUnkernelKernel(validKernelUrl, {
+      cacheStorage,
+      fetchImpl: (async () => {
+        throw new Error("Should hit module cache");
+      }) as any,
+    });
+    expect(mod2).toBe(mod1);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    // Invalid WASM falls back to returning an unconsumed Response
+    const fallbackRes = await loadCachedUnkernelKernel(invalidKernelUrl, {
+      cacheStorage,
+      fetchImpl: fetchImpl as any,
+    });
+    expect(fallbackRes).not.toBeInstanceOf(WebAssembly.Module);
+    expect(
+      new Uint8Array(await (fallbackRes as Response).arrayBuffer()),
+    ).toEqual(new Uint8Array([0, 97, 115, 109]));
+
+    // clearUnkernelAssetCache evicts compiled module cache
+    await clearUnkernelAssetCache({ cacheStorage });
+    const fetchAfterClear = jest.fn(async () =>
+      createFakeResponse(minimalWasm, {
+        headers: { "content-type": "application/wasm" },
+      }),
+    );
+    const mod3 = await loadCachedUnkernelKernel(validKernelUrl, {
+      cacheStorage,
+      fetchImpl: fetchAfterClear as any,
+    });
+    expect(mod3).toBeInstanceOf(WebAssembly.Module);
+    expect(fetchAfterClear).toHaveBeenCalledTimes(1);
+
+    // Distro BlockDevice cache reuses device across calls and evicts on URL switch / clear
+    const urlA = `https://xt-ml.github.io/unkernel/assets/${UNKERNEL_RELEASE_TAG}/alpine.erofs`;
+    const urlB = `https://xt-ml.github.io/unkernel/assets/${UNKERNEL_RELEASE_TAG}/debian.erofs`;
+    let builds = 0;
+    const devA1 = await loadCachedDistroBlockDevice(urlA, async () => ({
+      id: ++builds,
+      size: 64,
+    }));
+    const devA2 = await loadCachedDistroBlockDevice(urlA, async () => ({
+      id: ++builds,
+      size: 64,
+    }));
+    expect(devA2).toBe(devA1);
+    expect(builds).toBe(1);
+
+    const devB = await loadCachedDistroBlockDevice(urlB, async () => ({
+      id: ++builds,
+      size: 128,
+    }));
+    expect(devB).not.toBe(devA1);
+    expect(builds).toBe(2);
+
+    await clearUnkernelAssetCache({ cacheStorage });
+    const devB2 = await loadCachedDistroBlockDevice(urlB, async () => ({
+      id: ++builds,
+      size: 128,
+    }));
+    expect(devB2).not.toBe(devB);
+    expect(builds).toBe(3);
   });
 });

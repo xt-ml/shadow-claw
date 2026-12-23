@@ -585,6 +585,85 @@ export async function setVMSoundEnabled(
   });
 }
 
+export async function setVMUsbEnabled(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+  db: ShadowClawDatabase,
+  enabled: boolean,
+  _setConfig: SetConfigFn = _defaultSetConfig,
+): Promise<void> {
+  const normalized = Boolean(enabled);
+  await _setConfig(
+    db,
+    CONFIG_KEYS.VM_USB_ENABLED,
+    normalized ? "true" : "false",
+  );
+
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+
+  state.agentWorker?.postMessage({
+    payload: { usbEnabled: normalized },
+    type: "set-vm-mode",
+  });
+}
+
+export async function setVMBluetoothEnabled(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+  db: ShadowClawDatabase,
+  enabled: boolean,
+  _setConfig: SetConfigFn = _defaultSetConfig,
+): Promise<void> {
+  const normalized = Boolean(enabled);
+  await _setConfig(
+    db,
+    CONFIG_KEYS.VM_BLUETOOTH_ENABLED,
+    normalized ? "true" : "false",
+  );
+
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+
+  state.agentWorker?.postMessage({
+    payload: { bluetoothEnabled: normalized },
+    type: "set-vm-mode",
+  });
+}
+
+export async function setVMBluetoothServices(
+  db: ShadowClawDatabase,
+  servicesText: string,
+  _setConfig: SetConfigFn = _defaultSetConfig,
+): Promise<void> {
+  const normalized =
+    typeof servicesText === "string" ? servicesText.trim() : "";
+  await _setConfig(db, CONFIG_KEYS.VM_BLUETOOTH_SERVICES, normalized);
+}
+
+export async function setVMSerialEnabled(
+  state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
+  db: ShadowClawDatabase,
+  enabled: boolean,
+  _setConfig: SetConfigFn = _defaultSetConfig,
+): Promise<void> {
+  const normalized = Boolean(enabled);
+  await _setConfig(
+    db,
+    CONFIG_KEYS.VM_SERIAL_ENABLED,
+    normalized ? "true" : "false",
+  );
+
+  if (!state.agentWorker && typeof state.ensureWorkerReady === "function") {
+    await state.ensureWorkerReady();
+  }
+
+  state.agentWorker?.postMessage({
+    payload: { serialEnabled: normalized },
+    type: "set-vm-mode",
+  });
+}
+
 export async function setVMX11Enabled(
   state: Pick<OrchestratorState, "agentWorker" | "ensureWorkerReady">,
   db: ShadowClawDatabase,

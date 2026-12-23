@@ -3,6 +3,9 @@ import { jest } from "@jest/globals";
 const mockSandboxedEval = jest.fn();
 let vmStatusSubscriber: ((status: any) => void) | undefined;
 let vmAudioSubscriber: ((port: any, meta: any) => void) | undefined;
+let vmUsbSubscriber: ((port: any, meta: any) => void) | undefined;
+let vmBluetoothSubscriber: ((port: any, meta: any) => void) | undefined;
+let vmSerialSubscriber: ((port: any, meta: any) => void) | undefined;
 let vmX11Subscriber: ((port: any, meta: any) => void) | undefined;
 
 describe("worker and worker/agent.js", () => {
@@ -150,8 +153,12 @@ describe("worker and worker/agent.js", () => {
       setVMUnkernelReleaseTagPreference: jest.fn(),
       setVMUnkernelWispUrlPreference: jest.fn(),
       setVMProvisionDistroOverride: jest.fn(),
+      setVMProvisionMinMemoryMiB: jest.fn(),
       setVMProvisionNetworkOverride: jest.fn(),
       setVMSoundEnabledPreference: jest.fn(),
+      setVMUsbEnabledPreference: jest.fn(),
+      setVMBluetoothEnabledPreference: jest.fn(),
+      setVMSerialEnabledPreference: jest.fn(),
       setVMX11EnabledPreference: jest.fn(),
       setVMX11TransportPreference: jest.fn(),
       shutdownVM: jest.fn(),
@@ -159,6 +166,18 @@ describe("worker and worker/agent.js", () => {
       subscribeVMBootOutput: jest.fn(),
       subscribeVMAudioConnection: jest.fn((cb: any) => {
         vmAudioSubscriber = cb;
+        return jest.fn();
+      }),
+      subscribeVMUsbConnection: jest.fn((cb: any) => {
+        vmUsbSubscriber = cb;
+        return jest.fn();
+      }),
+      subscribeVMBluetoothConnection: jest.fn((cb: any) => {
+        vmBluetoothSubscriber = cb;
+        return jest.fn();
+      }),
+      subscribeVMSerialConnection: jest.fn((cb: any) => {
+        vmSerialSubscriber = cb;
         return jest.fn();
       }),
       subscribeVMStatus: jest.fn((cb: any) => {
@@ -552,6 +571,93 @@ describe("worker and worker/agent.js", () => {
             connectionId: "unkernel-audio-1",
             engine: "unkernel",
             sampleRate: 48000,
+            port: fakePort,
+          },
+        },
+        [fakePort],
+      );
+
+      delete (global as any).self;
+    });
+
+    it("posts vm-usb-connection message transferring MessagePort when subscriber fires", () => {
+      const postMessageSpy = jest.fn();
+      (global.self as any) = {
+        postMessage: postMessageSpy,
+      };
+
+      const fakePort = { close: jest.fn() };
+      vmUsbSubscriber?.(fakePort, {
+        connectionId: "unkernel-usb-1",
+        engine: "unkernel",
+        ports: 4,
+      });
+
+      expect(postMessageSpy).toHaveBeenCalledWith(
+        {
+          type: "vm-usb-connection",
+          payload: {
+            connectionId: "unkernel-usb-1",
+            engine: "unkernel",
+            ports: 4,
+            port: fakePort,
+          },
+        },
+        [fakePort],
+      );
+
+      delete (global as any).self;
+    });
+
+    it("posts vm-bluetooth-connection message transferring MessagePort when subscriber fires", () => {
+      const postMessageSpy = jest.fn();
+      (global.self as any) = {
+        postMessage: postMessageSpy,
+      };
+
+      const fakePort = { close: jest.fn() };
+      vmBluetoothSubscriber?.(fakePort, {
+        connectionId: "unkernel-bt-1",
+        engine: "unkernel",
+        address: "AA:BB:CC:DD:EE:01",
+      });
+
+      expect(postMessageSpy).toHaveBeenCalledWith(
+        {
+          type: "vm-bluetooth-connection",
+          payload: {
+            connectionId: "unkernel-bt-1",
+            engine: "unkernel",
+            address: "AA:BB:CC:DD:EE:01",
+            port: fakePort,
+          },
+        },
+        [fakePort],
+      );
+
+      delete (global as any).self;
+    });
+
+    it("posts vm-serial-connection message transferring MessagePort when subscriber fires", () => {
+      const postMessageSpy = jest.fn();
+      (global.self as any) = {
+        postMessage: postMessageSpy,
+      };
+
+      const fakePort = { close: jest.fn() };
+      vmSerialSubscriber?.(fakePort, {
+        connectionId: "unkernel-serial-1",
+        engine: "unkernel",
+        ports: 4,
+      });
+
+      expect(postMessageSpy).toHaveBeenCalledWith(
+        {
+          type: "vm-serial-connection",
+          payload: {
+            connectionId: "unkernel-serial-1",
+            engine: "unkernel",
+            ports: 4,
             port: fakePort,
           },
         },

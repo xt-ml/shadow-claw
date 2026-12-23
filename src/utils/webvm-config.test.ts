@@ -7,6 +7,7 @@ import {
   normalizeWebVMRecipe,
   resolveEffectiveX11KeyboardConfig,
   resolveWebVMRecipesDistro,
+  resolveWebVMRecipesMinMemoryMiB,
   validateWebVMRecipe,
 } from "./webvm-config.js";
 
@@ -714,6 +715,24 @@ describe("webvm-config", () => {
         webvm: { enabled: true, mode: "kiosk" },
       });
       expect(absent?.kiosk.titlebar.buttons.apps).toBeUndefined();
+    });
+  });
+
+  describe("resolveWebVMRecipesMinMemoryMiB", () => {
+    it("returns the maximum requires.minMemoryMiB across recipes or undefined", () => {
+      const r1 = normalizeWebVMRecipe({ id: "a", name: "A" });
+      const r2 = normalizeWebVMRecipe({
+        id: "b",
+        name: "B",
+        requires: { minMemoryMiB: 512 },
+      });
+      const r3 = normalizeWebVMRecipe({
+        id: "c",
+        name: "C",
+        requires: { minMemoryMiB: 1024 },
+      });
+      expect(resolveWebVMRecipesMinMemoryMiB([r1])).toBeUndefined();
+      expect(resolveWebVMRecipesMinMemoryMiB([r1, r2, r3])).toBe(1024);
     });
   });
 });

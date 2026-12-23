@@ -92,7 +92,9 @@ export function attachUnkernelX11Bridge(
     const { port1, port2 } = createChannel();
     const connectionId = `x11-${vsockPort}-${nextConnSeq++}`;
     let closed = false;
-    let writeChain = Promise.resolve();
+    let endRequested = false;
+    let flushing = false;
+    const pendingWrites: Uint8Array[] = [];
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     let writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
 
@@ -101,6 +103,7 @@ export function attachUnkernelX11Bridge(
         return;
       }
       closed = true;
+      pendingWrites.length = 0;
       activeCleanups.delete(disposeConn);
 
       if (notifyPortEnd) {
@@ -147,6 +150,44 @@ export function attachUnkernelX11Bridge(
       }
     };
 
+    const flushWrites = () => {
+      if (flushing || closed || !writer) {
+        return;
+      }
+      flushing = true;
+      const activeWriter = writer;
+      void (async () => {
+        try {
+          while (!closed && pendingWrites.length > 0) {
+            let chunk: Uint8Array;
+            if (pendingWrites.length === 1) {
+              chunk = pendingWrites.shift()!;
+            } else {
+              let total = 0;
+              for (const part of pendingWrites) {
+                total += part.byteLength;
+              }
+              chunk = new Uint8Array(total);
+              let off = 0;
+              while (pendingWrites.length > 0) {
+                const part = pendingWrites.shift()!;
+                chunk.set(part, off);
+                off += part.byteLength;
+              }
+            }
+            await activeWriter.write(chunk);
+          }
+          if (!closed && endRequested) {
+            cleanup(false);
+          }
+        } catch {
+          cleanup(true);
+        } finally {
+          flushing = false;
+        }
+      })();
+    };
+
     const disposeConn = () => cleanup(true);
     activeCleanups.add(disposeConn);
 
@@ -163,7 +204,10 @@ export function attachUnkernelX11Bridge(
         return;
       }
       if (msg.type === "x11-end") {
-        cleanup(false);
+        endRequested = true;
+        if (!flushing && pendingWrites.length === 0) {
+          cleanup(false);
+        }
         return;
       }
       if (msg.type === "x11-data") {
@@ -171,12 +215,8 @@ export function attachUnkernelX11Bridge(
         if (!bytes || bytes.byteLength === 0 || !writer) {
           return;
         }
-        const activeWriter = writer;
-        writeChain = writeChain
-          .then(() => activeWriter.write(bytes))
-          .catch(() => {
-            cleanup(true);
-          });
+        pendingWrites.push(bytes.slice());
+        flushWrites();
       }
     };
     port1.start?.();

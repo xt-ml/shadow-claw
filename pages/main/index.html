@@ -105,12 +105,12 @@ slug: "shadow-claw-pages"
       Unicode/IME typing, and a sticky-modifier / 5-layer locale-extensible
       built-in on-screen keyboard (configurable and directly toggleable in
       <strong>Settings</strong> &rarr; <strong>WebVM</strong>), and agents can
-      inspect or automate WebVM, X11 windows, the
-      interactive terminal, and guest localhost HTTP ports via built-in tools
-      (<code>vm_status</code>, <code>x11_list_windows</code>,
-      <code>x11_screenshot</code>, <code>x11_interact</code>,
-      <code>x11_wait_for_window</code>, <code>terminal_read</code>,
-      <code>terminal_send</code>, <code>vm_preview_port</code>) and the bundled
+      inspect or automate WebVM, X11 windows, the interactive terminal, and
+      guest localhost HTTP ports via built-in tools (<code>vm_status</code>,
+      <code>x11_list_windows</code>, <code>x11_screenshot</code>,
+      <code>x11_interact</code>, <code>x11_wait_for_window</code>,
+      <code>terminal_read</code>, <code>terminal_send</code>,
+      <code>vm_preview_port</code>) and the bundled
       <code>webvm-alpine</code> skill. Minimizing or closing the Alpine Console
       window keeps WebVM running in the background and preserves its window
       state across views; typing <code>exit</code> (or <code>Ctrl+D</code>)
@@ -129,10 +129,22 @@ slug: "shadow-claw-pages"
       <code>webvm.display.dragAndDrop</code> &amp;
       <code>webvm.display.keyboard</code> settings (plus runtime
       <strong>Settings</strong> &rarr; <strong>WebVM</strong> overrides),
-      configurable
-      <code>kiosk.titlebar</code> controls (<code>import</code>,
-      <code>keyboard</code>), and <code>?kiosk=0</code> /
+      configurable <code>kiosk.titlebar</code> controls (<code>import</code>,
+      <code>keyboard</code>, <code>usb</code>, <code>bluetooth</code>,
+      <code>serial</code>), and <code>?kiosk=0</code> /
       <code>Ctrl+Shift+Alt+K</code> escape hatches.
+    </li>
+    <li>
+      On supported Chromium browsers, Unkernel also supports explicit,
+      user-triggered <strong>WebUSB</strong> (<code>kwusb</code>),
+      <strong>Web Bluetooth</strong> (<code>kwbt</code> BLE <code>hci0</code>),
+      and <strong>Web Serial</strong> (<code>kwserial</code>
+      <code>/dev/ttyACM0</code>&ndash;<code>/dev/ttyACM3</code>) passthrough
+      from the Terminal header, X11 toolbar/kiosk handle, or
+      <strong>Settings</strong> &rarr; <strong>WebVM</strong> with zero
+      permission prompts at boot. On <code>v86</code>, Firefox, Safari, or
+      insecure contexts, these controls stay hidden and degrade gracefully with
+      no runtime errors.
     </li>
   </ul>
   <h2 id="further-information">Further information</h2>

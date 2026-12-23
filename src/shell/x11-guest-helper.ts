@@ -76,7 +76,7 @@ fi
 
 if [ "$relay_running" -eq 0 ]; then
   rm -f ${X11_SOCKET_PATH} /tmp/x11-relay.pid
-  socat UNIX-LISTEN:${X11_SOCKET_PATH},fork,mode=777 EXEC:"kwbox vsock connect ${port}" </dev/null >/tmp/x11-relay.log 2>&1 &
+  socat -b 65536 UNIX-LISTEN:${X11_SOCKET_PATH},fork,mode=777 EXEC:"kwbox vsock connect ${port}" </dev/null >/tmp/x11-relay.log 2>&1 &
   echo $! > /tmp/x11-relay.pid
   i=0
   while [ ! -S ${X11_SOCKET_PATH} ] && [ $i -lt 50 ]; do
@@ -88,6 +88,7 @@ fi
 export DISPLAY=:0
 export GSK_RENDERER="\${GSK_RENDERER:-cairo}"
 export GDK_CORE_DEVICE_EVENTS="\${GDK_CORE_DEVICE_EVENTS:-1}"
+export NO_AT_BRIDGE="\${NO_AT_BRIDGE:-1}"
 if [ $# -gt 0 ]; then
   exec "$@"
 fi
@@ -109,12 +110,17 @@ if [ "$relay_running" -eq 0 ]; then
   rm -f /tmp/x11-relay.pid
   nc -lk -s 127.0.0.1 -p ${X11_TCP_PORT} -e kwbox vsock connect ${port} </dev/null >/tmp/x11-relay.log 2>&1 &
   echo $! > /tmp/x11-relay.pid
-  sleep 0.05
+  i=0
+  while [ $i -lt 10 ] && ! grep -qi ':1770 ' /proc/net/tcp 2>/dev/null; do
+    i=$((i + 1))
+    sleep 0.01
+  done
 fi
 
 export DISPLAY=127.0.0.1:0
 export GSK_RENDERER="\${GSK_RENDERER:-cairo}"
 export GDK_CORE_DEVICE_EVENTS="\${GDK_CORE_DEVICE_EVENTS:-1}"
+export NO_AT_BRIDGE="\${NO_AT_BRIDGE:-1}"
 if [ $# -gt 0 ]; then
   exec "$@"
 fi

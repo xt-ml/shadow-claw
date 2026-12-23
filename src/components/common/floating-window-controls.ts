@@ -19,7 +19,11 @@ export type ControlIconName =
   | "keyboard"
   | "import"
   | "apps"
-  | "kiosk-exit";
+  | "usb"
+  | "bluetooth"
+  | "serial"
+  | "kiosk-exit"
+  | "more-vert";
 
 export const RESIZE_DIRECTIONS: readonly ResizeDirection[] = [
   "n",
@@ -146,10 +150,43 @@ export function setFloatingWindowControlIcon(
         "M2.5 2.5H6V6H2.5Z M8 2.5H11.5V6H8Z M2.5 8H6V11.5H2.5Z M8 8H11.5V11.5H8Z",
       );
       break;
+    case "usb": {
+      const circle = document.createElementNS(SVG_NS, "circle");
+      circle.setAttribute("cx", "7");
+      circle.setAttribute("cy", "11.5");
+      circle.setAttribute("r", "1.1");
+      svg.appendChild(circle);
+      addPath("M7 10.4V2.4 M5.5 3.9L7 2.4L8.5 3.9");
+      addPath("M7 8.4L4.2 6.8V5.2 M7 7.4L9.8 5.8V4.6");
+      break;
+    }
+    case "bluetooth":
+      addPath("M4 4.5L10 9.5L7 12V2L10 4.5L4 9.5");
+      break;
+    case "serial": {
+      const trap = document.createElementNS(SVG_NS, "path");
+      trap.setAttribute("d", "M2.5 4.5H11.5L10.5 9.5H3.5Z");
+      svg.appendChild(trap);
+      addPath("M5 6.4H5.2 M7 6.4H7.2 M9 6.4H9.2 M6 8H6.2 M8 8H8.2");
+      break;
+    }
     case "kiosk-exit":
       addPath("M5.5 2.5H3.5a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2");
       addPath("M8.5 4.5L11.5 7L8.5 9.5");
       addPath("M5.5 7H11.5");
+      break;
+    case "more-vert":
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("width", "18");
+      svg.setAttribute("height", "18");
+      svg.setAttribute("fill", "currentColor");
+      svg.removeAttribute("stroke");
+      svg.removeAttribute("stroke-width");
+      svg.removeAttribute("stroke-linecap");
+      svg.removeAttribute("stroke-linejoin");
+      addPath(
+        "M12,20q-0.82,0-1.41-0.59T10,18t0.59-1.41T12,16t1.41,0.59Q14,17.18 14,18t-0.59,1.41T12,20Zm0-6q-0.82,0-1.41-0.59T10,12t0.59-1.41T12,10t1.41,0.59Q14,11.18 14,12t-0.59,1.41T12,14Zm0-6q-0.82,0-1.41-0.59T10,6t0.59-1.41T12,4t1.41,0.59Q14,5.18 14,6T13.41,7.41T12,8Z",
+      );
       break;
   }
 

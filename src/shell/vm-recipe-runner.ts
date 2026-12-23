@@ -9,6 +9,7 @@ import {
   hasCustomApkRepositories,
   normalizeWebVMRecipe,
   resolveWebVMRecipesDistro,
+  resolveWebVMRecipesMinMemoryMiB,
   type NormalizedSiteConfigWebVM,
   type NormalizedWebVMRecipe,
   type WebVMNetMode,
@@ -25,6 +26,7 @@ import {
   getVMStatus as _defaultGetVMStatus,
   setVMBootModePreference as _defaultSetBootMode,
   setVMProvisionDistroOverride as _defaultSetProvisionDistroOverride,
+  setVMProvisionMinMemoryMiB as _defaultSetProvisionMinMemoryMiB,
   setVMProvisionNetworkOverride as _defaultSetProvisionNetworkOverride,
   shutdownVM as _defaultShutdownVM,
   syncVMDataDisk as _defaultSyncVMDataDisk,
@@ -60,6 +62,7 @@ export interface WebVMKioskRunnerDeps {
   getBootMode: () => VMBootMode;
   setBootMode: (mode: VMBootMode) => void;
   setDistroOverride?: (distro: UnkernelDistro | null) => void;
+  setMinMemoryMiBOverride?: (minMiB: number | null) => void;
   setProvisionNetworkOverride: (
     override: {
       allowFullInternetAccess?: boolean;
@@ -366,6 +369,8 @@ function createDefaultDeps(db?: ShadowClawDatabase): WebVMKioskRunnerDeps {
     getBootMode: _defaultGetBootMode,
     setBootMode: _defaultSetBootMode,
     setDistroOverride: (distro) => _defaultSetProvisionDistroOverride(distro),
+    setMinMemoryMiBOverride: (minMiB) =>
+      _defaultSetProvisionMinMemoryMiB(minMiB),
     setProvisionNetworkOverride: (ov) =>
       _defaultSetProvisionNetworkOverride(ov),
     bootVM: _defaultBootVM,
@@ -798,6 +803,9 @@ export async function runWebVMKioskPipeline(
     const distroLabel =
       recipeDistro === "debian" ? "Debian Linux" : "Alpine Linux";
     deps.setDistroOverride?.(recipeDistro);
+    deps.setMinMemoryMiBOverride?.(
+      resolveWebVMRecipesMinMemoryMiB(recipes) ?? null,
+    );
 
     const healthcheckTimeouts = recipes
       .map((recipe) => recipe.healthcheck?.timeoutMs)

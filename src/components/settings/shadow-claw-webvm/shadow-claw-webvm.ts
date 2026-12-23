@@ -26,6 +26,10 @@ import {
   setVMUnkernelNetMode,
   setVMUnkernelWispUrl,
   setVMSoundEnabled,
+  setVMUsbEnabled,
+  setVMBluetoothEnabled,
+  setVMBluetoothServices,
+  setVMSerialEnabled,
   setVMX11Backdrop,
   setVMX11Enabled,
   setVMX11KeyboardConfig,
@@ -36,6 +40,20 @@ import {
 import { setVMBashTimeout } from "../../../core/orchestrator/utils/settings.js";
 import { getDb } from "../../../db/db.js";
 import { getConfig } from "../../../db/get-config.js";
+import {
+  formatVmUsbLabel,
+  getSharedVmUsbHost,
+  isWebUsbSupported,
+} from "../../../utils/vm-usb-host.js";
+import {
+  getSharedVmBluetoothHost,
+  isWebBluetoothSupported,
+} from "../../../utils/vm-bluetooth-host.js";
+import {
+  formatVmSerialLabel,
+  getSharedVmSerialHost,
+  isWebSerialSupported,
+} from "../../../utils/vm-serial-host.js";
 import {
   DEFAULT_UNKERNEL_ASSET_BASE_URL,
   DEFAULT_UNKERNEL_DISTRO,
@@ -114,6 +132,9 @@ export class ShadowClawWebvm extends ShadowClawElement {
   db: ShadowClawDatabase | null = null;
   orchestrator: Orchestrator | null = null;
   statusListenerCleanup: (() => void) | null = null;
+  usbEffectCleanup: (() => void) | null = null;
+  bluetoothEffectCleanup: (() => void) | null = null;
+  serialEffectCleanup: (() => void) | null = null;
   domListenersAbortController: AbortController | null = null;
   selectedUnkernelReleaseTag: string = UNKERNEL_RELEASE_TAG;
   selectedUnkernelDistro: UnkernelDistro = DEFAULT_UNKERNEL_DISTRO;
@@ -146,6 +167,12 @@ export class ShadowClawWebvm extends ShadowClawElement {
     this.domListenersAbortController = null;
     this.statusListenerCleanup?.();
     this.statusListenerCleanup = null;
+    this.usbEffectCleanup?.();
+    this.usbEffectCleanup = null;
+    this.bluetoothEffectCleanup?.();
+    this.bluetoothEffectCleanup = null;
+    this.serialEffectCleanup?.();
+    this.serialEffectCleanup = null;
     super.disconnectedCallback();
   }
 
@@ -350,6 +377,71 @@ export class ShadowClawWebvm extends ShadowClawElement {
         },
         { signal },
       );
+
+    if (isWebUsbSupported()) {
+      root
+        .querySelector('[data-setting="vm-usb-enabled-toggle"]')
+        ?.addEventListener(
+          "change",
+          (event) => {
+            const target = event.target as HTMLInputElement | null;
+            void this.saveVMUsbEnabled(Boolean(target?.checked));
+          },
+          { signal },
+        );
+
+      root
+        .querySelector('[data-action="connect-vm-usb"]')
+        ?.addEventListener("click", () => void this.connectVMUsbDevice(), {
+          signal,
+        });
+    }
+
+    if (isWebBluetoothSupported()) {
+      root
+        .querySelector('[data-setting="vm-bluetooth-enabled-toggle"]')
+        ?.addEventListener(
+          "change",
+          (event) => {
+            const target = event.target as HTMLInputElement | null;
+            void this.saveVMBluetoothEnabled(Boolean(target?.checked));
+          },
+          { signal },
+        );
+
+      root
+        .querySelector('[data-action="save-vm-bluetooth-services"]')
+        ?.addEventListener("click", () => void this.saveVMBluetoothServices(), {
+          signal,
+        });
+
+      root
+        .querySelector('[data-action="connect-vm-bluetooth"]')
+        ?.addEventListener(
+          "click",
+          () => void this.connectVMBluetoothDevice(),
+          { signal },
+        );
+    }
+
+    if (isWebSerialSupported()) {
+      root
+        .querySelector('[data-setting="vm-serial-enabled-toggle"]')
+        ?.addEventListener(
+          "change",
+          (event) => {
+            const target = event.target as HTMLInputElement | null;
+            void this.saveVMSerialEnabled(Boolean(target?.checked));
+          },
+          { signal },
+        );
+
+      root
+        .querySelector('[data-action="connect-vm-serial"]')
+        ?.addEventListener("click", () => void this.connectVMSerialPort(), {
+          signal,
+        });
+    }
 
     root
       .querySelector('[data-setting="vm-x11-enabled-toggle"]')
@@ -1062,6 +1154,91 @@ export class ShadowClawWebvm extends ShadowClawElement {
       const vmSoundRaw = await getConfig(this.db, CONFIG_KEYS.VM_SOUND_ENABLED);
       if (vmSoundToggle) {
         vmSoundToggle.checked = parseBooleanConfig(vmSoundRaw) !== false;
+      }
+
+      // USB Passthrough (WebUSB) — strictly feature-detected
+      const vmUsbGroup = root.querySelector(
+        '[data-role="vm-usb-settings-group"]',
+      ) as HTMLElement | null;
+      const usbSupported = isWebUsbSupported();
+      if (vmUsbGroup) {
+        vmUsbGroup.hidden = !usbSupported;
+      }
+      if (usbSupported) {
+        const vmUsbToggle = root.querySelector(
+          '[data-setting="vm-usb-enabled-toggle"]',
+        ) as HTMLInputElement | null;
+        const vmUsbRaw = CONFIG_KEYS.VM_USB_ENABLED
+          ? await getConfig(this.db, CONFIG_KEYS.VM_USB_ENABLED)
+          : undefined;
+        if (vmUsbToggle) {
+          vmUsbToggle.checked = parseBooleanConfig(vmUsbRaw) !== false;
+        }
+        this.bindVMUsbStateEffect();
+      } else {
+        this.usbEffectCleanup?.();
+        this.usbEffectCleanup = null;
+      }
+
+      // Bluetooth Passthrough (Web Bluetooth) — strictly feature-detected
+      const vmBtGroup = root.querySelector(
+        '[data-role="vm-bluetooth-settings-group"]',
+      ) as HTMLElement | null;
+      const btSupported = isWebBluetoothSupported();
+      if (vmBtGroup) {
+        vmBtGroup.hidden = !btSupported;
+      }
+      if (btSupported) {
+        const vmBtToggle = root.querySelector(
+          '[data-setting="vm-bluetooth-enabled-toggle"]',
+        ) as HTMLInputElement | null;
+        const vmBtRaw = CONFIG_KEYS.VM_BLUETOOTH_ENABLED
+          ? await getConfig(this.db, CONFIG_KEYS.VM_BLUETOOTH_ENABLED)
+          : undefined;
+        if (vmBtToggle) {
+          vmBtToggle.checked = parseBooleanConfig(vmBtRaw) !== false;
+        }
+        const vmBtServicesInput = root.querySelector(
+          '[data-setting="vm-bluetooth-services-input"]',
+        ) as HTMLInputElement | null;
+        const vmBtServicesRaw = CONFIG_KEYS.VM_BLUETOOTH_SERVICES
+          ? await getConfig(this.db, CONFIG_KEYS.VM_BLUETOOTH_SERVICES)
+          : undefined;
+        if (typeof vmBtServicesRaw === "string" && vmBtServicesRaw.trim()) {
+          const parsed =
+            getSharedVmBluetoothHost().setCustomServices(vmBtServicesRaw);
+          if (vmBtServicesInput) {
+            vmBtServicesInput.value = parsed.uuids.join(", ");
+          }
+        }
+        this.bindVMBluetoothStateEffect();
+      } else {
+        this.bluetoothEffectCleanup?.();
+        this.bluetoothEffectCleanup = null;
+      }
+
+      // Serial Ports (Web Serial) — strictly feature-detected
+      const vmSerialGroup = root.querySelector(
+        '[data-role="vm-serial-settings-group"]',
+      ) as HTMLElement | null;
+      const serialSupported = isWebSerialSupported();
+      if (vmSerialGroup) {
+        vmSerialGroup.hidden = !serialSupported;
+      }
+      if (serialSupported) {
+        const vmSerialToggle = root.querySelector(
+          '[data-setting="vm-serial-enabled-toggle"]',
+        ) as HTMLInputElement | null;
+        const vmSerialRaw = CONFIG_KEYS.VM_SERIAL_ENABLED
+          ? await getConfig(this.db, CONFIG_KEYS.VM_SERIAL_ENABLED)
+          : undefined;
+        if (vmSerialToggle) {
+          vmSerialToggle.checked = parseBooleanConfig(vmSerialRaw) !== false;
+        }
+        this.bindVMSerialStateEffect();
+      } else {
+        this.serialEffectCleanup?.();
+        this.serialEffectCleanup = null;
       }
 
       // X11 Display Forwarding
@@ -1861,6 +2038,473 @@ export class ShadowClawWebvm extends ShadowClawElement {
     } catch (err) {
       const errorMsg = err instanceof Error ? err.message : String(err);
       showError("Error saving WebVM sound output: " + errorMsg, 6000);
+    }
+  }
+
+  private bindVMUsbStateEffect(): void {
+    this.usbEffectCleanup?.();
+    this.usbEffectCleanup = null;
+    if (!isWebUsbSupported()) {
+      return;
+    }
+    const usbHost = getSharedVmUsbHost();
+    this.usbEffectCleanup = effect(() => {
+      usbHost.connected.get();
+      usbHost.busy.get();
+      usbHost.portsCount.get();
+      usbHost.ports.get();
+      usbHost.lastError.get();
+      this.renderVMUsbState();
+    });
+    this.renderVMUsbState();
+  }
+
+  private renderVMUsbState(): void {
+    const root = this.shadowRoot;
+    if (!root || !isWebUsbSupported()) {
+      return;
+    }
+    const host = getSharedVmUsbHost();
+    const connected = host.connected.get();
+    const busy = host.busy.get();
+    const portsCount = host.portsCount.get();
+    const lastError = host.lastError.get();
+    const attached = host.ports.get().filter((p) => p.attached);
+
+    const statusEl = root.querySelector(
+      '[data-role="vm-usb-status-summary"]',
+    ) as HTMLElement | null;
+    if (statusEl) {
+      if (lastError) {
+        statusEl.textContent = lastError;
+      } else if (!connected) {
+        statusEl.textContent = "WebVM USB controller is not connected.";
+      } else {
+        const portWord = portsCount === 1 ? "port" : "ports";
+        statusEl.textContent = `kwusb: ${portsCount} ${portWord} · ${attached.length} attached`;
+      }
+    }
+
+    const connectBtn = root.querySelector(
+      '[data-action="connect-vm-usb"]',
+    ) as HTMLButtonElement | null;
+    if (connectBtn) {
+      connectBtn.disabled = !connected || busy;
+    }
+
+    const listEl = root.querySelector(
+      '[data-role="vm-usb-device-list"]',
+    ) as HTMLUListElement | null;
+    if (!listEl) {
+      return;
+    }
+    listEl.replaceChildren();
+    for (const slotState of attached) {
+      const li = document.createElement("li");
+      li.className = "vm-usb-device-item";
+      li.dataset.slot = String(slotState.slot);
+
+      const label = document.createElement("span");
+      label.className = "vm-usb-device-label";
+      const hiddenNote =
+        slotState.hidden.length > 0
+          ? ` (hidden interfaces: ${slotState.hidden.join(", ")})`
+          : "";
+      label.textContent = `Port ${slotState.slot + 1}: ${formatVmUsbLabel(slotState.info)} [${slotState.runs === "worker" ? "worker" : "host proxy"}]${hiddenNote}`;
+
+      const detachBtn = document.createElement("button");
+      detachBtn.type = "button";
+      detachBtn.className = "vm-secondary-btn";
+      detachBtn.dataset.action = "detach-vm-usb";
+      detachBtn.disabled = busy;
+      detachBtn.textContent = "Detach";
+      detachBtn.addEventListener("click", () => {
+        void host.detachSlot(slotState.slot, { forget: false }).catch((err) => {
+          showError(
+            "Error detaching USB device: " +
+              (err instanceof Error ? err.message : String(err)),
+            6000,
+          );
+        });
+      });
+
+      const forgetBtn = document.createElement("button");
+      forgetBtn.type = "button";
+      forgetBtn.className = "vm-secondary-btn";
+      forgetBtn.dataset.action = "forget-vm-usb";
+      forgetBtn.disabled = busy;
+      forgetBtn.textContent = "Forget";
+      forgetBtn.addEventListener("click", () => {
+        void host.detachSlot(slotState.slot, { forget: true }).catch((err) => {
+          showError(
+            "Error forgetting USB device: " +
+              (err instanceof Error ? err.message : String(err)),
+            6000,
+          );
+        });
+      });
+
+      li.append(label, detachBtn, forgetBtn);
+      listEl.appendChild(li);
+    }
+  }
+
+  async saveVMUsbEnabled(enabled: boolean) {
+    if (!this.orchestrator || !this.db) {
+      return;
+    }
+
+    try {
+      await setVMUsbEnabled(this.orchestrator, this.db, enabled);
+      showSuccess(
+        enabled
+          ? "WebVM USB passthrough enabled"
+          : "WebVM USB passthrough disabled",
+        3000,
+      );
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error saving WebVM USB passthrough: " + errorMsg, 6000);
+    }
+  }
+
+  async connectVMUsbDevice() {
+    if (!isWebUsbSupported()) {
+      return;
+    }
+    try {
+      const res = await getSharedVmUsbHost().requestAndAttachDevice();
+      if (!res) {
+        return;
+      }
+      if (res.alreadyAttached) {
+        showSuccess(
+          `${res.label} is already attached to USB port ${res.slot + 1}`,
+          3000,
+        );
+        return;
+      }
+      showSuccess(`${res.label} attached to USB port ${res.slot + 1}`, 3000);
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error connecting USB device: " + errorMsg, 6000);
+    }
+  }
+
+  private bindVMBluetoothStateEffect(): void {
+    this.bluetoothEffectCleanup?.();
+    this.bluetoothEffectCleanup = null;
+    if (!isWebBluetoothSupported()) {
+      return;
+    }
+    const btHost = getSharedVmBluetoothHost();
+    this.bluetoothEffectCleanup = effect(() => {
+      btHost.connected.get();
+      btHost.busy.get();
+      btHost.address.get();
+      btHost.scanning.get();
+      btHost.connectedIds.get();
+      btHost.devices.get();
+      btHost.lastError.get();
+      this.renderVMBluetoothState();
+    });
+    this.renderVMBluetoothState();
+  }
+
+  private renderVMBluetoothState(): void {
+    const root = this.shadowRoot;
+    if (!root || !isWebBluetoothSupported()) {
+      return;
+    }
+    const host = getSharedVmBluetoothHost();
+    const connected = host.connected.get();
+    const busy = host.busy.get();
+    const address = host.address.get();
+    const scanning = host.scanning.get();
+    const connectedIds = new Set(host.connectedIds.get());
+    const devices = host.devices.get();
+    const lastError = host.lastError.get();
+
+    const statusEl = root.querySelector(
+      '[data-role="vm-bluetooth-status-summary"]',
+    ) as HTMLElement | null;
+    if (statusEl) {
+      if (lastError) {
+        statusEl.textContent = lastError;
+      } else if (!connected) {
+        statusEl.textContent = "WebVM Bluetooth controller is not connected.";
+      } else {
+        const parts = [address ? `hci0 (${address})` : "hci0"];
+        if (scanning) parts.push("Scanning…");
+        parts.push(`${devices.length} added`);
+        parts.push(`${connectedIds.size} connected`);
+        statusEl.textContent = parts.join(" · ");
+      }
+    }
+
+    const connectBtn = root.querySelector(
+      '[data-action="connect-vm-bluetooth"]',
+    ) as HTMLButtonElement | null;
+    if (connectBtn) {
+      connectBtn.disabled = !connected || busy;
+    }
+
+    const listEl = root.querySelector(
+      '[data-role="vm-bluetooth-device-list"]',
+    ) as HTMLUListElement | null;
+    if (!listEl) {
+      return;
+    }
+    listEl.replaceChildren();
+    for (const dev of devices) {
+      const li = document.createElement("li");
+      li.className = "vm-usb-device-item";
+      li.dataset.deviceId = dev.id;
+
+      const label = document.createElement("span");
+      label.className = "vm-usb-device-label";
+      label.textContent = `${dev.name || dev.id}${connectedIds.has(dev.id) ? " (Connected)" : ""}`;
+
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "vm-secondary-btn";
+      removeBtn.dataset.action = "remove-vm-bluetooth";
+      removeBtn.disabled = busy;
+      removeBtn.textContent = "Remove";
+      removeBtn.addEventListener("click", () => {
+        void host.removeDevice(dev.id, { forget: false }).catch((err) => {
+          showError(
+            "Error removing Bluetooth device: " +
+              (err instanceof Error ? err.message : String(err)),
+            6000,
+          );
+        });
+      });
+
+      const forgetBtn = document.createElement("button");
+      forgetBtn.type = "button";
+      forgetBtn.className = "vm-secondary-btn";
+      forgetBtn.dataset.action = "forget-vm-bluetooth";
+      forgetBtn.disabled = busy;
+      forgetBtn.textContent = "Forget";
+      forgetBtn.addEventListener("click", () => {
+        void host.removeDevice(dev.id, { forget: true }).catch((err) => {
+          showError(
+            "Error forgetting Bluetooth device: " +
+              (err instanceof Error ? err.message : String(err)),
+            6000,
+          );
+        });
+      });
+
+      li.append(label, removeBtn, forgetBtn);
+      listEl.appendChild(li);
+    }
+  }
+
+  async saveVMBluetoothEnabled(enabled: boolean) {
+    if (!this.orchestrator || !this.db) {
+      return;
+    }
+    try {
+      await setVMBluetoothEnabled(this.orchestrator, this.db, enabled);
+      showSuccess(
+        enabled
+          ? "WebVM Bluetooth passthrough enabled"
+          : "WebVM Bluetooth passthrough disabled",
+        3000,
+      );
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error saving WebVM Bluetooth passthrough: " + errorMsg, 6000);
+    }
+  }
+
+  async saveVMBluetoothServices() {
+    if (!this.db || !this.shadowRoot) {
+      return;
+    }
+    const input = this.shadowRoot.querySelector(
+      '[data-setting="vm-bluetooth-services-input"]',
+    ) as HTMLInputElement | null;
+    const raw = input?.value ?? "";
+    const parsed = getSharedVmBluetoothHost().setCustomServices(raw);
+    if (input) {
+      input.value = parsed.uuids.join(", ");
+    }
+    await setVMBluetoothServices(this.db, parsed.uuids.join(", "));
+    if (parsed.invalid.length > 0) {
+      showError(
+        `Ignored invalid or blocked UUIDs: ${parsed.invalid.join(", ")}`,
+        5000,
+      );
+    } else {
+      showSuccess("Custom Bluetooth service UUIDs saved", 3000);
+    }
+  }
+
+  async connectVMBluetoothDevice() {
+    if (!isWebBluetoothSupported()) {
+      return;
+    }
+    const input = this.shadowRoot?.querySelector(
+      '[data-setting="vm-bluetooth-services-input"]',
+    ) as HTMLInputElement | null;
+    if (input) {
+      getSharedVmBluetoothHost().setCustomServices(input.value);
+    }
+    try {
+      const dev = await getSharedVmBluetoothHost().requestAndAddDevice();
+      if (!dev) {
+        return;
+      }
+      showSuccess(`${dev.name || dev.id} added to hci0`, 3000);
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error adding Bluetooth device: " + errorMsg, 6000);
+    }
+  }
+
+  private bindVMSerialStateEffect(): void {
+    this.serialEffectCleanup?.();
+    this.serialEffectCleanup = null;
+    if (!isWebSerialSupported()) {
+      return;
+    }
+    const serialHost = getSharedVmSerialHost();
+    this.serialEffectCleanup = effect(() => {
+      serialHost.connected.get();
+      serialHost.busy.get();
+      serialHost.portsCount.get();
+      serialHost.ports.get();
+      serialHost.lastError.get();
+      this.renderVMSerialState();
+    });
+    this.renderVMSerialState();
+  }
+
+  private renderVMSerialState(): void {
+    const root = this.shadowRoot;
+    if (!root || !isWebSerialSupported()) {
+      return;
+    }
+    const host = getSharedVmSerialHost();
+    const connected = host.connected.get();
+    const busy = host.busy.get();
+    const portsCount = host.portsCount.get();
+    const lastError = host.lastError.get();
+    const attached = host.ports.get().filter((p) => p.attached);
+
+    const statusEl = root.querySelector(
+      '[data-role="vm-serial-status-summary"]',
+    ) as HTMLElement | null;
+    if (statusEl) {
+      if (lastError) {
+        statusEl.textContent = lastError;
+      } else if (!connected) {
+        statusEl.textContent = "WebVM serial controller is not connected.";
+      } else {
+        const portWord = portsCount === 1 ? "port" : "ports";
+        statusEl.textContent = `kwserial: ${portsCount} ${portWord} · ${attached.length} attached`;
+      }
+    }
+
+    const connectBtn = root.querySelector(
+      '[data-action="connect-vm-serial"]',
+    ) as HTMLButtonElement | null;
+    if (connectBtn) {
+      connectBtn.disabled = !connected || busy;
+    }
+
+    const listEl = root.querySelector(
+      '[data-role="vm-serial-device-list"]',
+    ) as HTMLUListElement | null;
+    if (!listEl) {
+      return;
+    }
+    listEl.replaceChildren();
+    for (const slotState of attached) {
+      const li = document.createElement("li");
+      li.className = "vm-usb-device-item";
+      li.dataset.slot = String(slotState.slot);
+
+      const label = document.createElement("span");
+      label.className = "vm-usb-device-label";
+      const baud = slotState.config?.baudRate
+        ? ` · ${slotState.config.baudRate} baud`
+        : "";
+      label.textContent = `${slotState.device}: ${formatVmSerialLabel(slotState.info)}${baud} (${slotState.guestOpen ? "open" : "idle"})`;
+
+      const detachBtn = document.createElement("button");
+      detachBtn.type = "button";
+      detachBtn.className = "vm-secondary-btn";
+      detachBtn.dataset.action = "detach-vm-serial";
+      detachBtn.disabled = busy;
+      detachBtn.textContent = "Detach";
+      detachBtn.addEventListener("click", () => {
+        void host.detachSlot(slotState.slot, { forget: false }).catch((err) => {
+          showError(
+            "Error detaching serial port: " +
+              (err instanceof Error ? err.message : String(err)),
+            6000,
+          );
+        });
+      });
+
+      const forgetBtn = document.createElement("button");
+      forgetBtn.type = "button";
+      forgetBtn.className = "vm-secondary-btn";
+      forgetBtn.dataset.action = "forget-vm-serial";
+      forgetBtn.disabled = busy;
+      forgetBtn.textContent = "Forget";
+      forgetBtn.addEventListener("click", () => {
+        void host.detachSlot(slotState.slot, { forget: true }).catch((err) => {
+          showError(
+            "Error forgetting serial port: " +
+              (err instanceof Error ? err.message : String(err)),
+            6000,
+          );
+        });
+      });
+
+      li.append(label, detachBtn, forgetBtn);
+      listEl.appendChild(li);
+    }
+  }
+
+  async saveVMSerialEnabled(enabled: boolean) {
+    if (!this.orchestrator || !this.db) {
+      return;
+    }
+    try {
+      await setVMSerialEnabled(this.orchestrator, this.db, enabled);
+      showSuccess(
+        enabled ? "WebVM serial ports enabled" : "WebVM serial ports disabled",
+        3000,
+      );
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error saving WebVM serial ports: " + errorMsg, 6000);
+    }
+  }
+
+  async connectVMSerialPort() {
+    if (!isWebSerialSupported()) {
+      return;
+    }
+    try {
+      const res = await getSharedVmSerialHost().requestAndAttachPort();
+      if (!res) {
+        return;
+      }
+      if (res.alreadyAttached) {
+        showSuccess(`${res.label} is already attached as ${res.device}`, 3000);
+        return;
+      }
+      showSuccess(`${res.label} attached as ${res.device}`, 3000);
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      showError("Error connecting serial port: " + errorMsg, 6000);
     }
   }
 

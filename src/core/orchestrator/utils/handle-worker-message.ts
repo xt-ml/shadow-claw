@@ -497,6 +497,18 @@ WORKER_MESSAGE_HANDLERS.set("vm-audio-connection", (o, _db, payload) => {
   o.events.emit("vm-audio-connection", payload);
 });
 
+WORKER_MESSAGE_HANDLERS.set("vm-usb-connection", (o, _db, payload) => {
+  o.events.emit("vm-usb-connection", payload);
+});
+
+WORKER_MESSAGE_HANDLERS.set("vm-bluetooth-connection", (o, _db, payload) => {
+  o.events.emit("vm-bluetooth-connection", payload);
+});
+
+WORKER_MESSAGE_HANDLERS.set("vm-serial-connection", (o, _db, payload) => {
+  o.events.emit("vm-serial-connection", payload);
+});
+
 WORKER_MESSAGE_HANDLERS.set("vm-x11-connection", (o, _db, payload) => {
   o.events.emit("vm-x11-connection", payload);
 });

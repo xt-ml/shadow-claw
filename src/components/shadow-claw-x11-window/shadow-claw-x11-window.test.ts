@@ -457,6 +457,15 @@ describe("shadow-claw-x11-window", () => {
       expect(minBtn.dataset.icon).toBe("restore");
       expect(server.win.owner.destroy).not.toHaveBeenCalled();
 
+      // Minimized window must skip putImageData on damage; restoring must trigger a full repaint
+      fakeCtx.putImageData.mockClear();
+      server.emitEvent("damage", { x: 0, y: 0, width: 150, height: 100 });
+      await new Promise((r) => setTimeout(r, 30));
+      const d1MinCalls = fakeCtx.putImageData.mock.calls.filter(
+        (c) => (c[0] as ImageData).width === 150,
+      );
+      expect(d1MinCalls).toHaveLength(0);
+
       const minBtn2 = d2.querySelector(
         '[data-action="minimize"]',
       ) as HTMLButtonElement;
@@ -468,9 +477,15 @@ describe("shadow-claw-x11-window", () => {
       expect(d1.style.bottom).toBeTruthy();
 
       // Clicking minimized header restores d1 and reflows d2 to first slot
+      fakeCtx.putImageData.mockClear();
       const header1 = d1.querySelector(".x11-dialog__header") as HTMLElement;
       header1.click();
       expect(d1.classList.contains("x11-dialog--minimized")).toBe(false);
+      await new Promise((r) => setTimeout(r, 30));
+      const d1RestoreCalls = fakeCtx.putImageData.mock.calls.filter(
+        (c) => (c[0] as ImageData).width === 150,
+      );
+      expect(d1RestoreCalls.length).toBeGreaterThanOrEqual(1);
       expect(minBtn.getAttribute("aria-pressed")).toBe("false");
       expect(minBtn.dataset.icon).toBe("minimize");
       expect(d1.style.left).toBe(origD1Left);
@@ -3072,7 +3087,7 @@ describe("shadow-claw-x11-window", () => {
       // 1. Mobile/iPadOS path: arm keyboard, native keyboard opens (visualViewport shrinks by 300px)
       kbdBtn.click();
       expect(dialog.classList.contains("x11-dialog--osk-open")).toBe(true);
-      expect(kbdBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(kbdBtn.getAttribute("aria-checked")).toBe("true");
 
       mockVv.height = Math.max(100, origInnerHeight - 300);
       mockVv.dispatchEvent(new Event("resize"));
@@ -3084,7 +3099,7 @@ describe("shadow-claw-x11-window", () => {
       proxy.dispatchEvent(new Event("blur"));
       expect(el.style.getPropertyValue("--x11-keyboard-inset")).toBe("");
       expect(dialog.classList.contains("x11-dialog--osk-open")).toBe(false);
-      expect(kbdBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(kbdBtn.getAttribute("aria-checked")).toBe("false");
 
       // 2. Desktop path: re-arm without native keyboard shrink -> 400ms built-in OSK still opens
       jest.useFakeTimers();
@@ -3450,5 +3465,890 @@ describe("shadow-claw-x11-window", () => {
       HTMLCanvasElement.prototype.getContext = origGetContext;
       el.remove();
     }
+  });
+
+  it("requests opaque 2d contexts ({ alpha: false }) for windows and popups, supports screenshot parity, and coalesces pointermove bursts with pre-click flush", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as any;
+    document.body.appendChild(el);
+
+    const fakeCtx = {
+      createImageData: (w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      }),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const getContextSpy = jest.fn(() => fakeCtx as any);
+    HTMLCanvasElement.prototype.getContext = getContextSpy;
+
+    const origRAF = globalThis.requestAnimationFrame;
+    const origCAF = globalThis.cancelAnimationFrame;
+    const rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let nextRafId = 1;
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafQueue.push({ id, cb });
+      return id;
+    }) as any;
+    globalThis.cancelAnimationFrame = ((id: number) => {
+      const idx = rafQueue.findIndex((item) => item.id === id);
+      if (idx !== -1) rafQueue.splice(idx, 1);
+    }) as any;
+    const flushAllRaf = () => {
+      const pending = rafQueue.splice(0);
+      for (const item of pending) {
+        item.cb(16);
+      }
+    };
+
+    try {
+      const server = createFakeServer();
+      const popup = {
+        id: 202,
+        x: 50,
+        y: 60,
+        width: 120,
+        height: 80,
+        mapped: true,
+        overrideRedirect: true,
+        raster: {
+          width: 120,
+          height: 80,
+          data: new Uint32Array(120 * 80).fill(0x223344),
+        },
+        children: [],
+        properties: new Map(),
+        owner: { sendEvent: jest.fn(), destroy: jest.fn() },
+      };
+      server.root.children!.push(popup);
+
+      el.attachServer(server as any);
+      flushAllRaf();
+
+      // Both normal window and popup canvas requested { alpha: false }
+      const calls = getContextSpy.mock.calls as unknown as Array<
+        [string, ...unknown[]]
+      >;
+      expect(calls.length).toBeGreaterThanOrEqual(2);
+      for (const call of calls) {
+        expect(call).toEqual(["2d", { alpha: false }]);
+      }
+
+      const canvas = el.shadowRoot?.querySelector(
+        'dialog[data-x11-window-id="101"] .x11-dialog__canvas',
+      ) as HTMLCanvasElement;
+      const origToDataURL = canvas.toDataURL;
+      canvas.toDataURL = jest.fn(() => "data:image/png;base64,iVBORw0KGgo=");
+      try {
+        const shot = el.captureWindowScreenshot({ windowId: 101 });
+        expect(shot.mediaType).toBe("image/png");
+        expect(shot.data).toBe("iVBORw0KGgo=");
+      } finally {
+        canvas.toDataURL = origToDataURL;
+      }
+
+      canvas.getBoundingClientRect = () =>
+        ({
+          left: 0,
+          top: 0,
+          width: 150,
+          height: 100,
+          right: 150,
+          bottom: 100,
+        }) as DOMRect;
+
+      const makeMove = (x: number, y: number) => {
+        const Ctor =
+          typeof PointerEvent === "function" ? PointerEvent : MouseEvent;
+        const ev = new Ctor("pointermove", {
+          bubbles: true,
+          cancelable: true,
+          clientX: x,
+          clientY: y,
+        }) as any;
+        Object.defineProperty(ev, "pointerId", { value: 1 });
+        Object.defineProperty(ev, "isPrimary", { value: true });
+        return ev;
+      };
+
+      (server.injectPointerMove as jest.Mock).mockClear();
+      // Burst of 5 pointermoves in the same frame: 1st fires immediately (leading),
+      // 2..5 coalesce into 1 trailing dispatch with the 5th coordinate
+      canvas.dispatchEvent(makeMove(10, 10));
+      canvas.dispatchEvent(makeMove(20, 20));
+      canvas.dispatchEvent(makeMove(30, 30));
+      canvas.dispatchEvent(makeMove(40, 40));
+      canvas.dispatchEvent(makeMove(50, 50));
+
+      expect(server.injectPointerMove).toHaveBeenCalledTimes(1);
+      expect(server.injectPointerMove).toHaveBeenLastCalledWith(
+        server.win.x + 10,
+        server.win.y + 10,
+      );
+
+      flushAllRaf();
+      expect(server.injectPointerMove).toHaveBeenCalledTimes(2);
+      expect(server.injectPointerMove).toHaveBeenLastCalledWith(
+        server.win.x + 50,
+        server.win.y + 50,
+      );
+
+      // Allow trailing-move cooldown frame to finish before starting a new burst
+      flushAllRaf();
+
+      // Flush pending trailing pointermove synchronously before pointerdown
+      (server.injectPointerMove as jest.Mock).mockClear();
+      canvas.dispatchEvent(makeMove(11, 12)); // leading
+      canvas.dispatchEvent(makeMove(77, 88)); // queued trailing
+      expect(server.injectPointerMove).toHaveBeenCalledTimes(1);
+
+      const Ctor =
+        typeof PointerEvent === "function" ? PointerEvent : MouseEvent;
+      const down = new Ctor("pointerdown", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 77,
+        clientY: 88,
+        button: 0,
+      }) as any;
+      Object.defineProperty(down, "pointerId", { value: 1 });
+      Object.defineProperty(down, "isPrimary", { value: 1 === 1 });
+      canvas.dispatchEvent(down);
+      expect((server.injectPointerMove as jest.Mock).mock.calls.at(-1)).toEqual(
+        [server.win.x + 77, server.win.y + 88],
+      );
+    } finally {
+      globalThis.requestAnimationFrame = origRAF;
+      globalThis.cancelAnimationFrame = origCAF;
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("hides USB button in X11 titlebar and kiosk pill when WebUSB is unsupported and shows it when supported and connected", async () => {
+    const { getSharedVmUsbHost, resetSharedVmUsbHostForTests } =
+      await import("../../utils/vm-usb-host.js");
+    const origUsbDesc = Object.getOwnPropertyDescriptor(navigator, "usb");
+    const origSecureDesc = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "isSecureContext",
+    );
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = (() => ({
+      imageSmoothingEnabled: false,
+      clearRect: jest.fn(),
+      fillRect: jest.fn(),
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    })) as any;
+
+    const el = document.createElement("shadow-claw-x11-window") as InstanceType<
+      typeof ShadowClawX11Window
+    >;
+    document.body.appendChild(el);
+    const server = createFakeServer();
+    (el as any).server = server;
+    el.setKioskConfig({
+      enabled: true,
+      frameless: true,
+      allowFullscreen: true,
+      allowExit: true,
+      titlebar: {
+        mode: "hidden",
+        autoHide: false,
+        autoHideDelayMs: 1500,
+        revealOn: "click",
+        revealOnEdge: false,
+        handle: "pill",
+        handleEdge: "top",
+        buttons: {
+          audio: true,
+          minimize: true,
+          maximize: true,
+          fullscreen: true,
+          close: true,
+          exit: true,
+        },
+      },
+    });
+
+    try {
+      Object.defineProperty(navigator, "usb", {
+        configurable: true,
+        value: undefined,
+      });
+
+      (el as any).handleWindowOpen({
+        id: 777,
+        title: "Test USB Window",
+        x: 0,
+        y: 0,
+        width: 400,
+        height: 300,
+        overrideRedirect: false,
+        isPopup: false,
+      });
+      const entry = (el as any).dialogs.get(777);
+      expect(entry).toBeDefined();
+      (el as any).applyKioskStateToEntry(entry, true);
+
+      expect(entry.usbBtn?.hidden).toBe(true);
+      expect(entry.pillUsbBtn?.hidden).toBe(true);
+      expect(el.toggleUsbPopover()).toBe(false);
+
+      // Enable mocked WebUSB and connect kwusb MessagePort
+      Object.defineProperty(globalThis, "isSecureContext", {
+        configurable: true,
+        value: true,
+      });
+      Object.defineProperty(navigator, "usb", {
+        configurable: true,
+        value: {
+          requestDevice: jest.fn(),
+          getDevices: jest.fn(async () => []),
+          addEventListener: jest.fn(),
+          removeEventListener: jest.fn(),
+        },
+      });
+      const host = getSharedVmUsbHost();
+      host.attachMessagePort(
+        {
+          onmessage: null,
+          postMessage: jest.fn(),
+          start: jest.fn(),
+          close: jest.fn(),
+        } as any,
+        { connectionId: "c1", engine: "unkernel", ports: 4 },
+      );
+      await new Promise((r) => setTimeout(r, 0));
+      (el as any).applyKioskStateToEntry(entry, true);
+
+      expect(entry.usbBtn?.hidden).toBe(false);
+      expect(entry.pillUsbBtn?.hidden).toBe(false);
+      expect(el.toggleUsbPopover()).toBe(true);
+      expect(el.toggleUsbPopover()).toBe(false);
+    } finally {
+      resetSharedVmUsbHostForTests(null);
+      if (origUsbDesc) {
+        Object.defineProperty(navigator, "usb", origUsbDesc);
+      } else {
+        delete (navigator as any).usb;
+      }
+      if (origSecureDesc) {
+        Object.defineProperty(globalThis, "isSecureContext", origSecureDesc);
+      } else {
+        delete (globalThis as any).isSecureContext;
+      }
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("hides Bluetooth button in X11 titlebar and kiosk pill when Web Bluetooth is unsupported and shows it when supported and connected", async () => {
+    const { getSharedVmBluetoothHost, resetSharedVmBluetoothHostForTests } =
+      await import("../../utils/vm-bluetooth-host.js");
+    const origBtDesc = Object.getOwnPropertyDescriptor(navigator, "bluetooth");
+    const origSecureDesc = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "isSecureContext",
+    );
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = (() => ({
+      imageSmoothingEnabled: false,
+      clearRect: jest.fn(),
+      fillRect: jest.fn(),
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    })) as any;
+
+    const el = document.createElement("shadow-claw-x11-window") as InstanceType<
+      typeof ShadowClawX11Window
+    >;
+    document.body.appendChild(el);
+    (el as any).server = createFakeServer();
+    el.setKioskConfig({
+      enabled: true,
+      frameless: true,
+      allowFullscreen: true,
+      allowExit: true,
+      titlebar: {
+        mode: "hidden",
+        autoHide: false,
+        autoHideDelayMs: 1500,
+        revealOn: "click",
+        revealOnEdge: false,
+        handle: "pill",
+        handleEdge: "top",
+        buttons: {
+          audio: true,
+          minimize: true,
+          maximize: true,
+          fullscreen: true,
+          close: true,
+          exit: true,
+        },
+      },
+    });
+
+    try {
+      Object.defineProperty(navigator, "bluetooth", {
+        configurable: true,
+        value: undefined,
+      });
+
+      (el as any).handleWindowOpen({
+        id: 888,
+        title: "Test BT Window",
+        x: 0,
+        y: 0,
+        width: 400,
+        height: 300,
+        overrideRedirect: false,
+        isPopup: false,
+      });
+      const entry = (el as any).dialogs.get(888);
+      expect(entry).toBeDefined();
+      (el as any).applyKioskStateToEntry(entry, true);
+
+      expect(entry.bluetoothBtn?.hidden).toBe(true);
+      expect(entry.pillBluetoothBtn?.hidden).toBe(true);
+      expect(el.toggleBluetoothPopover()).toBe(false);
+
+      Object.defineProperty(globalThis, "isSecureContext", {
+        configurable: true,
+        value: true,
+      });
+      Object.defineProperty(navigator, "bluetooth", {
+        configurable: true,
+        value: {
+          requestDevice: jest.fn(),
+          addEventListener: jest.fn(),
+          removeEventListener: jest.fn(),
+        },
+      });
+      const host = getSharedVmBluetoothHost();
+      host.attachMessagePort(
+        {
+          onmessage: null,
+          postMessage: jest.fn(),
+          start: jest.fn(),
+          close: jest.fn(),
+        } as any,
+        {
+          connectionId: "bt1",
+          engine: "unkernel",
+          address: "AA:BB:CC:DD:EE:01",
+        },
+      );
+      await new Promise((r) => setTimeout(r, 0));
+      (el as any).applyKioskStateToEntry(entry, true);
+
+      expect(entry.bluetoothBtn?.hidden).toBe(false);
+      expect(entry.pillBluetoothBtn?.hidden).toBe(false);
+      expect(el.toggleBluetoothPopover()).toBe(true);
+      expect(el.toggleBluetoothPopover()).toBe(false);
+    } finally {
+      resetSharedVmBluetoothHostForTests(null);
+      if (origBtDesc) {
+        Object.defineProperty(navigator, "bluetooth", origBtDesc);
+      } else {
+        delete (navigator as any).bluetooth;
+      }
+      if (origSecureDesc) {
+        Object.defineProperty(globalThis, "isSecureContext", origSecureDesc);
+      } else {
+        delete (globalThis as any).isSecureContext;
+      }
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("hides Serial button in X11 titlebar and kiosk pill when Web Serial is unsupported and shows it when supported and connected", async () => {
+    const { getSharedVmSerialHost, resetSharedVmSerialHostForTests } =
+      await import("../../utils/vm-serial-host.js");
+    const origSerialDesc = Object.getOwnPropertyDescriptor(navigator, "serial");
+    const origSecureDesc = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "isSecureContext",
+    );
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = (() => ({
+      imageSmoothingEnabled: false,
+      clearRect: jest.fn(),
+      fillRect: jest.fn(),
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    })) as any;
+
+    const el = document.createElement("shadow-claw-x11-window") as InstanceType<
+      typeof ShadowClawX11Window
+    >;
+    document.body.appendChild(el);
+    (el as any).server = createFakeServer();
+    el.setKioskConfig({
+      enabled: true,
+      frameless: true,
+      allowFullscreen: true,
+      allowExit: true,
+      titlebar: {
+        mode: "hidden",
+        autoHide: false,
+        autoHideDelayMs: 1500,
+        revealOn: "click",
+        revealOnEdge: false,
+        handle: "pill",
+        handleEdge: "top",
+        buttons: {
+          audio: true,
+          minimize: true,
+          maximize: true,
+          fullscreen: true,
+          close: true,
+          exit: true,
+        },
+      },
+    });
+
+    try {
+      Object.defineProperty(navigator, "serial", {
+        configurable: true,
+        value: undefined,
+      });
+
+      (el as any).handleWindowOpen({
+        id: 999,
+        title: "Test Serial Window",
+        x: 0,
+        y: 0,
+        width: 400,
+        height: 300,
+        overrideRedirect: false,
+        isPopup: false,
+      });
+      const entry = (el as any).dialogs.get(999);
+      expect(entry).toBeDefined();
+      (el as any).applyKioskStateToEntry(entry, true);
+
+      expect(entry.serialBtn?.hidden).toBe(true);
+      expect(entry.pillSerialBtn?.hidden).toBe(true);
+      expect(el.toggleSerialPopover()).toBe(false);
+
+      Object.defineProperty(globalThis, "isSecureContext", {
+        configurable: true,
+        value: true,
+      });
+      Object.defineProperty(navigator, "serial", {
+        configurable: true,
+        value: {
+          requestPort: jest.fn(),
+          addEventListener: jest.fn(),
+          removeEventListener: jest.fn(),
+        },
+      });
+      const host = getSharedVmSerialHost();
+      host.attachMessagePort(
+        {
+          onmessage: null,
+          postMessage: jest.fn(),
+          start: jest.fn(),
+          close: jest.fn(),
+        } as any,
+        { connectionId: "s1", engine: "unkernel", ports: 4 },
+      );
+      await new Promise((r) => setTimeout(r, 0));
+      (el as any).applyKioskStateToEntry(entry, true);
+
+      expect(entry.serialBtn?.hidden).toBe(false);
+      expect(entry.pillSerialBtn?.hidden).toBe(false);
+      expect(el.toggleSerialPopover()).toBe(true);
+      expect(el.toggleSerialPopover()).toBe(false);
+    } finally {
+      resetSharedVmSerialHostForTests(null);
+      if (origSerialDesc) {
+        Object.defineProperty(navigator, "serial", origSerialDesc);
+      } else {
+        delete (navigator as any).serial;
+      }
+      if (origSecureDesc) {
+        Object.defineProperty(globalThis, "isSecureContext", origSecureDesc);
+      } else {
+        delete (globalThis as any).isSecureContext;
+      }
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("places secondary actions inside the more_vert overflow menu popover while keeping primary window controls in the titlebar", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as any;
+    document.body.appendChild(el);
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    try {
+      const server = createFakeServer();
+      el.attachServer(server as any);
+      server.emitEvent("MapWindow", { id: 101 });
+      await new Promise((r) => setTimeout(r, 20));
+
+      const dialog = el.shadowRoot?.querySelector(
+        'dialog[data-x11-window-id="101"]',
+      ) as HTMLElement;
+      const controls = dialog.querySelector(
+        ".x11-dialog__controls",
+      ) as HTMLElement;
+      const directButtons = Array.from(controls.children).filter(
+        (node): node is HTMLButtonElement => node.tagName === "BUTTON",
+      );
+      expect(directButtons.map((b) => b.dataset.action)).toEqual([
+        "more-actions",
+        "toggle-audio",
+        "minimize",
+        "maximize",
+        "fullscreen",
+        "close",
+        "kiosk-exit",
+      ]);
+
+      const moreBtn = controls.querySelector(
+        '[data-action="more-actions"]',
+      ) as HTMLButtonElement;
+      const moreMenu = controls.querySelector(
+        ".x11-dialog__more-menu",
+      ) as HTMLElement;
+      // Popover must immediately follow trigger so browsers add no implicit aria-details
+      expect(moreBtn.nextElementSibling).toBe(moreMenu);
+      expect(moreBtn.dataset.icon).toBe("more-vert");
+      const morePath = moreBtn.querySelector("svg path")?.getAttribute("d");
+      expect(morePath).toBe(
+        "M12,20q-0.82,0-1.41-0.59T10,18t0.59-1.41T12,16t1.41,0.59Q14,17.18 14,18t-0.59,1.41T12,20Zm0-6q-0.82,0-1.41-0.59T10,12t0.59-1.41T12,10t1.41,0.59Q14,11.18 14,12t-0.59,1.41T12,14Zm0-6q-0.82,0-1.41-0.59T10,6t0.59-1.41T12,4t1.41,0.59Q14,5.18 14,6T13.41,7.41T12,8Z",
+      );
+
+      for (const action of [
+        "open-apps",
+        "import-file",
+        "toggle-keyboard",
+        "open-usb",
+        "open-bluetooth",
+        "open-serial",
+      ]) {
+        const item = moreMenu.querySelector(
+          `[data-action="${action}"]`,
+        ) as HTMLButtonElement | null;
+        expect(item).not.toBeNull();
+        expect(
+          item?.parentElement?.classList.contains("x11-dialog__more-list"),
+        ).toBe(true);
+      }
+      expect(
+        moreMenu
+          .querySelector('[data-action="toggle-keyboard"]')
+          ?.getAttribute("role"),
+      ).toBe("menuitemcheckbox");
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("handles overflow menu actions, Space toggle on keyboard checkbox without closing, and Escape without exiting fullscreen", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as any;
+    document.body.appendChild(el);
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    try {
+      const server = createFakeServer();
+      el.setKeyboardConfig({
+        virtualKeyboard: "builtin",
+        showToggleButton: "always",
+      });
+      el.setLauncherHandler({
+        list: async () => [],
+        launch: async (id: string) => ({ ok: true, id, mode: "gui" }),
+        icon: async () => null,
+      });
+      el.attachServer(server as any);
+      server.emitEvent("MapWindow", { id: 101 });
+      await new Promise((r) => setTimeout(r, 20));
+
+      const dialog = el.shadowRoot?.querySelector(
+        'dialog[data-x11-window-id="101"]',
+      ) as HTMLElement;
+      const entry = el.dialogs.get(101);
+      const moreBtn = dialog.querySelector(
+        '[data-action="more-actions"]',
+      ) as HTMLButtonElement;
+      const moreMenu = dialog.querySelector(
+        ".x11-dialog__more-menu",
+      ) as HTMLElement;
+      const kbdBtn = moreMenu.querySelector(
+        '[data-action="toggle-keyboard"]',
+      ) as HTMLButtonElement;
+      const appsBtn = moreMenu.querySelector(
+        '[data-action="open-apps"]',
+      ) as HTMLButtonElement;
+      const fsBtn = dialog.querySelector(
+        '[data-action="fullscreen"]',
+      ) as HTMLButtonElement;
+
+      // Open overflow menu
+      moreBtn.click();
+      expect(entry.moreMenuController.isOpen()).toBe(true);
+      expect(moreBtn.getAttribute("aria-expanded")).toBe("true");
+
+      // Pressing Space on Keyboard toggles aria-checked while keeping menu open
+      kbdBtn.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: " ",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      expect(kbdBtn.getAttribute("aria-checked")).toBe("true");
+      expect(entry.moreMenuController.isOpen()).toBe(true);
+      expect(moreBtn.dataset.hasActive).toBe("true");
+
+      // Pressing Space again toggles off
+      kbdBtn.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: " ",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      expect(kbdBtn.getAttribute("aria-checked")).toBe("false");
+      expect(entry.moreMenuController.isOpen()).toBe(true);
+
+      // Clicking Applications closes menu and opens launcher
+      appsBtn.click();
+      expect(entry.moreMenuController.isOpen()).toBe(false);
+      expect(el.isLauncherOpen()).toBe(true);
+
+      // Escape inside menu while fullscreen closes menu & restores focus WITHOUT exiting fullscreen
+      fsBtn.click();
+      expect(entry.mode).toBe("fullscreen");
+      moreBtn.click();
+      expect(entry.moreMenuController.isOpen()).toBe(true);
+      moreMenu.querySelector(".x11-dialog__more-list")!.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      expect(entry.moreMenuController.isOpen()).toBe(false);
+      expect(entry.mode).toBe("fullscreen");
+      expect(el.shadowRoot?.activeElement).toBe(moreBtn);
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("hides more_vert button when all overflow actions are disabled and hides separator when hardware group is empty", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as any;
+    document.body.appendChild(el);
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    try {
+      const server = createFakeServer();
+      el.attachServer(server as any);
+      server.emitEvent("MapWindow", { id: 101 });
+      await new Promise((r) => setTimeout(r, 20));
+
+      const dialog = el.shadowRoot?.querySelector(
+        'dialog[data-x11-window-id="101"]',
+      ) as HTMLElement;
+      const moreBtn = dialog.querySelector(
+        '[data-action="more-actions"]',
+      ) as HTMLButtonElement;
+      const sep = dialog.querySelector(".x11-dialog__more-sep") as HTMLElement;
+
+      // By default no hardware passthrough is connected -> separator hidden, moreBtn visible
+      expect(sep.hidden).toBe(true);
+      expect(moreBtn.hidden).toBe(false);
+
+      // Kiosk visible titlebar with all 6 overflow buttons disabled hides moreBtn
+      el.setKioskConfig({
+        enabled: true,
+        titlebar: {
+          mode: "visible",
+          autoHide: false,
+          autoHideDelayMs: 3000,
+          revealOn: "click",
+          revealOnEdge: false,
+          buttons: {
+            audio: false,
+            minimize: false,
+            maximize: false,
+            fullscreen: true,
+            close: true,
+            exit: false,
+            import: false,
+            keyboard: false,
+            apps: false,
+            usb: false,
+            bluetooth: false,
+            serial: false,
+          },
+        },
+      });
+      expect(moreBtn.hidden).toBe(true);
+
+      // Enabling keyboard brings moreBtn back
+      el.setKioskConfig({
+        enabled: true,
+        titlebar: {
+          mode: "visible",
+          autoHide: false,
+          autoHideDelayMs: 3000,
+          revealOn: "click",
+          revealOnEdge: false,
+          buttons: {
+            audio: false,
+            minimize: false,
+            maximize: false,
+            fullscreen: true,
+            close: true,
+            exit: false,
+            import: false,
+            keyboard: true,
+            apps: false,
+            usb: false,
+            bluetooth: false,
+            serial: false,
+          },
+        },
+      });
+      expect(moreBtn.hidden).toBe(false);
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("auto-resizes normal-mode X11 window to match wider dialog body without looping if client shrinks back", async () => {
+    const el = document.createElement("shadow-claw-x11-window") as any;
+    document.body.appendChild(el);
+    const fakeCtx = {
+      createImageData: jest.fn((w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      })),
+      putImageData: jest.fn(),
+    };
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = jest.fn(() => fakeCtx as any);
+
+    try {
+      const server = createFakeServer() as any;
+      el.attachServer(server);
+      server.emitEvent("MapWindow", { id: 101 });
+      await new Promise((r) => setTimeout(r, 20));
+
+      const dialog = el.shadowRoot?.querySelector(
+        'dialog[data-x11-window-id="101"]',
+      ) as HTMLElement;
+      const body = dialog.querySelector(".x11-dialog__body") as HTMLElement;
+      const canvas = dialog.querySelector(
+        ".x11-dialog__canvas",
+      ) as HTMLCanvasElement;
+      const entry = el.dialogs.get(101);
+      expect(canvas.width).toBe(150);
+
+      // Simulate dialog body stretched wider than the X11 window (e.g. header wider than canvas)
+      Object.defineProperty(body, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({
+          left: 0,
+          top: 40,
+          right: 320,
+          bottom: 140,
+          width: 320,
+          height: 100,
+          x: 0,
+          y: 40,
+          toJSON: () => ({}),
+        }),
+      });
+
+      const resizeSpy = jest.spyOn(el.presenter, "resizeWindow");
+      el.syncNormalBodyWidth(entry);
+      expect(resizeSpy).toHaveBeenCalledTimes(1);
+      expect(resizeSpy).toHaveBeenCalledWith(101, 320, 100);
+      expect(canvas.width).toBe(320);
+
+      // Simulate uncooperative fixed-size X11 client reverting canvas width back to 150px
+      server.win.width = 150;
+      canvas.width = 150;
+      resizeSpy.mockClear();
+      el.syncNormalBodyWidth(entry);
+      expect(resizeSpy).not.toHaveBeenCalled();
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      el.remove();
+    }
+  });
+
+  it("truncates X11 dialog title without inflating dialog width and gates anchor positioning for overflow menu", async () => {
+    const css = await readFile(
+      path.resolve(
+        process.cwd(),
+        "src/components/shadow-claw-x11-window/shadow-claw-x11-window.css",
+      ),
+      "utf8",
+    );
+
+    expect(css).toMatch(
+      /\.x11-dialog__title\s*\{[^}]*flex:\s*1 1 0%;[^}]*width:\s*0;/,
+    );
+    expect(css).toMatch(
+      /@supports\s*\(position-area:\s*block-end\)\s*\{[\s\S]*?\.x11-dialog__more-menu/,
+    );
+    expect(css).toMatch(
+      /@supports\s+not\s*\(position-area:\s*block-end\)\s*\{[\s\S]*?\.x11-dialog__more-menu/,
+    );
   });
 });

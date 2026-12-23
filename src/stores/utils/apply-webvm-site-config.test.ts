@@ -166,4 +166,29 @@ describe("applyWebVMSiteConfig", () => {
       JSON.parse(store.get(CONFIG_KEYS.VM_LAUNCHER_ALLOW_LIST) as string),
     ).toEqual([]);
   });
+
+  it("keeps runtime memoryMiB as auto when omitted even if recipes declare requires.minMemoryMiB", async () => {
+    const { store, getConfig, setConfig } = makeInMemoryDb();
+    await applyWebVMSiteConfig(
+      {} as any,
+      {
+        webvm: {
+          enabled: true,
+          mode: "kiosk",
+          policy: "default",
+          recipes: [
+            {
+              id: "heavy",
+              name: "Heavy",
+              requires: { minMemoryMiB: 1024 },
+              entrypoint: ["xeyes"],
+            },
+          ],
+        },
+      },
+      null,
+      { getConfig, setConfig },
+    );
+    expect(store.get(CONFIG_KEYS.VM_UNKERNEL_MEMORY_MIB)).toBe("auto");
+  });
 });

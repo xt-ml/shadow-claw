@@ -49,6 +49,21 @@ import {
   X11LauncherPanel,
   type X11LauncherHandler,
 } from "./utils/x11-launcher-panel.js";
+import { VmUsbPopover } from "../common/vm-usb-popover.js";
+import {
+  getSharedVmUsbHost,
+  isWebUsbSupported,
+} from "../../utils/vm-usb-host.js";
+import { VmBluetoothPopover } from "../common/vm-bluetooth-popover.js";
+import {
+  getSharedVmBluetoothHost,
+  isWebBluetoothSupported,
+} from "../../utils/vm-bluetooth-host.js";
+import { VmSerialPopover } from "../common/vm-serial-popover.js";
+import {
+  getSharedVmSerialHost,
+  isWebSerialSupported,
+} from "../../utils/vm-serial-host.js";
 import type {
   DesktopAppLaunchResult,
   DesktopAppSummary,
@@ -57,6 +72,10 @@ import {
   attachKioskHandleController,
   type KioskHandleController,
 } from "./utils/kiosk-handle-controller.js";
+import {
+  attachX11WindowMoreMenu,
+  type X11WindowMoreMenuController,
+} from "./utils/x11-window-more-menu.js";
 import { installX11XInput2Extension } from "./utils/x11-xinput2-extension.js";
 import { installX11XkbExtension } from "./utils/x11-xkb-extension.js";
 import { getSharedAudioHost } from "../../utils/audio.js";
@@ -196,6 +215,12 @@ interface DialogEntry {
   importBtn?: HTMLButtonElement;
   appsBtn?: HTMLButtonElement;
   keyboardBtn?: HTMLButtonElement;
+  usbBtn?: HTMLButtonElement;
+  bluetoothBtn?: HTMLButtonElement;
+  serialBtn?: HTMLButtonElement;
+  moreBtn?: HTMLButtonElement;
+  moreMenu?: HTMLDivElement;
+  moreMenuController?: X11WindowMoreMenuController | null;
   audioBtn?: HTMLButtonElement;
   minBtn?: HTMLButtonElement;
   maxBtn?: HTMLButtonElement;
@@ -207,6 +232,9 @@ interface DialogEntry {
   pillImportBtn?: HTMLButtonElement;
   pillAppsBtn?: HTMLButtonElement;
   pillKeyboardBtn?: HTMLButtonElement;
+  pillUsbBtn?: HTMLButtonElement;
+  pillBluetoothBtn?: HTMLButtonElement;
+  pillSerialBtn?: HTMLButtonElement;
   pillAudioBtn?: HTMLButtonElement;
   pillMinBtn?: HTMLButtonElement;
   pillMaxBtn?: HTMLButtonElement;
@@ -231,11 +259,17 @@ interface DialogEntry {
   pillAutoHideCleanup?: (() => void) | null;
   kioskHandleController?: KioskHandleController | null;
   audioEffectCleanup?: (() => void) | null;
+  usbEffectCleanup?: (() => void) | null;
+  bluetoothEffectCleanup?: (() => void) | null;
+  serialEffectCleanup?: (() => void) | null;
   mode: WindowEntryMode;
   restoreModeAfterMinimize: "normal" | "maximized";
   restoreModeAfterFullscreen: "normal" | "maximized";
   savedBounds: SavedWindowBounds;
   nativeFullscreenActive: boolean;
+  isManualResizing?: boolean;
+  lastAutoSyncedBodyWidth?: number;
+  preOskWidth?: number;
   cleanup: () => void;
 }
 
@@ -257,6 +291,14 @@ export class ShadowClawX11Window extends ShadowClawElement {
   private documentPointerCleanup: (() => void) | null = null;
   private windowBlurCleanup: (() => void) | null = null;
   private viewportInsetCleanup: (() => void) | null = null;
+  private pendingPointerMove: {
+    windowId: number;
+    localX: number;
+    localY: number;
+  } | null = null;
+  private pendingPointerMoveFrame = 0;
+  private pendingPointerMoveIsTimeout = false;
+  private pointerMoveLeadingActive = false;
   private nativeKeyboardOpen = false;
   private kioskConfig: X11KioskConfig | null = null;
   private dragAndDropConfig: NormalizedWebVMDragAndDrop = {
@@ -269,6 +311,9 @@ export class ShadowClawX11Window extends ShadowClawElement {
   private launcherHandler: X11LauncherHandler | null = null;
   private launcherOptions: X11LauncherOptions = {};
   private launcherPanel: X11LauncherPanel | null = null;
+  private usbPopover: VmUsbPopover | null = null;
+  private bluetoothPopover: VmBluetoothPopover | null = null;
+  private serialPopover: VmSerialPopover | null = null;
   private launchFocusTimer: ReturnType<typeof setInterval> | null = null;
   private launchFocusIntentVersion = 0;
   private pendingLaunchFocus: {
@@ -291,6 +336,12 @@ export class ShadowClawX11Window extends ShadowClawElement {
     }
     this.launcherPanel?.dispose();
     this.launcherPanel = null;
+    this.usbPopover?.dispose();
+    this.usbPopover = null;
+    this.bluetoothPopover?.dispose();
+    this.bluetoothPopover = null;
+    this.serialPopover?.dispose();
+    this.serialPopover = null;
     this.pendingLaunchFocus = null;
     this.teardownPresenter();
     super.disconnectedCallback();
@@ -410,6 +461,66 @@ export class ShadowClawX11Window extends ShadowClawElement {
     }
     void this.launcherPanel.toggle();
     return true;
+  }
+
+  /** Toggle the WebVM USB devices popover. Returns false when unsupported. */
+  toggleUsbPopover(): boolean {
+    if (!isWebUsbSupported() || !this.shadowRoot) {
+      return false;
+    }
+    const host = getSharedVmUsbHost();
+    if (!host.connected.get()) {
+      return false;
+    }
+    if (!this.usbPopover) {
+      this.usbPopover = new VmUsbPopover({
+        doc: document,
+        host,
+        onAnnounce: (msg) => this.announceStatus(msg),
+      });
+      this.shadowRoot.appendChild(this.usbPopover.element);
+    }
+    return this.usbPopover.toggle();
+  }
+
+  /** Toggle the WebVM Bluetooth devices popover. Returns false when unsupported. */
+  toggleBluetoothPopover(): boolean {
+    if (!isWebBluetoothSupported() || !this.shadowRoot) {
+      return false;
+    }
+    const host = getSharedVmBluetoothHost();
+    if (!host.connected.get()) {
+      return false;
+    }
+    if (!this.bluetoothPopover) {
+      this.bluetoothPopover = new VmBluetoothPopover({
+        doc: document,
+        host,
+        onAnnounce: (msg) => this.announceStatus(msg),
+      });
+      this.shadowRoot.appendChild(this.bluetoothPopover.element);
+    }
+    return this.bluetoothPopover.toggle();
+  }
+
+  /** Toggle the WebVM Serial ports popover. Returns false when unsupported. */
+  toggleSerialPopover(): boolean {
+    if (!isWebSerialSupported() || !this.shadowRoot) {
+      return false;
+    }
+    const host = getSharedVmSerialHost();
+    if (!host.connected.get()) {
+      return false;
+    }
+    if (!this.serialPopover) {
+      this.serialPopover = new VmSerialPopover({
+        doc: document,
+        host,
+        onAnnounce: (msg) => this.announceStatus(msg),
+      });
+      this.shadowRoot.appendChild(this.serialPopover.element);
+    }
+    return this.serialPopover.toggle();
   }
 
   /**
@@ -918,6 +1029,147 @@ export class ShadowClawX11Window extends ShadowClawElement {
     return { showImport, showKeyboard, showApps: hasLauncher };
   }
 
+  private computeEntryUsbVisible(entry: DialogEntry): boolean {
+    if (!isWebUsbSupported() || !getSharedVmUsbHost().connected.get()) {
+      return false;
+    }
+    if (entry.isKioskPrimary && this.kioskConfig?.enabled) {
+      const tb = this.resolveEntryTitlebar();
+      return tb.buttons.usb !== false;
+    }
+    return true;
+  }
+
+  private updateEntryUsbButton(entry: DialogEntry): void {
+    if (!isWebUsbSupported() || !getSharedVmUsbHost().connected.get()) {
+      this.usbPopover?.close();
+    }
+    const visible = this.computeEntryUsbVisible(entry);
+    const attachedCount = getSharedVmUsbHost()
+      .ports.get()
+      .filter((p) => p.attached).length;
+    const labelText = attachedCount > 0 ? `USB (${attachedCount})` : "USB";
+    const menuLabelText =
+      attachedCount > 0 ? `WebUSB (${attachedCount})` : "WebUSB";
+    const titleText =
+      attachedCount > 0
+        ? `WebVM USB devices (${attachedCount} attached)`
+        : "WebVM USB devices";
+    for (const btn of [entry.usbBtn, entry.pillUsbBtn]) {
+      if (!btn) continue;
+      btn.hidden = !visible;
+      btn.dataset.usbActive = attachedCount > 0 ? "true" : "false";
+      btn.dataset.usbCount = String(attachedCount);
+      btn.setAttribute("aria-label", titleText);
+      btn.title = titleText;
+      if (btn === entry.pillUsbBtn) {
+        this.setPillButtonLabel(btn, labelText);
+      } else {
+        const moreLabel = btn.querySelector(".x11-dialog__more-label");
+        if (moreLabel) moreLabel.textContent = menuLabelText;
+      }
+    }
+    entry.moreMenuController?.syncVisibility();
+  }
+
+  private computeEntryBluetoothVisible(entry: DialogEntry): boolean {
+    if (
+      !isWebBluetoothSupported() ||
+      !getSharedVmBluetoothHost().connected.get()
+    ) {
+      return false;
+    }
+    if (entry.isKioskPrimary && this.kioskConfig?.enabled) {
+      const tb = this.resolveEntryTitlebar();
+      return tb.buttons.bluetooth !== false;
+    }
+    return true;
+  }
+
+  private updateEntryBluetoothButton(entry: DialogEntry): void {
+    if (
+      !isWebBluetoothSupported() ||
+      !getSharedVmBluetoothHost().connected.get()
+    ) {
+      this.bluetoothPopover?.close();
+    }
+    const visible = this.computeEntryBluetoothVisible(entry);
+    const host = getSharedVmBluetoothHost();
+    const scanning = host.scanning.get();
+    const connectedCount = host.connectedIds.get().length;
+    const labelText =
+      connectedCount > 0 ? `Bluetooth (${connectedCount})` : "Bluetooth";
+    const menuLabelText = scanning
+      ? "Web Bluetooth (scanning…)"
+      : connectedCount > 0
+        ? `Web Bluetooth (${connectedCount})`
+        : "Web Bluetooth";
+    const titleText = scanning
+      ? "WebVM Bluetooth devices (scanning…)"
+      : connectedCount > 0
+        ? `WebVM Bluetooth devices (${connectedCount} connected)`
+        : "WebVM Bluetooth devices";
+    for (const btn of [entry.bluetoothBtn, entry.pillBluetoothBtn]) {
+      if (!btn) continue;
+      btn.hidden = !visible;
+      btn.dataset.btActive = scanning || connectedCount > 0 ? "true" : "false";
+      btn.dataset.btCount = String(connectedCount);
+      btn.setAttribute("aria-label", titleText);
+      btn.title = titleText;
+      if (btn === entry.pillBluetoothBtn) {
+        this.setPillButtonLabel(btn, labelText);
+      } else {
+        const moreLabel = btn.querySelector(".x11-dialog__more-label");
+        if (moreLabel) moreLabel.textContent = menuLabelText;
+      }
+    }
+    entry.moreMenuController?.syncVisibility();
+  }
+
+  private computeEntrySerialVisible(entry: DialogEntry): boolean {
+    if (!isWebSerialSupported() || !getSharedVmSerialHost().connected.get()) {
+      return false;
+    }
+    if (entry.isKioskPrimary && this.kioskConfig?.enabled) {
+      const tb = this.resolveEntryTitlebar();
+      return tb.buttons.serial !== false;
+    }
+    return true;
+  }
+
+  private updateEntrySerialButton(entry: DialogEntry): void {
+    if (!isWebSerialSupported() || !getSharedVmSerialHost().connected.get()) {
+      this.serialPopover?.close();
+    }
+    const visible = this.computeEntrySerialVisible(entry);
+    const attachedCount = getSharedVmSerialHost()
+      .ports.get()
+      .filter((p) => p.attached).length;
+    const labelText =
+      attachedCount > 0 ? `Serial (${attachedCount})` : "Serial";
+    const menuLabelText =
+      attachedCount > 0 ? `Web Serial (${attachedCount})` : "Web Serial";
+    const titleText =
+      attachedCount > 0
+        ? `WebVM Serial ports (${attachedCount} attached)`
+        : "WebVM Serial ports";
+    for (const btn of [entry.serialBtn, entry.pillSerialBtn]) {
+      if (!btn) continue;
+      btn.hidden = !visible;
+      btn.dataset.serialActive = attachedCount > 0 ? "true" : "false";
+      btn.dataset.serialCount = String(attachedCount);
+      btn.setAttribute("aria-label", titleText);
+      btn.title = titleText;
+      if (btn === entry.pillSerialBtn) {
+        this.setPillButtonLabel(btn, labelText);
+      } else {
+        const moreLabel = btn.querySelector(".x11-dialog__more-label");
+        if (moreLabel) moreLabel.textContent = menuLabelText;
+      }
+    }
+    entry.moreMenuController?.syncVisibility();
+  }
+
   private syncEntryFeatureControls(): void {
     for (const entry of this.dialogs.values()) {
       if (entry.isPopup) continue;
@@ -930,6 +1182,10 @@ export class ShadowClawX11Window extends ShadowClawElement {
       if (entry.importBtn) entry.importBtn.hidden = !showImport;
       if (entry.keyboardBtn) entry.keyboardBtn.hidden = !showKeyboard;
       if (entry.appsBtn) entry.appsBtn.hidden = !showApps;
+      this.updateEntryUsbButton(entry);
+      this.updateEntryBluetoothButton(entry);
+      this.updateEntrySerialButton(entry);
+      entry.moreMenuController?.syncVisibility();
     }
   }
 
@@ -957,7 +1213,10 @@ export class ShadowClawX11Window extends ShadowClawElement {
     }
   }
 
-  private armEntryKeyboard(entry: DialogEntry): void {
+  private armEntryKeyboard(
+    entry: DialogEntry,
+    opts?: { keepFocus?: boolean },
+  ): void {
     if (this.keyboardConfig.virtualKeyboard === "off") {
       return;
     }
@@ -971,18 +1230,24 @@ export class ShadowClawX11Window extends ShadowClawElement {
       entry.oskFallbackTimer = null;
     }
     entry.dialog.classList.add("x11-dialog--osk-open");
-    entry.keyboardBtn?.setAttribute("aria-pressed", "true");
+    entry.keyboardBtn?.setAttribute("aria-checked", "true");
     entry.pillKeyboardBtn?.setAttribute("aria-pressed", "true");
+    entry.moreMenuController?.syncVisibility();
     entry.osk?.setToolbarVisible(this.keyboardConfig.showToolbar !== "never");
 
     if (this.keyboardConfig.virtualKeyboard === "builtin") {
+      if (entry.mode === "normal" && entry.preOskWidth === undefined) {
+        entry.preOskWidth = entry.canvas.width;
+      }
       entry.osk?.setBuiltInKeyboardVisible(true);
       this.clampFloatingEntryToViewport(entry);
       this.announceStatus("Built-in X11 keyboard shown");
       return;
     }
 
-    entry.inputProxy?.focus();
+    if (!opts?.keepFocus) {
+      entry.inputProxy?.focus();
+    }
     this.clampFloatingEntryToViewport(entry);
     if (this.keyboardConfig.virtualKeyboard === "auto") {
       entry.oskFallbackTimer = setTimeout(() => {
@@ -991,6 +1256,9 @@ export class ShadowClawX11Window extends ShadowClawElement {
           return;
         }
         if (!this.nativeKeyboardOpen && !entry.oskActivitySinceArm) {
+          if (entry.mode === "normal" && entry.preOskWidth === undefined) {
+            entry.preOskWidth = entry.canvas.width;
+          }
           entry.osk?.setBuiltInKeyboardVisible(true);
           this.clampFloatingEntryToViewport(entry);
           this.announceStatus("Built-in X11 keyboard shown");
@@ -1013,17 +1281,40 @@ export class ShadowClawX11Window extends ShadowClawElement {
     entry.osk?.setToolbarVisible(false);
     entry.inputProxy?.blur();
     entry.dialog.classList.remove("x11-dialog--osk-open");
-    entry.keyboardBtn?.setAttribute("aria-pressed", "false");
+    entry.keyboardBtn?.setAttribute("aria-checked", "false");
     entry.pillKeyboardBtn?.setAttribute("aria-pressed", "false");
+    entry.moreMenuController?.syncVisibility();
+    if (entry.preOskWidth !== undefined && entry.mode === "normal") {
+      const restoreW = entry.preOskWidth;
+      entry.preOskWidth = undefined;
+      entry.lastAutoSyncedBodyWidth = undefined;
+      this.presenter?.resizeWindow(
+        entry.windowId,
+        restoreW,
+        entry.canvas.height,
+      );
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          if (this.dialogs.has(entry.windowId)) {
+            this.syncNormalBodyWidth(entry);
+          }
+        });
+      } else {
+        this.syncNormalBodyWidth(entry);
+      }
+    }
     this.announceStatus("X11 keyboard hidden");
   }
 
-  private toggleEntryKeyboard(entry: DialogEntry): boolean {
+  private toggleEntryKeyboard(
+    entry: DialogEntry,
+    opts?: { keepFocus?: boolean },
+  ): boolean {
     if (entry.oskArmed) {
       this.dismissEntryKeyboard(entry);
       return false;
     }
-    this.armEntryKeyboard(entry);
+    this.armEntryKeyboard(entry, opts);
     return true;
   }
 
@@ -1371,6 +1662,9 @@ export class ShadowClawX11Window extends ShadowClawElement {
         showImport ||
         showKeyboard ||
         showApps ||
+        this.computeEntryUsbVisible(entry) ||
+        this.computeEntryBluetoothVisible(entry) ||
+        this.computeEntrySerialVisible(entry) ||
         tb.buttons.audio ||
         tb.buttons.minimize ||
         tb.buttons.maximize ||
@@ -1389,6 +1683,10 @@ export class ShadowClawX11Window extends ShadowClawElement {
       if (entry.importBtn) entry.importBtn.hidden = !showImport;
       if (entry.appsBtn) entry.appsBtn.hidden = !showApps;
       if (entry.keyboardBtn) entry.keyboardBtn.hidden = !showKeyboard;
+      this.updateEntryUsbButton(entry);
+      this.updateEntryBluetoothButton(entry);
+      this.updateEntrySerialButton(entry);
+      entry.moreMenuController?.syncVisibility();
       if (entry.audioBtn) entry.audioBtn.hidden = !tb.buttons.audio;
       if (entry.minBtn) entry.minBtn.hidden = !tb.buttons.minimize;
       if (entry.maxBtn) entry.maxBtn.hidden = !tb.buttons.maximize;
@@ -1403,6 +1701,13 @@ export class ShadowClawX11Window extends ShadowClawElement {
         if (entry.pillImportBtn) entry.pillImportBtn.hidden = !showImport;
         if (entry.pillAppsBtn) entry.pillAppsBtn.hidden = !showApps;
         if (entry.pillKeyboardBtn) entry.pillKeyboardBtn.hidden = !showKeyboard;
+        if (entry.pillUsbBtn)
+          entry.pillUsbBtn.hidden = !this.computeEntryUsbVisible(entry);
+        if (entry.pillBluetoothBtn)
+          entry.pillBluetoothBtn.hidden =
+            !this.computeEntryBluetoothVisible(entry);
+        if (entry.pillSerialBtn)
+          entry.pillSerialBtn.hidden = !this.computeEntrySerialVisible(entry);
         if (entry.pillAudioBtn) entry.pillAudioBtn.hidden = !tb.buttons.audio;
         if (entry.pillMinBtn) entry.pillMinBtn.hidden = !tb.buttons.minimize;
         if (entry.pillMaxBtn) entry.pillMaxBtn.hidden = !tb.buttons.maximize;
@@ -1465,6 +1770,10 @@ export class ShadowClawX11Window extends ShadowClawElement {
       if (entry.importBtn) entry.importBtn.hidden = !showImport;
       if (entry.appsBtn) entry.appsBtn.hidden = !showApps;
       if (entry.keyboardBtn) entry.keyboardBtn.hidden = !showKeyboard;
+      this.updateEntryUsbButton(entry);
+      this.updateEntryBluetoothButton(entry);
+      this.updateEntrySerialButton(entry);
+      entry.moreMenuController?.syncVisibility();
       if (entry.audioBtn) entry.audioBtn.hidden = true;
       if (entry.minBtn) entry.minBtn.hidden = false;
       if (entry.maxBtn) entry.maxBtn.hidden = false;
@@ -1539,7 +1848,10 @@ export class ShadowClawX11Window extends ShadowClawElement {
       onWindowOpen: (info) => this.handleWindowOpen(info),
       onWindowUpdate: (info) => this.handleWindowUpdate(info),
       onWindowClose: (windowId) => this.handleWindowClose(windowId),
-      getCanvasContext: (windowId) => this.dialogs.get(windowId)?.ctx ?? null,
+      getCanvasContext: (windowId) => {
+        const entry = this.dialogs.get(windowId);
+        return entry && entry.mode !== "minimized" ? entry.ctx : null;
+      },
       onCursorChange: (windowId, cssCursor) =>
         this.handleWindowCursorChange(windowId, cssCursor),
     });
@@ -1946,7 +2258,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
   private isEventInsideX11Chrome(ev: Event): boolean {
     return this.isEventInsideSelector(
       ev,
-      ".x11-osk, .x11-dialog__keys, .x11-dialog__header, .x11-kiosk-pill, .x11-kiosk-handle, .x11-kiosk-pill-reveal, .x11-dialog__drop-notice",
+      ".x11-osk, .x11-dialog__keys, .x11-dialog__header, .x11-dialog__more-menu, .x11-kiosk-pill, .x11-kiosk-handle, .x11-kiosk-pill-reveal, .x11-dialog__drop-notice",
     );
   }
 
@@ -1994,7 +2306,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       const sy = targetEntry.canvas.height / rect.height;
       const localX = (ev.clientX - rect.left) * sx;
       const localY = (ev.clientY - rect.top) * sy;
-      this.presenter.handlePointerMove(targetEntry.windowId, localX, localY);
+      this.enqueuePointerMove(targetEntry.windowId, localX, localY);
     };
 
     const onDocumentPointerDown = (ev: PointerEvent) => {
@@ -2249,14 +2561,77 @@ export class ShadowClawX11Window extends ShadowClawElement {
     this.presenter.moveWindow(entry.windowId, x, y);
   }
 
+  private getEntryMinBodyWidth(entry: DialogEntry): number {
+    if (entry.isPopup || !entry.header) {
+      return MIN_X11_WINDOW_WIDTH;
+    }
+    const controlsEl = entry.header.querySelector(
+      ".x11-dialog__controls",
+    ) as HTMLElement | null;
+    const controlsRect = controlsEl?.getBoundingClientRect?.();
+    if (controlsRect && controlsRect.width > 0) {
+      return Math.max(MIN_X11_WINDOW_WIDTH, Math.ceil(controlsRect.width + 76));
+    }
+    return MIN_X11_WINDOW_WIDTH;
+  }
+
+  private syncNormalBodyWidth(entry: DialogEntry): void {
+    if (
+      entry.isPopup ||
+      entry.mode !== "normal" ||
+      entry.isManualResizing ||
+      !this.presenter ||
+      !entry.body
+    ) {
+      return;
+    }
+    const bodyRect = entry.body.getBoundingClientRect?.();
+    if (!bodyRect || bodyRect.width <= 0) {
+      return;
+    }
+    const targetW = Math.floor(bodyRect.width);
+    const currentW = entry.canvas.width;
+    const currentH = entry.canvas.height;
+    if (currentW <= 0 || currentH <= 0) {
+      return;
+    }
+    if (targetW <= currentW + 1) {
+      if (
+        entry.lastAutoSyncedBodyWidth !== undefined &&
+        targetW < entry.lastAutoSyncedBodyWidth
+      ) {
+        entry.lastAutoSyncedBodyWidth = undefined;
+      }
+      return;
+    }
+    if (entry.lastAutoSyncedBodyWidth === targetW) {
+      return;
+    }
+    entry.lastAutoSyncedBodyWidth = targetW;
+    this.presenter.resizeWindow(entry.windowId, targetW, currentH);
+    if (entry.mode === "normal") {
+      const nextW = entry.canvas.width || targetW;
+      const nextH = entry.canvas.height || currentH;
+      entry.savedBounds = {
+        ...entry.savedBounds,
+        width: nextW,
+        height: nextH,
+      };
+      this.clampDialogToViewport(entry.dialog, nextW, nextH);
+      this.syncWindowServerPosition(entry);
+    }
+  }
+
   private applyNormalBounds(
     entry: DialogEntry,
     bounds: SavedWindowBounds,
   ): void {
+    entry.lastAutoSyncedBodyWidth = undefined;
     entry.dialog.style.left = `${Math.round(bounds.left)}px`;
     entry.dialog.style.top = `${Math.round(bounds.top)}px`;
     entry.dialog.style.bottom = "";
     this.presenter?.resizeWindow(entry.windowId, bounds.width, bounds.height);
+    this.syncNormalBodyWidth(entry);
     this.syncWindowServerPosition(entry);
   }
 
@@ -2453,6 +2828,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
         entry.restoreModeAfterMinimize = "normal";
       }
       entry.mode = "minimized";
+      entry.moreMenuController?.close({ restoreFocus: "none" });
       this.updateControlButtons(entry);
       registerMinimizedFloatingWindow(entry.dialog as HTMLDialogElement);
       return;
@@ -2473,6 +2849,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       this.updateControlButtons(entry);
       if (prevMode === "minimized") {
         unregisterMinimizedFloatingWindow(entry.dialog as HTMLDialogElement);
+        this.presenter?.invalidateWindow(entry.windowId);
       }
       this.syncViewportSize(entry);
       return;
@@ -2489,6 +2866,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       this.updateControlButtons(entry);
       if (prevMode === "minimized") {
         unregisterMinimizedFloatingWindow(entry.dialog as HTMLDialogElement);
+        this.presenter?.invalidateWindow(entry.windowId);
       }
       const surface = entry.surface;
       const req =
@@ -2521,6 +2899,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
     this.updateControlButtons(entry);
     if (prevMode === "minimized") {
       unregisterMinimizedFloatingWindow(entry.dialog as HTMLDialogElement);
+      this.presenter?.invalidateWindow(entry.windowId);
     }
     this.applyNormalBounds(entry, entry.savedBounds);
     this.syncCanvasDisplayScale(entry);
@@ -2566,7 +2945,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
         return;
       }
       const p = canvasPos(ev);
-      this.presenter?.handlePointerMove(windowId, p.x, p.y);
+      this.enqueuePointerMove(windowId, p.x, p.y);
     };
 
     const onCanvasPointerDown = (ev: PointerEvent) => {
@@ -2596,6 +2975,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       } catch {
         /* ignore pointer capture errors in synthetic events */
       }
+      this.flushPendingPointerMove();
       const p = canvasPos(ev);
       this.presenter?.handlePointerButton(windowId, p.x, p.y, button, true);
     };
@@ -2620,12 +3000,14 @@ export class ShadowClawX11Window extends ShadowClawElement {
       } catch {
         /* ignore pointer capture errors in synthetic events */
       }
+      this.flushPendingPointerMove();
       const p = canvasPos(ev);
       this.presenter?.handlePointerButton(windowId, p.x, p.y, button, false);
     };
 
     const onWheel = (ev: WheelEvent) => {
       ev.preventDefault();
+      this.flushPendingPointerMove();
       const p = canvasPos(ev);
       this.presenter?.handleWheel(windowId, p.x, p.y, ev.deltaY);
     };
@@ -2727,7 +3109,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
       this.presenter?.moveWindow(info.id, left, top);
     }
 
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { alpha: false });
 
     const onWindowResize = () => {
       const current = this.presenter?.getWindowInfo(info.id);
@@ -2835,33 +3217,109 @@ export class ShadowClawX11Window extends ShadowClawElement {
     const controls = document.createElement("div");
     controls.className = "x11-dialog__controls";
 
+    const addMoreItemLabel = (btn: HTMLButtonElement, text: string) => {
+      const span = document.createElement("span");
+      span.className = "x11-dialog__more-label";
+      span.textContent = text;
+      btn.appendChild(span);
+    };
+
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.id = `x11-more-trigger-${info.id}`;
+    moreBtn.className = "x11-dialog__btn x11-dialog__more";
+    moreBtn.dataset.action = "more-actions";
+    moreBtn.setAttribute("aria-label", "More window actions");
+    moreBtn.title = "More actions";
+    setFloatingWindowControlIcon(moreBtn, "more-vert");
+
+    const moreMenu = document.createElement("div");
+    moreMenu.id = `x11-more-menu-${info.id}`;
+    moreMenu.className = "x11-dialog__more-menu";
+
+    const moreList = document.createElement("div");
+    moreList.className = "x11-dialog__more-list";
+    moreList.setAttribute("focusgroup", "menu nomemory");
+
+    const moreSep = document.createElement("hr");
+    moreSep.className = "x11-dialog__more-sep";
+    moreSep.setAttribute("aria-hidden", "true");
+
     const importBtn = document.createElement("button");
     importBtn.type = "button";
-    importBtn.className = "x11-dialog__btn";
+    importBtn.className = "x11-dialog__more-item";
     importBtn.dataset.action = "import-file";
     importBtn.setAttribute("aria-label", "Import file into X11 window");
     importBtn.title = "Import file";
     setFloatingWindowControlIcon(importBtn, "import");
+    addMoreItemLabel(importBtn, "Import file");
 
     const appsBtn = document.createElement("button");
     appsBtn.type = "button";
-    appsBtn.className = "x11-dialog__btn";
+    appsBtn.className = "x11-dialog__more-item";
     appsBtn.dataset.action = "open-apps";
     appsBtn.setAttribute("aria-label", "Open application launcher");
     appsBtn.setAttribute("aria-haspopup", "dialog");
     appsBtn.title = "Applications";
     setFloatingWindowControlIcon(appsBtn, "apps");
+    addMoreItemLabel(appsBtn, "Applications");
     appsBtn.hidden = true;
 
     const keyboardBtn = document.createElement("button");
     keyboardBtn.type = "button";
-    keyboardBtn.className = "x11-dialog__btn";
+    keyboardBtn.className = "x11-dialog__more-item";
     keyboardBtn.dataset.action = "toggle-keyboard";
+    keyboardBtn.setAttribute("role", "menuitemcheckbox");
+    keyboardBtn.setAttribute("aria-checked", "false");
     keyboardBtn.setAttribute("aria-label", "Toggle virtual keyboard");
-    keyboardBtn.setAttribute("aria-pressed", "false");
     keyboardBtn.title = "Virtual keyboard";
     setFloatingWindowControlIcon(keyboardBtn, "keyboard");
+    addMoreItemLabel(keyboardBtn, "Keyboard");
     keyboardBtn.hidden = true;
+
+    const usbBtn = document.createElement("button");
+    usbBtn.type = "button";
+    usbBtn.className = "x11-dialog__more-item x11-dialog__usb";
+    usbBtn.dataset.action = "open-usb";
+    usbBtn.setAttribute("aria-label", "WebVM USB devices");
+    usbBtn.setAttribute("aria-haspopup", "dialog");
+    usbBtn.title = "WebVM USB devices";
+    setFloatingWindowControlIcon(usbBtn, "usb");
+    addMoreItemLabel(usbBtn, "WebUSB");
+    usbBtn.hidden = true;
+
+    const bluetoothBtn = document.createElement("button");
+    bluetoothBtn.type = "button";
+    bluetoothBtn.className = "x11-dialog__more-item x11-dialog__bluetooth";
+    bluetoothBtn.dataset.action = "open-bluetooth";
+    bluetoothBtn.setAttribute("aria-label", "WebVM Bluetooth devices");
+    bluetoothBtn.setAttribute("aria-haspopup", "dialog");
+    bluetoothBtn.title = "WebVM Bluetooth devices";
+    setFloatingWindowControlIcon(bluetoothBtn, "bluetooth");
+    addMoreItemLabel(bluetoothBtn, "Web Bluetooth");
+    bluetoothBtn.hidden = true;
+
+    const serialBtn = document.createElement("button");
+    serialBtn.type = "button";
+    serialBtn.className = "x11-dialog__more-item x11-dialog__serial";
+    serialBtn.dataset.action = "open-serial";
+    serialBtn.setAttribute("aria-label", "WebVM Serial ports");
+    serialBtn.setAttribute("aria-haspopup", "dialog");
+    serialBtn.title = "WebVM Serial ports";
+    setFloatingWindowControlIcon(serialBtn, "serial");
+    addMoreItemLabel(serialBtn, "Web Serial");
+    serialBtn.hidden = true;
+
+    moreList.append(
+      appsBtn,
+      importBtn,
+      keyboardBtn,
+      moreSep,
+      usbBtn,
+      bluetoothBtn,
+      serialBtn,
+    );
+    moreMenu.appendChild(moreList);
 
     const audioBtn = document.createElement("button");
     audioBtn.type = "button";
@@ -2914,9 +3372,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
     exitBtn.hidden = true;
 
     controls.append(
-      appsBtn,
-      importBtn,
-      keyboardBtn,
+      moreBtn,
+      moreMenu,
       audioBtn,
       minBtn,
       maxBtn,
@@ -2976,6 +3433,39 @@ export class ShadowClawX11Window extends ShadowClawElement {
     setFloatingWindowControlIcon(pillKeyboardBtn, "keyboard");
     addPillLabel(pillKeyboardBtn, "Keyboard");
     pillKeyboardBtn.hidden = true;
+
+    const pillUsbBtn = document.createElement("button");
+    pillUsbBtn.type = "button";
+    pillUsbBtn.className = "x11-kiosk-pill__btn";
+    pillUsbBtn.dataset.action = "kiosk-usb";
+    pillUsbBtn.setAttribute("aria-label", "WebVM USB devices");
+    pillUsbBtn.setAttribute("aria-haspopup", "dialog");
+    pillUsbBtn.title = "WebVM USB devices";
+    setFloatingWindowControlIcon(pillUsbBtn, "usb");
+    addPillLabel(pillUsbBtn, "USB");
+    pillUsbBtn.hidden = true;
+
+    const pillBluetoothBtn = document.createElement("button");
+    pillBluetoothBtn.type = "button";
+    pillBluetoothBtn.className = "x11-kiosk-pill__btn";
+    pillBluetoothBtn.dataset.action = "kiosk-bluetooth";
+    pillBluetoothBtn.setAttribute("aria-label", "WebVM Bluetooth devices");
+    pillBluetoothBtn.setAttribute("aria-haspopup", "dialog");
+    pillBluetoothBtn.title = "WebVM Bluetooth devices";
+    setFloatingWindowControlIcon(pillBluetoothBtn, "bluetooth");
+    addPillLabel(pillBluetoothBtn, "Bluetooth");
+    pillBluetoothBtn.hidden = true;
+
+    const pillSerialBtn = document.createElement("button");
+    pillSerialBtn.type = "button";
+    pillSerialBtn.className = "x11-kiosk-pill__btn";
+    pillSerialBtn.dataset.action = "kiosk-serial";
+    pillSerialBtn.setAttribute("aria-label", "WebVM Serial ports");
+    pillSerialBtn.setAttribute("aria-haspopup", "dialog");
+    pillSerialBtn.title = "WebVM Serial ports";
+    setFloatingWindowControlIcon(pillSerialBtn, "serial");
+    addPillLabel(pillSerialBtn, "Serial");
+    pillSerialBtn.hidden = true;
 
     const pillAudioBtn = document.createElement("button");
     pillAudioBtn.type = "button";
@@ -3070,6 +3560,9 @@ export class ShadowClawX11Window extends ShadowClawElement {
       pillAppsBtn,
       pillImportBtn,
       pillKeyboardBtn,
+      pillUsbBtn,
+      pillBluetoothBtn,
+      pillSerialBtn,
       pillAudioBtn,
       pillMinBtn,
       pillMaxBtn,
@@ -3138,7 +3631,7 @@ export class ShadowClawX11Window extends ShadowClawElement {
 
     container.appendChild(dialog);
 
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { alpha: false });
 
     const entry: DialogEntry = {
       windowId: info.id,
@@ -3155,6 +3648,12 @@ export class ShadowClawX11Window extends ShadowClawElement {
       importBtn,
       appsBtn,
       keyboardBtn,
+      usbBtn,
+      bluetoothBtn,
+      serialBtn,
+      moreBtn,
+      moreMenu,
+      moreMenuController: null,
       audioBtn,
       minBtn,
       maxBtn,
@@ -3166,6 +3665,9 @@ export class ShadowClawX11Window extends ShadowClawElement {
       pillImportBtn,
       pillAppsBtn,
       pillKeyboardBtn,
+      pillUsbBtn,
+      pillBluetoothBtn,
+      pillSerialBtn,
       pillAudioBtn,
       pillMinBtn,
       pillMaxBtn,
@@ -3234,6 +3736,15 @@ export class ShadowClawX11Window extends ShadowClawElement {
     importBtn.hidden = !showImport;
     appsBtn.hidden = !showApps;
     keyboardBtn.hidden = !showKeyboard;
+
+    entry.moreMenuController = attachX11WindowMoreMenu({
+      triggerBtn: moreBtn,
+      popoverEl: moreMenu,
+      listEl: moreList,
+      topGroupItems: [appsBtn, importBtn, keyboardBtn],
+      hardwareGroupItems: [usbBtn, bluetoothBtn, serialBtn],
+      separatorEl: moreSep,
+    });
 
     const onDialogPointerDown = (ev: PointerEvent) => {
       this.launchFocusIntentVersion++;
@@ -3473,18 +3984,16 @@ export class ShadowClawX11Window extends ShadowClawElement {
       let nextW = startW;
       let nextH = startH;
 
+      const minW = this.getEntryMinBodyWidth(entry);
       if (dir.includes("e")) {
-        nextW = Math.max(MIN_X11_WINDOW_WIDTH, Math.round(startW + dx));
+        nextW = Math.max(minW, Math.round(startW + dx));
       }
       if (dir.includes("w")) {
         const clampedLeft = Math.max(
           0,
-          Math.min(startLeft + startW - MIN_X11_WINDOW_WIDTH, startLeft + dx),
+          Math.min(startLeft + startW - minW, startLeft + dx),
         );
-        nextW = Math.max(
-          MIN_X11_WINDOW_WIDTH,
-          Math.round(startLeft + startW - clampedLeft),
-        );
+        nextW = Math.max(minW, Math.round(startLeft + startW - clampedLeft));
         nextLeft = Math.round(startLeft + startW - nextW);
       }
       if (dir.includes("s")) {
@@ -3538,6 +4047,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
         ev.preventDefault();
         ev.stopPropagation();
         this.bringToFront(dialog, info.id);
+        entry.isManualResizing = true;
+        entry.preOskWidth = undefined;
         const bounds = this.captureDialogBounds(entry);
         resizeState = {
           dir,
@@ -3573,6 +4084,9 @@ export class ShadowClawX11Window extends ShadowClawElement {
         }
         computeAndApplyResize(ev.clientX, ev.clientY);
         flushPendingResize();
+        entry.isManualResizing = false;
+        entry.lastAutoSyncedBodyWidth = undefined;
+        this.syncNormalBodyWidth(entry);
         entry.savedBounds = this.captureDialogBounds(entry);
         this.syncWindowServerPosition(entry);
         const capturedEl = resizeState.handleEl;
@@ -3642,6 +4156,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
       bodyResizeObserver = new ResizeObserver(() => {
         if (entry.mode === "maximized" || entry.mode === "fullscreen") {
           this.syncViewportSize(entry);
+        } else if (entry.mode === "normal") {
+          this.syncNormalBodyWidth(entry);
         }
       });
       bodyResizeObserver.observe(body);
@@ -3699,13 +4215,76 @@ export class ShadowClawX11Window extends ShadowClawElement {
     };
     this.updateEntryAudioButton(entry);
 
+    const usbHost = getSharedVmUsbHost();
+    const disposeUsbEffect = effect(() => {
+      usbHost.connected.get();
+      usbHost.ports.get();
+      this.updateEntryUsbButton(entry);
+    });
+    entry.usbEffectCleanup = () => {
+      disposeUsbEffect();
+    };
+    this.updateEntryUsbButton(entry);
+
+    const onUsbClick = () => {
+      entry.moreMenuController?.close({ restoreFocus: "none" });
+      this.toggleUsbPopover();
+    };
+    const onPillUsbClick = () => {
+      entry.kioskHandleController?.close({ restoreFocus: "none" });
+      this.toggleUsbPopover();
+    };
+
+    const btHost = getSharedVmBluetoothHost();
+    const disposeBtEffect = effect(() => {
+      btHost.connected.get();
+      btHost.scanning.get();
+      btHost.connectedIds.get();
+      this.updateEntryBluetoothButton(entry);
+    });
+    entry.bluetoothEffectCleanup = () => {
+      disposeBtEffect();
+    };
+    this.updateEntryBluetoothButton(entry);
+
+    const onBluetoothClick = () => {
+      entry.moreMenuController?.close({ restoreFocus: "none" });
+      this.toggleBluetoothPopover();
+    };
+    const onPillBluetoothClick = () => {
+      entry.kioskHandleController?.close({ restoreFocus: "none" });
+      this.toggleBluetoothPopover();
+    };
+
+    const serialHost = getSharedVmSerialHost();
+    const disposeSerialEffect = effect(() => {
+      serialHost.connected.get();
+      serialHost.ports.get();
+      this.updateEntrySerialButton(entry);
+    });
+    entry.serialEffectCleanup = () => {
+      disposeSerialEffect();
+    };
+    this.updateEntrySerialButton(entry);
+
+    const onSerialClick = () => {
+      entry.moreMenuController?.close({ restoreFocus: "none" });
+      this.toggleSerialPopover();
+    };
+    const onPillSerialClick = () => {
+      entry.kioskHandleController?.close({ restoreFocus: "none" });
+      this.toggleSerialPopover();
+    };
+
     const onImportClick = () => {
+      entry.moreMenuController?.close({ restoreFocus: "none" });
       if (this.dragAndDropConfig.enabled) {
         fileInput.click();
       }
     };
 
     const onAppsClick = () => {
+      entry.moreMenuController?.close({ restoreFocus: "none" });
       this.toggleLauncher();
     };
     const onPillAppsClick = () => {
@@ -3714,7 +4293,15 @@ export class ShadowClawX11Window extends ShadowClawElement {
     };
 
     const onKeyboardClick = () => {
+      entry.moreMenuController?.close({ restoreFocus: "none" });
       this.toggleEntryKeyboard(entry);
+    };
+    const onKeyboardKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === " " || ev.key === "Spacebar") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.toggleEntryKeyboard(entry, { keepFocus: true });
+      }
     };
 
     const onPillImportClick = () => {
@@ -3922,7 +4509,14 @@ export class ShadowClawX11Window extends ShadowClawElement {
     appsBtn.addEventListener("click", onAppsClick);
     pillAppsBtn.addEventListener("click", onPillAppsClick);
     keyboardBtn.addEventListener("click", onKeyboardClick);
+    keyboardBtn.addEventListener("keydown", onKeyboardKeyDown);
     pillKeyboardBtn.addEventListener("click", onPillKeyboardClick);
+    usbBtn.addEventListener("click", onUsbClick);
+    pillUsbBtn.addEventListener("click", onPillUsbClick);
+    bluetoothBtn.addEventListener("click", onBluetoothClick);
+    pillBluetoothBtn.addEventListener("click", onPillBluetoothClick);
+    serialBtn.addEventListener("click", onSerialClick);
+    pillSerialBtn.addEventListener("click", onPillSerialClick);
     fileInput.addEventListener("change", onFileInputChange);
     audioBtn.addEventListener("click", onAudioClick);
     pillAudioBtn.addEventListener("click", onAudioClick);
@@ -3968,8 +4562,17 @@ export class ShadowClawX11Window extends ShadowClawElement {
       }
       entry.inputProxy?.dispose();
       entry.osk?.dispose();
+      entry.moreMenuController?.dispose();
+      entry.moreMenuController = null;
+      entry.isManualResizing = false;
       entry.audioEffectCleanup?.();
       entry.audioEffectCleanup = null;
+      entry.usbEffectCleanup?.();
+      entry.usbEffectCleanup = null;
+      entry.bluetoothEffectCleanup?.();
+      entry.bluetoothEffectCleanup = null;
+      entry.serialEffectCleanup?.();
+      entry.serialEffectCleanup = null;
       if (initialSyncRaf && typeof cancelAnimationFrame === "function") {
         cancelAnimationFrame(initialSyncRaf);
         initialSyncRaf = 0;
@@ -4000,7 +4603,14 @@ export class ShadowClawX11Window extends ShadowClawElement {
       appsBtn.removeEventListener("click", onAppsClick);
       pillAppsBtn.removeEventListener("click", onPillAppsClick);
       keyboardBtn.removeEventListener("click", onKeyboardClick);
+      keyboardBtn.removeEventListener("keydown", onKeyboardKeyDown);
       pillKeyboardBtn.removeEventListener("click", onPillKeyboardClick);
+      usbBtn.removeEventListener("click", onUsbClick);
+      pillUsbBtn.removeEventListener("click", onPillUsbClick);
+      bluetoothBtn.removeEventListener("click", onBluetoothClick);
+      pillBluetoothBtn.removeEventListener("click", onPillBluetoothClick);
+      serialBtn.removeEventListener("click", onSerialClick);
+      pillSerialBtn.removeEventListener("click", onPillSerialClick);
       fileInput.removeEventListener("change", onFileInputChange);
       audioBtn.removeEventListener("click", onAudioClick);
       pillAudioBtn.removeEventListener("click", onAudioClick);
@@ -4052,6 +4662,8 @@ export class ShadowClawX11Window extends ShadowClawElement {
     openNonModalPopoverDialog(dialog);
     if (this.matchesKioskPrimary(entry)) {
       this.applyKioskStateToEntry(entry, true);
+    } else {
+      this.syncNormalBodyWidth(entry);
     }
     this.syncWindowServerPosition(entry);
     this.presenter?.focusWindow(info.id);
@@ -4059,6 +4671,9 @@ export class ShadowClawX11Window extends ShadowClawElement {
       initialSyncRaf = requestAnimationFrame(() => {
         initialSyncRaf = 0;
         if (this.dialogs.has(info.id)) {
+          if (entry.mode === "normal") {
+            this.syncNormalBodyWidth(entry);
+          }
           this.syncWindowServerPosition(entry);
         }
       });
@@ -4183,7 +4798,85 @@ export class ShadowClawX11Window extends ShadowClawElement {
     this.notifyWindowsChanged();
   }
 
+  private enqueuePointerMove(
+    windowId: number,
+    localX: number,
+    localY: number,
+  ): void {
+    if (!this.presenter) {
+      return;
+    }
+    if (!this.pointerMoveLeadingActive) {
+      this.pointerMoveLeadingActive = true;
+      this.presenter.handlePointerMove(windowId, localX, localY);
+      this.schedulePointerMoveReset();
+      return;
+    }
+    this.pendingPointerMove = { windowId, localX, localY };
+    if (this.pendingPointerMoveFrame === 0) {
+      this.schedulePointerMoveReset();
+    }
+  }
+
+  private schedulePointerMoveReset(): void {
+    if (this.pendingPointerMoveFrame !== 0) {
+      return;
+    }
+    const onFrame = () => {
+      this.pendingPointerMoveFrame = 0;
+      const pending = this.pendingPointerMove;
+      this.pendingPointerMove = null;
+      if (pending) {
+        this.presenter?.handlePointerMove(
+          pending.windowId,
+          pending.localX,
+          pending.localY,
+        );
+        this.pointerMoveLeadingActive = true;
+        this.schedulePointerMoveReset();
+      } else {
+        this.pointerMoveLeadingActive = false;
+      }
+    };
+    if (typeof requestAnimationFrame === "function") {
+      this.pendingPointerMoveIsTimeout = false;
+      this.pendingPointerMoveFrame = requestAnimationFrame(onFrame);
+    } else {
+      this.pendingPointerMoveIsTimeout = true;
+      this.pendingPointerMoveFrame = setTimeout(
+        onFrame,
+        16,
+      ) as unknown as number;
+    }
+  }
+
+  private flushPendingPointerMove(): void {
+    const pending = this.pendingPointerMove;
+    this.cancelPendingPointerMove();
+    if (pending) {
+      this.presenter?.handlePointerMove(
+        pending.windowId,
+        pending.localX,
+        pending.localY,
+      );
+    }
+  }
+
+  private cancelPendingPointerMove(): void {
+    this.pendingPointerMove = null;
+    this.pointerMoveLeadingActive = false;
+    if (this.pendingPointerMoveFrame !== 0) {
+      if (this.pendingPointerMoveIsTimeout) {
+        clearTimeout(this.pendingPointerMoveFrame);
+      } else if (typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(this.pendingPointerMoveFrame);
+      }
+      this.pendingPointerMoveFrame = 0;
+    }
+  }
+
   private teardownPresenter(): void {
+    this.cancelPendingPointerMove();
     this.teardownDocumentPointerTracking();
     this.windowBlurCleanup?.();
     this.windowBlurCleanup = null;

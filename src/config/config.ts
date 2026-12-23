@@ -241,6 +241,15 @@ export const DEFAULT_VM_UNKERNEL_DEBIAN_MIRROR = "";
 /** Default Sound Output forwarding state for WebVM (Unkernel + v86) */
 export const DEFAULT_VM_SOUND_ENABLED = true;
 
+/** Default WebUSB (`kwusb`) controller availability for Unkernel WebVM (no prompts on boot) */
+export const DEFAULT_VM_USB_ENABLED = true;
+
+/** Default Web Bluetooth (`kwbt`) controller availability for Unkernel WebVM (no prompts on boot) */
+export const DEFAULT_VM_BLUETOOTH_ENABLED = true;
+
+/** Default Web Serial (`kwserial`) controller availability for Unkernel WebVM (no prompts on boot) */
+export const DEFAULT_VM_SERIAL_ENABLED = true;
+
 /** Default X11 display forwarding state for Unkernel WebVM */
 export const DEFAULT_VM_X11_ENABLED = true;
 
@@ -1214,6 +1223,10 @@ export const CONFIG_KEYS = {
   VM_NETWORK_RELAY_URL: "vm_network_relay_url",
   VM_RECIPE_STATE: "vm_recipe_state",
   VM_SOUND_ENABLED: "vm_sound_enabled",
+  VM_BLUETOOTH_ENABLED: "vm_bluetooth_enabled",
+  VM_BLUETOOTH_SERVICES: "vm_bluetooth_services",
+  VM_SERIAL_ENABLED: "vm_serial_enabled",
+  VM_USB_ENABLED: "vm_usb_enabled",
   VM_UNKERNEL_ALPINE_MIRROR: "vm_unkernel_alpine_mirror",
   VM_UNKERNEL_ASSET_BASE_URL: "vm_unkernel_asset_base_url",
   VM_UNKERNEL_DATA_DISK_MODE: "vm_unkernel_data_disk_mode",

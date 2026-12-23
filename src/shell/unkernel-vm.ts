@@ -11,6 +11,7 @@ import {
 import {
   fetchCachedUnkernelResponse,
   isUnkernelAssetCacheAvailable,
+  loadCachedDistroBlockDevice,
   loadCachedUnkernelKernel,
   loadCachedUnkernelSdk,
 } from "./unkernel-asset-cache.js";
@@ -21,6 +22,33 @@ import {
   type UnkernelSoundSource,
 } from "./unkernel-audio-bridge.js";
 import type { VmAudioConnectionMeta } from "../utils/audio-pcm-stream.js";
+import {
+  attachUnkernelSerialBridge,
+  type UnkernelSerialBridgeHandle,
+  type UnkernelSerialHost,
+} from "./unkernel-serial-bridge.js";
+import type { VmSerialConnectionMeta } from "../utils/vm-serial-host.js";
+import {
+  attachUnkernelBluetoothBridge,
+  type UnkernelBluetoothBridgeHandle,
+  type UnkernelBluetoothHost,
+  type UnkernelGattCentralLike,
+  type UnkernelVirtualLeControllerLike,
+} from "./unkernel-bluetooth-bridge.js";
+import type {
+  VmBtConnectionMeta,
+  VmBtGattErrorKind,
+} from "../utils/vm-bluetooth-host.js";
+import {
+  attachUnkernelUsbBridge,
+  type UnkernelUsbBridgeHandle,
+  type UnkernelUsbHost,
+} from "./unkernel-usb-bridge.js";
+import type {
+  VmUsbBackendLike,
+  VmUsbConnectionMeta,
+  VmUsbDeviceKey,
+} from "../utils/vm-usb-host.js";
 import {
   DEFAULT_X11_VSOCK_PORT,
   attachUnkernelX11Bridge,
@@ -159,6 +187,9 @@ export interface UnkernelKernelInstance {
   readonly exited: Promise<unknown>;
   readonly distro?: { name?: string };
   readonly vsock?: UnkernelVsockHost;
+  readonly usb?: UnkernelUsbHost;
+  readonly bluetooth?: UnkernelBluetoothHost;
+  readonly serial?: UnkernelSerialHost;
   exec(
     file: string,
     args?: readonly string[],
@@ -212,6 +243,14 @@ export interface UnkernelWebSdk {
     routes: Record<string, unknown>,
     opts?: { log?: (msg: string) => void },
   ) => unknown;
+  openWebUsbByKey?: (
+    key: VmUsbDeviceKey,
+  ) => Promise<VmUsbBackendLike | undefined>;
+  VirtualLeController?: new (opts: {
+    central: UnkernelGattCentralLike;
+    label?: string;
+  }) => UnkernelVirtualLeControllerLike;
+  GattError?: new (kind: VmBtGattErrorKind, message?: string) => Error;
   createKernel(opts: {
     kernel: string | Response | Uint8Array | WebAssembly.Module;
     distro: string | UnkernelBlockDevice;
@@ -220,6 +259,9 @@ export interface UnkernelWebSdk {
     net?: unknown;
     sound?: UnkernelSoundSink | boolean;
     soundIn?: UnkernelSoundSource | boolean;
+    usb?: boolean | { ports?: number };
+    bluetooth?: boolean;
+    serial?: boolean | { ports?: number };
     memoryMiB?: number;
     onOutput?: (chunk: Uint8Array) => void;
   }): Promise<UnkernelKernelInstance>;
@@ -252,6 +294,7 @@ export interface UnkernelAdapterOptions {
     baseUrl: string,
   ) => Promise<UnkernelNetCapabilities | null>;
   memoryMiB?: UnkernelMemorySetting;
+  minMemoryMiB?: number;
   dataDiskMode?: UnkernelDataDiskMode;
   dataDiskSizeGiB?: number;
   diskNamespace?: string;
@@ -270,6 +313,15 @@ export interface UnkernelAdapterOptions {
   onX11Connection?: (port: MessagePort, meta: VMX11ConnectionMeta) => void;
   soundEnabled?: boolean;
   onAudioConnection?: (port: MessagePort, meta: VmAudioConnectionMeta) => void;
+  usbEnabled?: boolean;
+  onUsbConnection?: (port: MessagePort, meta: VmUsbConnectionMeta) => void;
+  bluetoothEnabled?: boolean;
+  onBluetoothConnection?: (port: MessagePort, meta: VmBtConnectionMeta) => void;
+  serialEnabled?: boolean;
+  onSerialConnection?: (
+    port: MessagePort,
+    meta: VmSerialConnectionMeta,
+  ) => void;
   loadSdk?: (url: string) => Promise<UnkernelWebSdk>;
   loadKernel?: (
     url: string,
@@ -640,22 +692,32 @@ export function normalizeUnkernelMemoryMiB(
 export function resolveUnkernelMemoryMiB(
   setting: UnkernelMemorySetting | unknown,
   sdk?: Pick<UnkernelWebSdk, "autoMemoryMiB">,
+  options?: { minMemoryMiB?: number },
 ): number {
   const normalized = normalizeUnkernelMemoryMiB(setting);
   if (normalized !== "auto") {
     return normalized;
   }
+  let resolved = DEFAULT_UNKERNEL_MEMORY_MIB;
   if (typeof sdk?.autoMemoryMiB === "function") {
     try {
       const auto = sdk.autoMemoryMiB();
       if (auto && Number.isFinite(auto.mib) && auto.mib >= MIN_MEMORY_MIB) {
-        return Math.min(Math.floor(auto.mib), MAX_MEMORY_MIB);
+        resolved = Math.min(Math.floor(auto.mib), MAX_MEMORY_MIB);
       }
     } catch {
       /* ignore autoMemoryMiB failures */
     }
   }
-  return DEFAULT_UNKERNEL_MEMORY_MIB;
+  const minFloor = options?.minMemoryMiB;
+  if (
+    typeof minFloor === "number" &&
+    Number.isFinite(minFloor) &&
+    minFloor >= MIN_MEMORY_MIB
+  ) {
+    resolved = Math.max(resolved, Math.floor(minFloor));
+  }
+  return Math.min(resolved, MAX_MEMORY_MIB);
 }
 
 export async function acquireUnkernelDataDiskLock(
@@ -1720,6 +1782,10 @@ export class UnkernelWorkspaceBridge {
   #activeGroupId: string | null = null;
   #observedFilesByGroup = new Map<string, Set<string>>();
   #syncedDigestsByGroup = new Map<string, Map<string, string>>();
+  #hostFileStatsByGroup = new Map<
+    string,
+    Map<string, { lastModified: number; size: number }>
+  >();
   #dirtyGuestPaths = new Set<string>();
   #removedGuestPaths = new Set<string>();
   #suppressAutoSyncDepth = 0;
@@ -1775,6 +1841,17 @@ export class UnkernelWorkspaceBridge {
     return digests;
   }
 
+  #getOrCreateHostFileStats(
+    groupId: string,
+  ): Map<string, { lastModified: number; size: number }> {
+    let stats = this.#hostFileStatsByGroup.get(groupId);
+    if (!stats) {
+      stats = new Map();
+      this.#hostFileStatsByGroup.set(groupId, stats);
+    }
+    return stats;
+  }
+
   /**
    * Ensure the 9p mount holds only files from `context.groupId`.
    */
@@ -1785,6 +1862,7 @@ export class UnkernelWorkspaceBridge {
       });
       this.#dirtyGuestPaths.clear();
       this.#removedGuestPaths.clear();
+      this.#hostFileStatsByGroup.delete(this.#activeGroupId);
     }
     this.#activeGroupId = groupId;
   }
@@ -1794,6 +1872,7 @@ export class UnkernelWorkspaceBridge {
       this.resetForGroup(context.groupId);
       const workspaceDir = await getGroupDir(context.db, context.groupId);
       const digests = this.#getOrCreateDigests(context.groupId);
+      const hostStats = this.#getOrCreateHostFileStats(context.groupId);
 
       const hostFiles: string[] = [];
       await this.#collectHostFiles(workspaceDir, "", hostFiles);
@@ -1819,31 +1898,61 @@ export class UnkernelWorkspaceBridge {
           this.memoryFs.rm(toGuestPath(relPath), { force: true });
         });
         digests.delete(relPath);
+        hostStats.delete(relPath);
         this.#removedGuestPaths.delete(relPath);
       }
 
       // Copy new or modified OPFS files into MemoryFs.
       for (const relPath of hostFiles) {
-        let hostBytes: Uint8Array | null = null;
+        const guestPath = toGuestPath(relPath);
+        const existingStat = this.memoryFs.stat(guestPath);
+        let file: {
+          lastModified?: number;
+          size?: number;
+          arrayBuffer: () => Promise<ArrayBuffer>;
+        };
         try {
-          hostBytes = await this.#readHostFileBytes(workspaceDir, relPath);
+          file = await this.#getHostFile(workspaceDir, relPath);
         } catch (err) {
           if (isMissingFileError(err)) {
+            hostStats.delete(relPath);
             continue;
           }
           throw err;
         }
-        if (!hostBytes) {
+
+        const hasFiniteMeta =
+          typeof file.lastModified === "number" &&
+          Number.isFinite(file.lastModified) &&
+          typeof file.size === "number" &&
+          Number.isFinite(file.size);
+        const prevStat = hostStats.get(relPath);
+        if (
+          hasFiniteMeta &&
+          prevStat &&
+          prevStat.lastModified === file.lastModified &&
+          prevStat.size === file.size &&
+          existingStat?.type === "file" &&
+          (existingStat.size === undefined ||
+            existingStat.size === file.size) &&
+          !this.#dirtyGuestPaths.has(relPath) &&
+          !this.#removedGuestPaths.has(relPath)
+        ) {
           continue;
         }
 
+        const hostBytes = new Uint8Array(await file.arrayBuffer());
         const hostDigest = fingerprintWorkspaceBytes(hostBytes);
-        const guestPath = toGuestPath(relPath);
-        const existingStat = this.memoryFs.stat(guestPath);
         if (existingStat?.type === "file") {
           const existingBytes = this.memoryFs.readFile(guestPath);
           if (byteArraysEqual(existingBytes, hostBytes)) {
             digests.set(relPath, hostDigest);
+            if (hasFiniteMeta) {
+              hostStats.set(relPath, {
+                lastModified: file.lastModified!,
+                size: file.size!,
+              });
+            }
             this.#dirtyGuestPaths.delete(relPath);
             this.#removedGuestPaths.delete(relPath);
             continue;
@@ -1855,6 +1964,14 @@ export class UnkernelWorkspaceBridge {
           this.memoryFs.writeFile(guestPath, hostBytes);
         });
         digests.set(relPath, hostDigest);
+        if (hasFiniteMeta) {
+          hostStats.set(relPath, {
+            lastModified: file.lastModified!,
+            size: file.size!,
+          });
+        } else {
+          hostStats.delete(relPath);
+        }
         this.#dirtyGuestPaths.delete(relPath);
         this.#removedGuestPaths.delete(relPath);
         this.#lastHostMutationAt = Date.now();
@@ -1971,6 +2088,7 @@ export class UnkernelWorkspaceBridge {
         } else {
           await this.#writeHostFileBytes(workspaceDir, relPath, guestBytes);
           digests.set(relPath, guestDigest);
+          this.#hostFileStatsByGroup.get(context.groupId)?.delete(relPath);
           didMutate = true;
         }
 
@@ -2001,6 +2119,7 @@ export class UnkernelWorkspaceBridge {
       }
       await this.#deleteHostFile(workspaceDir, relPath);
       digests.delete(relPath);
+      this.#hostFileStatsByGroup.get(context.groupId)?.delete(relPath);
       didMutate = true;
     }
 
@@ -2035,6 +2154,7 @@ export class UnkernelWorkspaceBridge {
 
       await this.#writeHostFileBytes(workspaceDir, relPath, guestBytes);
       digests.set(relPath, guestDigest);
+      this.#hostFileStatsByGroup.get(context.groupId)?.delete(relPath);
       didMutate = true;
     }
 
@@ -2102,12 +2222,14 @@ export class UnkernelWorkspaceBridge {
         if (normalized) {
           this.#dirtyGuestPaths.delete(normalized);
           this.#removedGuestPaths.add(normalized);
+          this.#hostFileStatsByGroup.get(context.groupId)?.delete(normalized);
           recorded = true;
         }
       } else if (change.type === "rename") {
         if (normalized) {
           this.#dirtyGuestPaths.delete(normalized);
           this.#removedGuestPaths.add(normalized);
+          this.#hostFileStatsByGroup.get(context.groupId)?.delete(normalized);
           recorded = true;
         }
         if (change.to) {
@@ -2117,12 +2239,16 @@ export class UnkernelWorkspaceBridge {
           if (normalizedTo) {
             this.#removedGuestPaths.delete(normalizedTo);
             this.#dirtyGuestPaths.add(normalizedTo);
+            this.#hostFileStatsByGroup
+              .get(context.groupId)
+              ?.delete(normalizedTo);
             recorded = true;
           }
         }
       } else if (normalized) {
         this.#removedGuestPaths.delete(normalized);
         this.#dirtyGuestPaths.add(normalized);
+        this.#hostFileStatsByGroup.get(context.groupId)?.delete(normalized);
         recorded = true;
       }
 
@@ -2249,6 +2375,7 @@ export class UnkernelWorkspaceBridge {
           if (workspaceDir && digests && observed) {
             await this.#writeHostFileBytes(workspaceDir, relPath, file.bytes);
             digests.set(relPath, fingerprintWorkspaceBytes(file.bytes));
+            this.#hostFileStatsByGroup.get(options.groupId!)?.delete(relPath);
             observed.add(relPath);
             this.#dirtyGuestPaths.delete(relPath);
             this.#removedGuestPaths.delete(relPath);
@@ -2346,10 +2473,14 @@ export class UnkernelWorkspaceBridge {
     }
   }
 
-  async #readHostFileBytes(
+  async #getHostFile(
     workspaceDir: FileSystemDirectoryHandle,
     relPath: string,
-  ): Promise<Uint8Array | null> {
+  ): Promise<{
+    lastModified?: number;
+    size?: number;
+    arrayBuffer: () => Promise<ArrayBuffer>;
+  }> {
     const normalized = normalizeWorkspaceRelPath(relPath);
     if (!normalized) {
       throw new Error(`Invalid workspace path: ${relPath}`);
@@ -2363,7 +2494,14 @@ export class UnkernelWorkspaceBridge {
     }
 
     const fileHandle = await dir.getFileHandle(filename);
-    const file = await fileHandle.getFile();
+    return fileHandle.getFile();
+  }
+
+  async #readHostFileBytes(
+    workspaceDir: FileSystemDirectoryHandle,
+    relPath: string,
+  ): Promise<Uint8Array | null> {
+    const file = await this.#getHostFile(workspaceDir, relPath);
     return new Uint8Array(await file.arrayBuffer());
   }
 
@@ -2480,18 +2618,23 @@ export async function fetchDistroBlockDevice(
   url: string,
   fetchImpl: typeof fetch = globalThis.fetch,
 ): Promise<UnkernelBlockDevice> {
-  const response =
-    fetchImpl === globalThis.fetch && isUnkernelAssetCacheAvailable()
+  const useCache =
+    fetchImpl === globalThis.fetch && isUnkernelAssetCacheAvailable();
+  const buildDevice = async () => {
+    const response = useCache
       ? await fetchCachedUnkernelResponse(url, { fetchImpl })
       : await fetchImpl(url);
-  if (!response.ok) {
-    throw new Error(
-      `Failed to fetch distro image from ${url}: HTTP ${response.status}`,
-    );
-  }
-
-  const buffer = await response.arrayBuffer();
-  return createMemoryBlockDevice(new Uint8Array(buffer), url);
+    if (!response.ok) {
+      throw new Error(
+        `Failed to fetch distro image from ${url}: HTTP ${response.status}`,
+      );
+    }
+    const buffer = await response.arrayBuffer();
+    return createMemoryBlockDevice(new Uint8Array(buffer), url);
+  };
+  return useCache
+    ? loadCachedDistroBlockDevice(url, buildDevice)
+    : buildDevice();
 }
 
 async function defaultLoadSdk(url: string): Promise<UnkernelWebSdk> {
@@ -2611,7 +2754,9 @@ export async function createUnkernelVM(
   });
   const net = resolvedNet.net;
 
-  const resolvedMemoryMiB = resolveUnkernelMemoryMiB(options.memoryMiB, sdk);
+  const resolvedMemoryMiB = resolveUnkernelMemoryMiB(options.memoryMiB, sdk, {
+    minMemoryMiB: options.minMemoryMiB,
+  });
   const resolvedDisk = await resolveUnkernelDataDiskSpec({
     mode: options.dataDiskMode,
     sizeGiB: options.dataDiskSizeGiB,
@@ -2667,8 +2812,24 @@ export async function createUnkernelVM(
       ? createUnkernelAudioBridge(options.onAudioConnection)
       : null;
 
+  const usbEnabled = options.usbEnabled !== false;
+  const enableUsbController = Boolean(usbEnabled && options.onUsbConnection);
+
+  const bluetoothEnabled = options.bluetoothEnabled !== false;
+  const enableBluetoothController = Boolean(
+    bluetoothEnabled && options.onBluetoothConnection,
+  );
+
+  const serialEnabled = options.serialEnabled !== false;
+  const enableSerialController = Boolean(
+    serialEnabled && options.onSerialConnection,
+  );
+
   let kernel: UnkernelKernelInstance;
   let x11Bridge: UnkernelX11BridgeHandle | null = null;
+  let usbBridge: UnkernelUsbBridgeHandle | null = null;
+  let bluetoothBridge: UnkernelBluetoothBridgeHandle | null = null;
+  let serialBridge: UnkernelSerialBridgeHandle | null = null;
   try {
     kernel = await sdk.createKernel({
       kernel: kernelSource,
@@ -2679,6 +2840,9 @@ export async function createUnkernelVM(
       ...(audioBridge
         ? { sound: audioBridge.soundSink, soundIn: audioBridge.soundSource }
         : {}),
+      ...(enableUsbController ? { usb: true } : {}),
+      ...(enableBluetoothController ? { bluetooth: true } : {}),
+      ...(enableSerialController ? { serial: true } : {}),
       memoryMiB: resolvedMemoryMiB,
       onOutput: bootOutputForwarder
         ? (chunk) => bootOutputForwarder.push(chunk)
@@ -2692,6 +2856,23 @@ export async function createUnkernelVM(
     throw err;
   }
 
+  if (enableUsbController && options.onUsbConnection) {
+    usbBridge = attachUnkernelUsbBridge(kernel, sdk, options.onUsbConnection);
+  }
+  if (enableBluetoothController && options.onBluetoothConnection) {
+    bluetoothBridge = attachUnkernelBluetoothBridge(
+      kernel,
+      sdk,
+      options.onBluetoothConnection,
+    );
+  }
+  if (enableSerialController && options.onSerialConnection) {
+    serialBridge = attachUnkernelSerialBridge(
+      kernel,
+      options.onSerialConnection,
+    );
+  }
+
   const x11Enabled = options.x11Enabled !== false;
   const x11Transport = normalizeX11Transport(options.x11Transport);
   const guestEnv: Record<string, string> = x11Enabled
@@ -2700,6 +2881,7 @@ export async function createUnkernelVM(
         DISPLAY: getX11DisplayForTransport(x11Transport),
         GSK_RENDERER: "cairo",
         GDK_CORE_DEVICE_EVENTS: "1",
+        NO_AT_BRIDGE: "1",
       }
     : GUEST_DEFAULT_ENV;
 
@@ -2740,24 +2922,30 @@ export async function createUnkernelVM(
         );
       }
 
+      const postReadyTasks: Promise<void>[] = [];
+
       if (x11Enabled) {
-        try {
-          const setupCmd = buildX11GuestBootSetupCmd(
-            options.x11Port ?? DEFAULT_X11_VSOCK_PORT,
-            x11Transport,
-          );
-          await kernel.exec("/bin/sh", ["-c", setupCmd], {
-            cwd: WORKSPACE_MOUNT_PATH,
-            env: GUEST_DEFAULT_ENV,
-            encoding: "utf8",
-            signal: readyAbort.signal,
-          });
-        } catch (x11Err) {
-          console.warn(
-            "[WebVM:unkernel] Failed to set up guest X11 helper:",
-            x11Err,
-          );
-        }
+        postReadyTasks.push(
+          (async () => {
+            try {
+              const setupCmd = buildX11GuestBootSetupCmd(
+                options.x11Port ?? DEFAULT_X11_VSOCK_PORT,
+                x11Transport,
+              );
+              await kernel.exec("/bin/sh", ["-c", setupCmd], {
+                cwd: WORKSPACE_MOUNT_PATH,
+                env: GUEST_DEFAULT_ENV,
+                encoding: "utf8",
+                signal: readyAbort.signal,
+              });
+            } catch (x11Err) {
+              console.warn(
+                "[WebVM:unkernel] Failed to set up guest X11 helper:",
+                x11Err,
+              );
+            }
+          })(),
+        );
       }
 
       if (
@@ -2777,43 +2965,54 @@ export async function createUnkernelVM(
                 }
               : null;
         if (rewriteSpec) {
-          try {
-            const rewrite = await kernel.exec(
-              "/bin/sh",
-              ["-c", rewriteSpec.cmd],
-              {
-                cwd: WORKSPACE_MOUNT_PATH,
-                env: GUEST_DEFAULT_ENV,
-                encoding: "utf8",
-                signal: readyAbort.signal,
-              },
-            );
-            if (rewrite.exitCode !== 0) {
-              console.warn(
-                `[WebVM:unkernel] Failed to rewrite ${rewriteSpec.target} for fetchRoutes:`,
-                (rewrite.stderr || rewrite.stdout || "").trim(),
-              );
-            } else if (
-              resolvedDisk.activeMode === "persistent" &&
-              typeof kernel.sync === "function" &&
-              /(?:^|\n)changed(?:\r?\n|$)/.test(rewrite.stdout || "")
-            ) {
+          postReadyTasks.push(
+            (async () => {
               try {
-                await kernel.sync({ timeout: DATA_DISK_SYNC_TIMEOUT_MS });
-              } catch {
-                /* non-fatal if persistent disk sync fails during boot */
+                const rewrite = await kernel.exec(
+                  "/bin/sh",
+                  ["-c", rewriteSpec.cmd],
+                  {
+                    cwd: WORKSPACE_MOUNT_PATH,
+                    env: GUEST_DEFAULT_ENV,
+                    encoding: "utf8",
+                    signal: readyAbort.signal,
+                  },
+                );
+                if (rewrite.exitCode !== 0) {
+                  console.warn(
+                    `[WebVM:unkernel] Failed to rewrite ${rewriteSpec.target} for fetchRoutes:`,
+                    (rewrite.stderr || rewrite.stdout || "").trim(),
+                  );
+                } else if (
+                  resolvedDisk.activeMode === "persistent" &&
+                  typeof kernel.sync === "function" &&
+                  /(?:^|\n)changed(?:\r?\n|$)/.test(rewrite.stdout || "")
+                ) {
+                  try {
+                    await kernel.sync({ timeout: DATA_DISK_SYNC_TIMEOUT_MS });
+                  } catch {
+                    /* non-fatal if persistent disk sync fails during boot */
+                  }
+                }
+              } catch (rewriteErr) {
+                console.warn(
+                  `[WebVM:unkernel] Error configuring ${rewriteSpec.target} for fetchRoutes:`,
+                  rewriteErr,
+                );
               }
-            }
-          } catch (rewriteErr) {
-            console.warn(
-              `[WebVM:unkernel] Error configuring ${rewriteSpec.target} for fetchRoutes:`,
-              rewriteErr,
-            );
-          }
+            })(),
+          );
         }
+      }
+
+      if (postReadyTasks.length > 0) {
+        await Promise.all(postReadyTasks);
       }
     } catch (err) {
       await x11Bridge?.dispose().catch(() => {});
+      serialBridge?.dispose();
+      bluetoothBridge?.dispose();
+      usbBridge?.dispose();
       audioBridge?.dispose();
       bridge.dispose();
       try {
@@ -3238,6 +3437,9 @@ export async function createUnkernelVM(
       activePtyClose = null;
 
       await x11Bridge?.dispose().catch(() => {});
+      serialBridge?.dispose();
+      bluetoothBridge?.dispose();
+      usbBridge?.dispose();
       audioBridge?.dispose();
       bridge.dispose();
 

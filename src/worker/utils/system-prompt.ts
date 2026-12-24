@@ -86,6 +86,8 @@ export function buildSystemPrompt(
     "email_read_messages",
     "integration_read_messages",
     "manage_email",
+    "bluesky_get_thread",
+    "manage_bluesky",
     "remote_mcp_call_tool",
   ]);
   const hasUntrustedContentTools = defs.some((t) =>
@@ -215,6 +217,16 @@ export function buildSystemPrompt(
     if (has("manage_email") && !has("email_read_messages")) {
       strategyLines.push(
         "- If email_read_messages is not available, use manage_email with action=read_messages to retrieve recent IMAP email, action=send_message (supports attachments), action=download_attachments for inbound files, and action=mark_as_read/mark_as_unread/delete_messages (with message_uids) to manage inbox state.",
+      );
+    }
+
+    if (
+      has("manage_bluesky") ||
+      has("bluesky_create_post") ||
+      has("bluesky_get_thread")
+    ) {
+      strategyLines.push(
+        "- For Bluesky (AT Protocol): use bluesky_get_thread or manage_bluesky action=get_thread/get_feed/get_profile for public AppView reads without auth; use bluesky_create_post or manage_bluesky action=create_post/publish_document/list_notifications for authenticated PDS actions (never print or echo app passwords or JWTs).",
       );
     }
 

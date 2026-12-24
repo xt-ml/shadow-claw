@@ -215,4 +215,38 @@ describe("buildHtmlPageSrcdoc", () => {
     expect(html).not.toContain("/files/main/?kiosk=1");
     expect(html).not.toContain("/files/br%3Amain/?kiosk=1");
   });
+
+  it("injects bluesky-thread import only when Bluesky is enabled in site config", async () => {
+    const content =
+      '<shadow-claw-bluesky-thread uri="at://did:plc:ewvi7nxzyoun6zhxrhs64oiz/app.bsky.feed.post/3abc"></shadow-claw-bluesky-thread>';
+
+    const disabledHtml = await buildHtmlPageSrcdoc({
+      content,
+      filePath: "index.html",
+      groupId: "main",
+      origin: "https://infinitym.ca",
+    });
+    expect(disabledHtml).not.toContain(
+      'import("shadow-claw/components/shadow-claw-bluesky-thread")',
+    );
+
+    const script = document.createElement("script");
+    script.id = "shadow-claw-site-config";
+    script.type = "application/json";
+    script.textContent = JSON.stringify({ bluesky: { enabled: true } });
+    document.head.appendChild(script);
+
+    const enabledHtml = await buildHtmlPageSrcdoc({
+      content,
+      filePath: "index.html",
+      groupId: "main",
+      origin: "https://infinitym.ca",
+    });
+    expect(enabledHtml).toContain(
+      'import("shadow-claw/components/shadow-claw-bluesky-thread")',
+    );
+    expect(enabledHtml).toContain(
+      '"shadow-claw/components/shadow-claw-bluesky-thread":"https://infinitym.ca/lib/components/shadow-claw-bluesky-thread.js"',
+    );
+  });
 });

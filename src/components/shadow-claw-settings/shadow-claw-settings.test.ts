@@ -69,6 +69,23 @@ jest.unstable_mockModule(
 );
 
 jest.unstable_mockModule(
+  "../settings/shadow-claw-bluesky/shadow-claw-bluesky.js",
+  () => {
+    class MockBluesky extends HTMLElement {
+      render = jest.fn();
+      constructor() {
+        super();
+        this.attachShadow({ mode: "open" });
+      }
+    }
+
+    customElements.define("shadow-claw-bluesky", MockBluesky);
+
+    return { ShadowClawBluesky: MockBluesky };
+  },
+);
+
+jest.unstable_mockModule(
   "../settings/shadow-claw-storage/shadow-claw-storage.js",
   () => {
     class MockStorage extends HTMLElement {
@@ -348,6 +365,7 @@ describe("shadow-claw-settings", () => {
     const integrations = el.shadowRoot?.querySelector(
       "shadow-claw-integrations",
     );
+    const bluesky = el.shadowRoot?.querySelector("shadow-claw-bluesky");
 
     const remoteMcp = el.shadowRoot?.querySelector("shadow-claw-mcp-remote");
     const llm = el.shadowRoot?.querySelector("shadow-claw-llm");
@@ -358,6 +376,7 @@ describe("shadow-claw-settings", () => {
 
     expect(accounts).not.toBeNull();
     expect(integrations).not.toBeNull();
+    expect(bluesky).not.toBeNull();
     expect(remoteMcp).not.toBeNull();
     expect(llm).not.toBeNull();
     expect(networking).not.toBeNull();

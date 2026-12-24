@@ -120,7 +120,20 @@ async function saveConnections(
   db: ShadowClawDatabase,
   records: EmailConnectionRecord[],
 ): Promise<void> {
-  await setConfig(db, CONFIG_KEYS.INTEGRATION_CONNECTIONS, records);
+  const raw = await getConfig(db, CONFIG_KEYS.INTEGRATION_CONNECTIONS);
+  const preservedOtherRecords = Array.isArray(raw)
+    ? raw.filter(
+        (item) =>
+          !item ||
+          typeof item !== "object" ||
+          !getEmailPluginManifest(String((item as any).pluginId || "")),
+      )
+    : [];
+
+  await setConfig(db, CONFIG_KEYS.INTEGRATION_CONNECTIONS, [
+    ...preservedOtherRecords,
+    ...records,
+  ]);
 }
 
 export async function listEmailConnections(

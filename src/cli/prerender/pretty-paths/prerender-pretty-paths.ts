@@ -42,6 +42,12 @@ import {
   resolveCanonicalUrl,
 } from "../../../utils/seo.js";
 import { resolveThemeStylesheetHref } from "../../../ui/iframe-theme.js";
+import {
+  extractBlueskyPostRefFromFrontmatter,
+  extractSiteStandardDocumentUri,
+  isBlueskySiteEnabled,
+  normalizeBlueskySiteConfig,
+} from "../../../utils/bluesky-config.js";
 import { patchBaseHref, resolveSiteBasePath } from "../../site-config/apply.js";
 
 export { injectStaticRoutingScript };
@@ -493,11 +499,39 @@ export async function prerenderPrettyPaths(
       .map((s: any) => (typeof s === "string" ? s : s?.src))
       .filter(Boolean);
 
-    const rendered = await renderPageHtml(
+    const renderedRaw = await renderPageHtml(
       matchedPage.content || "",
       matchedPage.displayPath,
       { approvedScripts },
     );
+
+    const blueskyEnabled = isBlueskySiteEnabled(siteConfig);
+    const normalizedBluesky = blueskyEnabled
+      ? normalizeBlueskySiteConfig(siteConfig?.bluesky, {
+          envDid: process.env.BLUESKY_DID,
+          envHandle: process.env.BLUESKY_HANDLE,
+          envPdsUrl: process.env.BLUESKY_PDS_URL,
+          envAppViewUrl: process.env.BLUESKY_APPVIEW_URL,
+        })
+      : null;
+
+    let rendered = renderedRaw;
+    if (
+      normalizedBluesky?.comments.enabled &&
+      normalizedBluesky.comments.autoAppend &&
+      !rendered.includes("<shadow-claw-bluesky-thread")
+    ) {
+      const bskyRef = extractBlueskyPostRefFromFrontmatter(parsed.data);
+      const threadTarget = bskyRef.uri || bskyRef.url;
+      if (threadTarget && !bskyRef.disabled) {
+        const escapedTarget = threadTarget
+          .replace(/&/g, "&amp;")
+          .replace(/"/g, "&quot;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;");
+        rendered = `${rendered}\n<shadow-claw-bluesky-thread uri="${escapedTarget}"></shadow-claw-bluesky-thread>`;
+      }
+    }
 
     const themeStylesheet = siteConfig?.theme?.stylesheet;
     let normalizedThemeHref = "";
@@ -610,13 +644,28 @@ export async function prerenderPrettyPaths(
       prettyPath: routeDef.prettyPath,
     });
 
-    const htmlWithSeo = patchHtmlHeadMetadata(htmlWithManifest, {
+    let htmlWithSeo = patchHtmlHeadMetadata(htmlWithManifest, {
       title: formattedTitle,
       description: pageDescription,
       canonicalUrl,
       siteTitle: siteConfig?.site?.title || "ShadowClaw",
       type: isHome ? "website" : "article",
     });
+
+    if (blueskyEnabled) {
+      const docUri = extractSiteStandardDocumentUri(parsed.data);
+      if (docUri && !htmlWithSeo.includes('rel="site.standard.document"')) {
+        const escapedDocUri = docUri
+          .replace(/&/g, "&amp;")
+          .replace(/"/g, "&quot;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;");
+        htmlWithSeo = insertBeforeClosingHead(
+          htmlWithSeo,
+          `  <link rel="site.standard.document" href="${escapedDocUri}" />`,
+        );
+      }
+    }
 
     const rawScripts = siteConfig?.customElements?.scripts || [];
     const resolvedScripts = resolvePageScriptDependencies(

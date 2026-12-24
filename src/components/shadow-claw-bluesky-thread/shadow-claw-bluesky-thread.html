@@ -1,0 +1,29 @@
+<template>
+  <section class="bsky-thread" aria-label="Bluesky discussion thread">
+    <header class="bsky-thread__header">
+      <div class="bsky-thread__title-group">
+        <h3 class="bsky-thread__heading" data-region="heading">
+          Discussion on Bluesky
+        </h3>
+        <div class="bsky-thread__stats" data-region="stats" hidden></div>
+      </div>
+      <a
+        class="bsky-thread__cta"
+        data-region="reply-link"
+        target="_blank"
+        rel="noopener noreferrer"
+        hidden
+      >
+        Reply on Bluesky ↗
+      </a>
+    </header>
+
+    <div
+      class="bsky-thread__status"
+      data-region="status"
+      role="status"
+      hidden
+    ></div>
+    <div class="bsky-thread__list" data-region="replies"></div>
+  </section>
+</template>

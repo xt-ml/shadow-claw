@@ -453,6 +453,16 @@ Static deployments can also boot directly into an Alpine Linux X11 GUI or termin
 
 ---
 
+## Bluesky (AT Protocol) Identity & Comments (Optional)
+
+Static deployments can opt into Bluesky custom-domain handle verification and client-side discussion threads by setting `bluesky.enabled: true` in `shadow-claw.config.json`:
+
+- Supply `bluesky.did` in config, pass `BLUESKY_DID=did:plc:...` in the GitHub Actions build env, or ship a static `.well-known/atproto-did` file (auto-detected and surfaced in `#shadow-claw-site-config`).
+- Set `comments.enabled: true` and `comments.autoAppend: true`, then add `blueskyUri: "at://did:plc:.../app.bsky.feed.post/<rkey>"` to post frontmatter to render `<shadow-claw-bluesky-thread>` replies beneath static posts.
+- See [docs/guides/bluesky-integration.md](bluesky-integration.md) for full configuration and `.htaccess` MIME type guidance.
+
+---
+
 ## Template repository
 
 A ready-to-fork starter template is available in the [`shadow-claw-template`](https://github.com/xt-ml/shadow-claw-template) repository. It contains the workflow, sample `pages/main/index.html`, `pages/main/~/content/about.md`, root-level `shadow-claw.config.json`, sample `.well-known/recipes/xeyes.recipe.json`, and `pages/routes.json`.

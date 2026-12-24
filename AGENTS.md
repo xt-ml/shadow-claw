@@ -14,48 +14,49 @@ The project uses a **Rolldown build pipeline** to bundle the application.
 
 ShadowClaw has been significantly deduplicated. Instead of a massive `AGENTS.md` file, subsystem documentation now lives in `docs/`. **You must read the relevant files before modifying subsystems:**
 
-| Subsystem / Topic             | Relevant Documentation                                                                               |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Architecture & Data Flow      | [docs/architecture/overview.md](docs/architecture/overview.md)                                       |
-| Orchestrator & State          | [docs/architecture/orchestrator.md](docs/architecture/orchestrator.md)                               |
-| Worker Protocol (LLM / Tools) | [docs/architecture/worker-protocol.md](docs/architecture/worker-protocol.md)                         |
-| Storage (IndexedDB / OPFS)    | [docs/architecture/storage.md](docs/architecture/storage.md)                                         |
-| Token / Context Management    | [docs/architecture/context-management.md](docs/architecture/context-management.md)                   |
-| Streaming (SSE / UI)          | [docs/architecture/streaming.md](docs/architecture/streaming.md)                                     |
-| Accounts & Credentials        | [docs/subsystems/accounts.md](docs/subsystems/accounts.md)                                           |
-| Agent Skills                  | [docs/subsystems/skills.md](docs/subsystems/skills.md)                                               |
-| Attachment Capabilities       | [docs/subsystems/attachment-capabilities.md](docs/subsystems/attachment-capabilities.md)             |
-| A2UI Interactive Surfaces     | [docs/subsystems/a2ui.md](docs/subsystems/a2ui.md)                                                   |
-| A2UI v1.0 Wire & Transports   | [docs/decisions/a2ui-v1-wire-and-transports.md](docs/decisions/a2ui-v1-wire-and-transports.md)       |
-| AGUI Events & Adapter         | [docs/subsystems/agui.md](docs/subsystems/agui.md)                                                   |
-| Channels & Multi-Conversation | [docs/subsystems/channels.md](docs/subsystems/channels.md)                                           |
-| Chat Template Sanitizer       | [docs/subsystems/sanitizer.md](docs/subsystems/sanitizer.md)                                         |
-| Cryptography & Secrets        | [docs/subsystems/crypto.md](docs/subsystems/crypto.md)                                               |
-| Custom Element Security       | [docs/subsystems/custom-element-security.md](docs/subsystems/custom-element-security.md)             |
-| Electron Desktop App          | [docs/subsystems/electron.md](docs/subsystems/electron.md)                                           |
-| Email Integration             | [docs/subsystems/email.md](docs/subsystems/email.md)                                                 |
-| Git Integration               | [docs/subsystems/git.md](docs/subsystems/git.md)                                                     |
-| Headless Agent Participant    | [docs/decisions/headless-cli-agent-participant.md](docs/decisions/headless-cli-agent-participant.md) |
-| Local Models & Hugging Face   | [docs/subsystems/local-models.md](docs/subsystems/local-models.md)                                   |
-| Notifications & Tasks         | [docs/subsystems/notifications.md](docs/subsystems/notifications.md)                                 |
-| Pages System                  | [docs/subsystems/pages.md](docs/subsystems/pages.md)                                                 |
-| Providers (OpenAI, Anthropic) | [docs/subsystems/providers.md](docs/subsystems/providers.md)                                         |
-| Remote MCP                    | [docs/subsystems/remote-mcp.md](docs/subsystems/remote-mcp.md)                                       |
-| Shell Emulator / Bash Tool    | [docs/subsystems/shell.md](docs/subsystems/shell.md)                                                 |
-| Tools & Execution             | [docs/subsystems/tools.md](docs/subsystems/tools.md)                                                 |
-| Trusted Types Tinyfill        | [docs/subsystems/trusted-types-tinyfill.md](docs/subsystems/trusted-types-tinyfill.md)               |
-| UI & Signals (Web Components) | [docs/subsystems/reactive-ui.md](docs/subsystems/reactive-ui.md)                                     |
-| WebMCP Integration            | [docs/subsystems/webmcp.md](docs/subsystems/webmcp.md)                                               |
-| Web Share Target              | [docs/subsystems/share-target.md](docs/subsystems/share-target.md)                                   |
-| WebVM (Unkernel / v86 Alpine) | [docs/subsystems/vm.md](docs/subsystems/vm.md)                                                       |
-| CLI & Static Site Publishing  | [docs/subsystems/cli.md](docs/subsystems/cli.md)                                                     |
-| Control Plane & Client Bridge | [docs/subsystems/control-plane.md](docs/subsystems/control-plane.md)                                 |
-| Stateless MCP Server          | [docs/subsystems/mcp-server.md](docs/subsystems/mcp-server.md)                                       |
-| File Backup Subsystem         | [docs/subsystems/backup.md](docs/subsystems/backup.md)                                               |
-| Theming & Stylesheets         | [docs/subsystems/theming.md](docs/subsystems/theming.md)                                             |
-| OpenAPI & Discoverability     | [docs/subsystems/openapi.md](docs/subsystems/openapi.md)                                             |
-| Monaco Code Editor            | [docs/subsystems/monaco-editor.md](docs/subsystems/monaco-editor.md)                                 |
-| Server A2A Protocol (HTTP)    | [docs/decisions/server-a2a-http-binding.md](docs/decisions/server-a2a-http-binding.md)               |
+| Subsystem / Topic             | Relevant Documentation                                                                                                              |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Architecture & Data Flow      | [docs/architecture/overview.md](docs/architecture/overview.md)                                                                      |
+| Orchestrator & State          | [docs/architecture/orchestrator.md](docs/architecture/orchestrator.md)                                                              |
+| Worker Protocol (LLM / Tools) | [docs/architecture/worker-protocol.md](docs/architecture/worker-protocol.md)                                                        |
+| Storage (IndexedDB / OPFS)    | [docs/architecture/storage.md](docs/architecture/storage.md)                                                                        |
+| Token / Context Management    | [docs/architecture/context-management.md](docs/architecture/context-management.md)                                                  |
+| Streaming (SSE / UI)          | [docs/architecture/streaming.md](docs/architecture/streaming.md)                                                                    |
+| Accounts & Credentials        | [docs/subsystems/accounts.md](docs/subsystems/accounts.md)                                                                          |
+| Agent Skills                  | [docs/subsystems/skills.md](docs/subsystems/skills.md)                                                                              |
+| Attachment Capabilities       | [docs/subsystems/attachment-capabilities.md](docs/subsystems/attachment-capabilities.md)                                            |
+| A2UI Interactive Surfaces     | [docs/subsystems/a2ui.md](docs/subsystems/a2ui.md)                                                                                  |
+| A2UI v1.0 Wire & Transports   | [docs/decisions/a2ui-v1-wire-and-transports.md](docs/decisions/a2ui-v1-wire-and-transports.md)                                      |
+| AGUI Events & Adapter         | [docs/subsystems/agui.md](docs/subsystems/agui.md)                                                                                  |
+| Channels & Multi-Conversation | [docs/subsystems/channels.md](docs/subsystems/channels.md)                                                                          |
+| Chat Template Sanitizer       | [docs/subsystems/sanitizer.md](docs/subsystems/sanitizer.md)                                                                        |
+| Cryptography & Secrets        | [docs/subsystems/crypto.md](docs/subsystems/crypto.md)                                                                              |
+| Custom Element Security       | [docs/subsystems/custom-element-security.md](docs/subsystems/custom-element-security.md)                                            |
+| Electron Desktop App          | [docs/subsystems/electron.md](docs/subsystems/electron.md)                                                                          |
+| Email Integration             | [docs/subsystems/email.md](docs/subsystems/email.md)                                                                                |
+| Bluesky (AT Protocol)         | [docs/subsystems/bluesky.md](docs/subsystems/bluesky.md) · [docs/guides/bluesky-integration.md](docs/guides/bluesky-integration.md) |
+| Git Integration               | [docs/subsystems/git.md](docs/subsystems/git.md)                                                                                    |
+| Headless Agent Participant    | [docs/decisions/headless-cli-agent-participant.md](docs/decisions/headless-cli-agent-participant.md)                                |
+| Local Models & Hugging Face   | [docs/subsystems/local-models.md](docs/subsystems/local-models.md)                                                                  |
+| Notifications & Tasks         | [docs/subsystems/notifications.md](docs/subsystems/notifications.md)                                                                |
+| Pages System                  | [docs/subsystems/pages.md](docs/subsystems/pages.md)                                                                                |
+| Providers (OpenAI, Anthropic) | [docs/subsystems/providers.md](docs/subsystems/providers.md)                                                                        |
+| Remote MCP                    | [docs/subsystems/remote-mcp.md](docs/subsystems/remote-mcp.md)                                                                      |
+| Shell Emulator / Bash Tool    | [docs/subsystems/shell.md](docs/subsystems/shell.md)                                                                                |
+| Tools & Execution             | [docs/subsystems/tools.md](docs/subsystems/tools.md)                                                                                |
+| Trusted Types Tinyfill        | [docs/subsystems/trusted-types-tinyfill.md](docs/subsystems/trusted-types-tinyfill.md)                                              |
+| UI & Signals (Web Components) | [docs/subsystems/reactive-ui.md](docs/subsystems/reactive-ui.md)                                                                    |
+| WebMCP Integration            | [docs/subsystems/webmcp.md](docs/subsystems/webmcp.md)                                                                              |
+| Web Share Target              | [docs/subsystems/share-target.md](docs/subsystems/share-target.md)                                                                  |
+| WebVM (Unkernel / v86 Alpine) | [docs/subsystems/vm.md](docs/subsystems/vm.md)                                                                                      |
+| CLI & Static Site Publishing  | [docs/subsystems/cli.md](docs/subsystems/cli.md)                                                                                    |
+| Control Plane & Client Bridge | [docs/subsystems/control-plane.md](docs/subsystems/control-plane.md)                                                                |
+| Stateless MCP Server          | [docs/subsystems/mcp-server.md](docs/subsystems/mcp-server.md)                                                                      |
+| File Backup Subsystem         | [docs/subsystems/backup.md](docs/subsystems/backup.md)                                                                              |
+| Theming & Stylesheets         | [docs/subsystems/theming.md](docs/subsystems/theming.md)                                                                            |
+| OpenAPI & Discoverability     | [docs/subsystems/openapi.md](docs/subsystems/openapi.md)                                                                            |
+| Monaco Code Editor            | [docs/subsystems/monaco-editor.md](docs/subsystems/monaco-editor.md)                                                                |
+| Server A2A Protocol (HTTP)    | [docs/decisions/server-a2a-http-binding.md](docs/decisions/server-a2a-http-binding.md)                                              |
 
 ## Conventions & Guardrails
 
@@ -79,7 +80,7 @@ Tests are the source of truth for expected behavior. Before implementing a new f
 - **A2UI catalog renderers** live in named subdirectories under `src/components/shadow-claw-a2ui/catalog/` — `basic/` (18 Basic catalog components) and `shadowclaw/` (`CodeBlock`, `FileLink`, `DataTable`, `Badge`), each with co-located unit tests, plus zero-dep CLI TTY rendering in `src/cli/commands/a2ui-tty-renderer.ts` (see [docs/decisions/a2ui-v1-wire-and-transports.md](docs/decisions/a2ui-v1-wire-and-transports.md)). Do not add files directly under `catalog/`.
 - External libraries are locally bundled using **Rolldown** and `npm install`. Node-only packages (Express, Jest, Workbox CLI, Electron) belong in `devDependencies`.
 - **Package Library Exports:** ShadowClaw exposes modular ESM exports declared in `package.json` under `.`, `./audio`, `./cli`, `./cli/*`, `./components`, `./components/*`, `./signals`, `./utils`, and `./utils/*`. Library bundles and TypeScript declaration files (`.d.ts`) are compiled via `npm run build:lib` (`npm run tsc:lib` + `npm run rolldown:lib` / `rolldown -c configs/rolldown/rolldown.lib.config.mjs`) into `dist/lib/`. CLI scripts are compiled via `npm run build:cli` (`rolldown -c configs/rolldown/rolldown.cli.config.mjs`) into `dist/cli/`. Both `shadow-claw build` and `shadow-claw dev` copy compiled `/lib/` modules into `<basePath>lib/` and inject a local `<script type="importmap" data-shadow-claw-importmap="local">` into `index.html`, pre-rendered pages, and iframe `srcdoc` HTML so templates resolve `shadow-claw/*` imports with zero build step. `ShadowClawElement` (`BaseElement` / `defineElement`) is Node-safe and supports declarative static `styles`, `template`, `shadowRootOptions`, and `disablePageSwipe`.
-- **Shared Utilities Convention:** Generic application-wide utilities must reside in `src/utils/` (e.g. `audio.ts`, `audio-pcm-stream.ts`, `base64.ts`, `coerce.ts`, `crypto.ts` using `process.getBuiltinModule("node:crypto")` with no `crypto-browserify` bundler alias, `dedent.ts`, `delay.ts`, `filename.ts`, `is-binary.ts`, `mime.ts`, `normalize-string-list.ts`, `normalize-workspace-path.ts`, `page-swipe-guard.ts`, `parse-boolean-config.ts`, `parse-stored-string-list.ts`, `seo.ts`, `signals.ts`, `stream-mux.ts`, `tool-adapter-bridge.ts`, `ulid.ts`, `vm-bluetooth-host.ts`, `vm-serial-host.ts`, `vm-usb-host.ts`, `webvm-config.ts`, `workbench-fullscreen.ts`, `workspace-fs.ts`), which is the authoritative root for reusable cross-cutting helpers and exported via package library exports (`./signals`, `./utils`). Complementary operations (such as encode/decode, basename/sanitize, byte/MIME binary detection) should be consolidated into dual-purpose unified functions that cover both operations rather than creating single-function silos. Tool-family-specific utilities shared across multiple tools reside in `src/worker/tools/utils/`. Do not introduce ad-hoc utility directories or duplicate single-function utilities across private `utils/` folders.
+- **Shared Utilities Convention:** Generic application-wide utilities must reside in `src/utils/` (e.g. `audio.ts`, `audio-pcm-stream.ts`, `base64.ts`, `bluesky-config.ts`, `coerce.ts`, `crypto.ts` using `process.getBuiltinModule("node:crypto")` with no `crypto-browserify` bundler alias, `dedent.ts`, `delay.ts`, `filename.ts`, `is-binary.ts`, `mime.ts`, `normalize-string-list.ts`, `normalize-workspace-path.ts`, `page-swipe-guard.ts`, `parse-boolean-config.ts`, `parse-stored-string-list.ts`, `seo.ts`, `signals.ts`, `stream-mux.ts`, `tool-adapter-bridge.ts`, `ulid.ts`, `vm-bluetooth-host.ts`, `vm-serial-host.ts`, `vm-usb-host.ts`, `webvm-config.ts`, `workbench-fullscreen.ts`, `workspace-fs.ts`), which is the authoritative root for reusable cross-cutting helpers and exported via package library exports (`./signals`, `./utils`). Complementary operations (such as encode/decode, basename/sanitize, byte/MIME binary detection) should be consolidated into dual-purpose unified functions that cover both operations rather than creating single-function silos. Tool-family-specific utilities shared across multiple tools reside in `src/worker/tools/utils/`. Do not introduce ad-hoc utility directories or duplicate single-function utilities across private `utils/` folders.
 - **JSON Imports:** Always use ES import attributes (`with { type: "json" }`), not the deprecated `assert` syntax.
 
 ### Code Formatting & Developer Tooling
@@ -279,6 +280,14 @@ Markdown and HTML preview work should preserve the Settings-backed iframe host a
 
 - Conversations support fine-grained runtime overrides for local engines and cloud proxies via `providerRuntimeOverrides` in group metadata, including AWS Bedrock (`authMode`, `profile`, `region`) and Llamafile (`host`, `mode`, `offline`, `port`).
 - Token metrics and prompt caching statistics (cache read hits, cache creation) are captured from provider responses and tracked in `StreamAccumulator` (`src/worker/stream-accumulator/stream-accumulator.ts`).
+
+### Bluesky (AT Protocol) Integration
+
+- **Strictly opt-in & backward compatible:** When `bluesky` is omitted, `false`, or `{ enabled: false }` in `shadow-claw.config.json`, do not emit `/.well-known/atproto-did`, inject `rel="me"` / `rel="site.standard.document"`, add Bluesky origins to `connect-src`, or auto-load `<shadow-claw-bluesky-thread>`. Leave `DEFAULT_BUILTIN_PROFILE` unchanged (Bluesky tools are opt-in) and do not add Bluesky skills to `shadow-claw/.agents/skills/`.
+- **Existing `.well-known/atproto-did` fallback:** When `bluesky.enabled` and `emitAtprotoDid` are true and neither `bluesky.did` nor `BLUESKY_DID` is set, `readExistingAtprotoDid()` (`src/cli/site-config/bluesky/emit-bluesky-artifacts.ts`) reuses a valid existing `<distPublicDir>/.well-known/atproto-did` and surfaces it in `#shadow-claw-site-config` via `resolvedBlueskyDid` in `src/cli/site-config/apply.ts`.
+- **Shared `INTEGRATION_CONNECTIONS`:** Both `email` (`pluginId: "imap"`) and `bluesky` (`pluginId: "atproto"`) store encrypted credentials in `CONFIG_KEYS.INTEGRATION_CONNECTIONS`; `saveConnections()` in each subsystem must preserve records belonging to other plugins.
+- **Safe component & lazy loading:** `<shadow-claw-bluesky-thread>` renders via DOM APIs (`textContent`, `https:`-only avatars), stays inert with zero network fetches when site config disables Bluesky (unless `force` is set), and lazy-loads via `load-component.ts` (`"bluesky-thread"`), `iframe-importmap.ts`, and `build-html-page-srcdoc.ts`.
+- **Tools & secret hygiene:** `manage_bluesky`, `bluesky_create_post`, and `bluesky_get_thread` are headless-safe (not in `BROWSER_ONLY_TOOLS`), resolve auth in order (explicit input → encrypted IndexedDB → `BLUESKY_*`/`BSKY_*` env vars), redact passwords/JWTs from errors, and wrap external content with `wrapUntrustedContent()`. See [docs/subsystems/bluesky.md](docs/subsystems/bluesky.md) and [docs/guides/bluesky-integration.md](docs/guides/bluesky-integration.md).
 
 ## What to Avoid
 

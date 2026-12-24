@@ -864,4 +864,34 @@ describe("custom-element-security", () => {
       expect(clean).not.toContain("inline()");
     });
   });
+
+  describe("bluesky connect-src opt-in", () => {
+    it("does not add Bluesky origins when bluesky is omitted or disabled", () => {
+      configureCustomElementSecurity({
+        security: { connectSrc: ["'self'"] },
+      });
+      expect(getIframeCsp("abc")).not.toContain("public.api.bsky.app");
+      expect(getIframeCsp("abc")).not.toContain("bsky.social");
+
+      configureCustomElementSecurity({
+        security: { connectSrc: ["'self'"] },
+        bluesky: { enabled: false },
+      });
+      expect(getIframeCsp("abc")).not.toContain("public.api.bsky.app");
+    });
+
+    it("adds Bluesky AppView and PDS origins when bluesky is enabled", () => {
+      configureCustomElementSecurity({
+        security: { connectSrc: ["'self'"] },
+        bluesky: {
+          enabled: true,
+          pdsUrl: "https://pds.example.com",
+          appViewUrl: "https://public.api.bsky.app",
+        },
+      });
+      const csp = getIframeCsp("abc");
+      expect(csp).toContain("https://public.api.bsky.app");
+      expect(csp).toContain("https://pds.example.com");
+    });
+  });
 });

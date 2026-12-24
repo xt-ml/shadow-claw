@@ -36,6 +36,7 @@ export function buildIframeImportMapHtml({
       "shadow-claw/components/shadow-claw-dialog": `${libBase}components/shadow-claw-dialog.js`,
       "shadow-claw/components/shadow-claw-empty-state": `${libBase}components/shadow-claw-empty-state.js`,
       "shadow-claw/components/shadow-claw-actions": `${libBase}components/shadow-claw-actions.js`,
+      "shadow-claw/components/shadow-claw-bluesky-thread": `${libBase}components/shadow-claw-bluesky-thread.js`,
       "shadow-claw/utils": `${libBase}utils/index.js`,
       "shadow-claw/utils/": `${libBase}utils/`,
       "shadow-claw/utils/page-swipe-guard": `${libBase}utils/page-swipe-guard.js`,

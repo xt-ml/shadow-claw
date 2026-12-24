@@ -21,7 +21,14 @@ import {
 } from "./apply.js";
 import { isDefaultShadowClawIconBuffer } from "./generate-icons.js";
 
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -2140,6 +2147,178 @@ https://example.com/about`;
         );
         expect(copiedBoot).toBe("#!/bin/sh\necho ok\n");
       } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe("bluesky opt-in integration", () => {
+    it("leaves sites without bluesky config completely untouched", async () => {
+      const tempDir = await mkdtemp(path.join(os.tmpdir(), "sc-bsky-off-"));
+      try {
+        const distPublicDir = path.join(tempDir, "dist/public");
+        await mkdir(distPublicDir, { recursive: true });
+        const indexPath = path.join(distPublicDir, "index.html");
+        await writeFile(
+          indexPath,
+          "<!doctype html><html><head><title>Site</title></head><body><shadow-claw></shadow-claw></body></html>",
+          "utf8",
+        );
+        const siteConfigPath = path.join(tempDir, "shadow-claw.config.json");
+        await writeFile(
+          siteConfigPath,
+          JSON.stringify({ site: { title: "Plain Site" } }),
+          "utf8",
+        );
+
+        await applySiteConfig(distPublicDir, siteConfigPath, {
+          isProduction: true,
+        });
+
+        const patchedIndex = await readFile(indexPath, "utf8");
+        expect(patchedIndex).not.toContain('rel="me"');
+        expect(patchedIndex).not.toContain('"bluesky"');
+        await expect(
+          readFile(path.join(distPublicDir, ".well-known/atproto-did"), "utf8"),
+        ).rejects.toThrow();
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it("emits .well-known/atproto-did and rel=me when opted in with BLUESKY_DID", async () => {
+      const tempDir = await mkdtemp(path.join(os.tmpdir(), "sc-bsky-on-"));
+      const prevDid = process.env.BLUESKY_DID;
+      process.env.BLUESKY_DID = "did:plc:ewvi7nxzyoun6zhxrhs64oiz";
+      try {
+        const distPublicDir = path.join(tempDir, "dist/public");
+        await mkdir(distPublicDir, { recursive: true });
+        const indexPath = path.join(distPublicDir, "index.html");
+        await writeFile(
+          indexPath,
+          "<!doctype html><html><head><title>Site</title></head><body><shadow-claw></shadow-claw></body></html>",
+          "utf8",
+        );
+        const siteConfigPath = path.join(tempDir, "shadow-claw.config.json");
+        await writeFile(
+          siteConfigPath,
+          JSON.stringify({
+            site: { title: "infinitym.ca" },
+            bluesky: {
+              enabled: true,
+              handle: "infinitym.ca",
+              did: "",
+              comments: { enabled: true, autoAppend: true },
+            },
+          }),
+          "utf8",
+        );
+
+        await applySiteConfig(distPublicDir, siteConfigPath, {
+          isProduction: true,
+        });
+
+        const didFile = await readFile(
+          path.join(distPublicDir, ".well-known/atproto-did"),
+          "utf8",
+        );
+        expect(didFile).toBe("did:plc:ewvi7nxzyoun6zhxrhs64oiz");
+
+        const patchedIndex = await readFile(indexPath, "utf8");
+        expect(patchedIndex).toContain(
+          '<link rel="me" href="https://bsky.app/profile/infinitym.ca" />',
+        );
+        const match = patchedIndex.match(
+          /<script id="shadow-claw-site-config" type="application\/json">([\s\S]*?)<\/script>/,
+        );
+        expect(match).not.toBeNull();
+        const embedded = JSON.parse(match![1]!);
+        expect(embedded.bluesky.did).toBe("did:plc:ewvi7nxzyoun6zhxrhs64oiz");
+        expect(embedded.bluesky.comments.autoAppend).toBe(true);
+      } finally {
+        if (prevDid === undefined) {
+          delete process.env.BLUESKY_DID;
+        } else {
+          process.env.BLUESKY_DID = prevDid;
+        }
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it("populates bluesky.did from existing .well-known/atproto-did when enabled without did", async () => {
+      const tempDir = await mkdtemp(path.join(os.tmpdir(), "sc-bsky-exist-"));
+      const prevDid = process.env.BLUESKY_DID;
+      delete process.env.BLUESKY_DID;
+      try {
+        const distPublicDir = path.join(tempDir, "dist/public");
+        await mkdir(path.join(distPublicDir, ".well-known"), {
+          recursive: true,
+        });
+        const existingDid = "did:plc:mqqqai6uxs6iml26eajlgfhw";
+        await writeFile(
+          path.join(distPublicDir, ".well-known/atproto-did"),
+          `${existingDid}\n`,
+          "utf8",
+        );
+        const indexPath = path.join(distPublicDir, "index.html");
+        await writeFile(
+          indexPath,
+          "<!doctype html><html><head><title>Site</title></head><body><shadow-claw></shadow-claw></body></html>",
+          "utf8",
+        );
+        const siteConfigPath = path.join(tempDir, "shadow-claw.config.json");
+        await writeFile(
+          siteConfigPath,
+          JSON.stringify({
+            site: { title: "infinitym.ca" },
+            bluesky: {
+              enabled: true,
+              handle: "infinitym.ca",
+              did: "",
+            },
+          }),
+          "utf8",
+        );
+
+        await applySiteConfig(distPublicDir, siteConfigPath, {
+          isProduction: true,
+        });
+
+        const patchedIndex = await readFile(indexPath, "utf8");
+        const match = patchedIndex.match(
+          /<script id="shadow-claw-site-config" type="application\/json">([\s\S]*?)<\/script>/,
+        );
+        expect(match).not.toBeNull();
+        const embedded = JSON.parse(match![1]!);
+        expect(embedded.bluesky.did).toBe(existingDid);
+        expect(logSpy).toHaveBeenCalledWith(
+          expect.stringContaining(
+            `Using existing .well-known/atproto-did (${existingDid})`,
+          ),
+        );
+
+        // Disabled config ignores existing .well-known/atproto-did
+        await writeFile(
+          siteConfigPath,
+          JSON.stringify({
+            site: { title: "Plain Site" },
+          }),
+          "utf8",
+        );
+        await writeFile(
+          indexPath,
+          "<!doctype html><html><head><title>Site</title></head><body><shadow-claw></shadow-claw></body></html>",
+          "utf8",
+        );
+        await applySiteConfig(distPublicDir, siteConfigPath, {
+          isProduction: true,
+        });
+        const disabledIndex = await readFile(indexPath, "utf8");
+        expect(disabledIndex).not.toContain('"bluesky"');
+      } finally {
+        if (prevDid !== undefined) {
+          process.env.BLUESKY_DID = prevDid;
+        }
         await rm(tempDir, { recursive: true, force: true });
       }
     });

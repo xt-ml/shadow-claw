@@ -147,6 +147,28 @@ slug: "shadow-claw-pages"
       no runtime errors.
     </li>
   </ul>
+  <h3 id="how-to-use-bluesky">How to use Bluesky (AT Protocol)</h3>
+  <ul>
+    <li>
+      Bluesky integration is <strong>opt-in</strong>: add
+      <code>"bluesky": { "enabled": true, "handle": "example.com" }</code> to
+      <code>shadow-claw.config.json</code> (with <code>bluesky.did</code>,
+      <code>BLUESKY_DID</code>, or an existing
+      <code>.well-known/atproto-did</code> file) to enable handle verification,
+      discovery links, and
+      <code>&lt;shadow-claw-bluesky-thread&gt;</code> comment embeds on posts
+      declaring <code>blueskyUri</code> in frontmatter.
+    </li>
+    <li>
+      Manage encrypted AT Protocol accounts under "<a href="/settings"
+        >Settings</a
+      >" &rarr; <strong>Integrations</strong> &rarr;
+      <strong>Bluesky (AT Protocol)</strong>, and optionally enable
+      <code>manage_bluesky</code>, <code>bluesky_create_post</code>, or
+      <code>bluesky_get_thread</code> under <strong>AI</strong> &rarr;
+      <strong>Tools</strong>.
+    </li>
+  </ul>
   <h2 id="further-information">Further information</h2>
   <ul>
     <li>

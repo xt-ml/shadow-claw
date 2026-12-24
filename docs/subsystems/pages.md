@@ -249,6 +249,7 @@ Applications pre-rendered with Declarative Shadow DOM (DSD) shell via `src/cli/p
   - **Runtime Seeding**: `orchestratorStore.init()` reads the embedded `<script id="shadow-claw-site-config" type="application/json">` via `applySiteConfigDefaults()` to seed preferences into IndexedDB on first load.
   - **Reset**: Settings → Storage → **Reset Site Config** clears the local seed marker. The embedded defaults become eligible to apply again after the next reload; current settings are not overwritten immediately.
   - **Interactive User Controls**: Users can toggle sidebar visibility runtime in Settings under **Navigation**, triggering reactive events (`sidebar-pages-visibility-change`, `sidebar-chat-visibility-change`, `sidebar-tasks-visibility-change`, `sidebar-files-visibility-change`) with graceful fallback routing via `getDefaultSidebarPage()`.
+  - **Opt-In Bluesky Hooks**: Only when `bluesky.enabled` is `true`, prerendering (`prerender-pretty-paths.ts`) and client-side rendering (`shadow-claw-pages.ts`) inspect post frontmatter for `siteStandardDocument` (injecting `<link rel="site.standard.document">`) and `blueskyUri` / `bluesky` (auto-appending `<shadow-claw-bluesky-thread>` when `comments.autoAppend` is enabled and lazy-loading the `"bluesky-thread"` component chunk).
 
 ### Static Publishing Build
 

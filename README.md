@@ -5,7 +5,7 @@
 
 **ShadowClaw** is a multi-runtime AI assistant featuring a rich interactive frontend client, a host-native headless server-side agent participant, and a local control plane that bridges them both.
 
-In the frontend client (browser PWA or native Electron desktop app), the core orchestration state machine, dynamic context windowing, and tool-execution loop run off the main thread in a dedicated Web Worker, with sandboxed local execution via `just-bash` by default (or optional WebVM Linux — defaulting to Alpine Linux with Unkernel as the default backend and selectable published kernels/distros including Debian, or v86 for Alpine x86 compatibility) backed by OPFS and IndexedDB storage, and reactive UI powered by native Web Components and TC39 Signals.
+In the frontend client (browser PWA or native Electron desktop app), the core orchestration state machine, dynamic context windowing, and tool-execution loop run off the main thread in a dedicated Web Worker, with sandboxed local execution via `just-bash` by default (or optional WebVM Linux via Unkernel or v86) backed by OPFS and IndexedDB, and reactive UI powered by native Web Components and TC39 Signals.
 
 [![ShadowClaw Screenshot](https://xt-ml.github.io/assets/screenshots/shadow-claw-screenshot.png)](https://xt-ml.github.io/shadow-claw/)
 
@@ -42,56 +42,18 @@ Open Settings, configure your preferred provider (or run with the default Transf
 
 ### 2. Run Headless Server-Side Agent directly from Terminal
 
-Execute prompts and declarative skills directly against your workspace without opening a browser:
+Execute prompts, tools, and skills directly against your workspace without opening a browser:
 
 ```bash
-# Initialize headless workspace with interactive model selection
 npx shadow-claw agent init ./my-project
-
-# Manage local models (list, download from Hugging Face with progress bar, set default, migrate to shared cache)
-npx shadow-claw agent model list
-npx shadow-claw agent model download onnx-community/gemma-4-E2B-it-ONNX
-npx shadow-claw agent model set onnx-community/gemma-4-E2B-it-ONNX
-npx shadow-claw agent model migrate
-
-# Run one-shot agent prompt with scoped tools (reduces context for compact local models)
 npx shadow-claw agent --workspace ./my-project --no-history --tools list_files run "list the files in ."
-
-# Multi-turn prompts retain history by default; clear conversation history anytime
-npx shadow-claw agent --workspace ./my-project clear
-
-# Pure text completion without tools or system prompt overhead
-npx shadow-claw agent --tools none --no-system-prompt --no-history run "Explain quantum superposition in two sentences"
-
-# Pipe plain text into an agent tool (auto-mapped to tool schema)
 echo "how are you doing today" | npx shadow-claw agent tool rewrite_text
-
-# Attach local files (repeatable) — images, PDFs, audio, code, text
 npx shadow-claw agent run "Compare these" --no-tools -f a.png -f b.png
-
-# Images > 3 MB fall back to a text reference by default.
-# Raise the limit with --max-image-size (in MB) for larger images:
-npx shadow-claw agent run "Describe this poster" --no-tools --max-image-size 10 -f big-photo.png
-
-# Combine CLI prompt with piped document content and save to file
-cat doc.txt | npx shadow-claw agent run "Summarize this" -o summary.txt
-
-# Inspect available tools and skills
-npx shadow-claw agent tools
-npx shadow-claw agent skills
-
-# Search and manage skills from the Open Agent Skills (skills.sh / npx skills) ecosystem
-npx shadow-claw skills find "react"
 npx shadow-claw skills add vercel-labs/agent-skills
-npx shadow-claw skills sync
-
-# Generate or update the Agent Skills Discovery index (.well-known/agent-skills/index.json)
-npx shadow-claw skills:index
-
-# Discover and import remote skills, declarative tools, and companion scripts (RFC v0.2.0, GitHub shorthand, or local paths)
 npx shadow-claw agent import https://xt-ml.github.io/shadow-claw-agent-cli-weather/
-npx shadow-claw agent import vercel-labs/agent-skills --skills react-best-practices
 ```
+
+See [CLI & Headless Agent Reference](docs/subsystems/cli.md) for model management, `--max-image-size`, pure completion flags, and piping options.
 
 ### 3. Scaffold a Project or Knowledge Hub
 
@@ -136,16 +98,14 @@ npm install && npm run dev  # Dev server → http://localhost:8888
 
 ## Core Capabilities
 
-- **Client-Side Worker Orchestration:** The frontend agent decision loop, system prompt building, and tool execution run off the main thread in a dedicated Web Worker to keep the UI smooth and responsive.
-- **In-Browser Inference by Default:** Uses Transformers.js by default in the browser client (`DEFAULT_PROVIDER = "transformers_js_browser"`) with guided onboarding. Prompt API (`window.LanguageModel`) and integrated polyfills (`prompt-api-polyfill` and `built-in-ai-task-apis-polyfills`) remain fully supported when manually selected.
-- **Headless Server-Side Agent Client:** Execute the same tool-use loop, prompt assembly, and declarative skill tool chains directly from the terminal or CI/CD pipelines via `shadow-claw agent` (`init`, `model`, `skills`, `tools`, `tool`, `skill`, `import`, `run`) and `shadow-claw skills` (`list`, `add`, `remove`, `find`, `init`, `sync`, `update`, `check`, `restore`), with Open Agent Skills (`npx skills` / `skills-lock.json`) ecosystem compatibility, native host OS shell access (`node:child_process`), SQLite persistence (`node:sqlite`), real filesystem access (`NodeFsDirectoryHandle`), and in-process offline model execution via Transformers.js ONNX and Llamafile (featuring visual download progress bars and streaming) or cloud providers.
-- **Configurable Multi-Model Routing:** Route queries to Cloud providers (OpenRouter, Anthropic, Gemini, OpenAI, AWS Bedrock), local engines (Ollama, Llamafile, Transformers.js with on-demand Hugging Face model downloading and disk caching), or in-browser WebGPU models (LiteRT-LM).
-- **Dual-Dispatch Sandboxing & Storage:** Client-side compute via sandboxed JavaScript and `just-bash` (or optional WebVM Linux via Unkernel hosted from `https://xt-ml.github.io/unkernel/` — defaulting to Alpine Linux with Unkernel-only **Kernel & Distro** selection in **Settings → Environment → WebVM** that discovers published kernels and available Alpine/Debian rootfs images while staying disabled in kiosk mode — defaulting to `disabled` boot mode with `auto` available for on-demand lazy boot, offline-first `CacheStorage` asset caching with **Download for Offline** / **Clear Runtime Cache** controls in **Settings → WebVM**, configurable guest RAM, digest-tracked bidirectional OPFS↔guest workspace auto-sync without clobbering, and persistent `kwdata` ext4 data disk in IndexedDB / `ephemeral` / `off` modes, or v86 compatibility hosted from `https://xt-ml.github.io/v86/`). Outbound access defaults to deny and is gated globally by **Settings → Networking → Allow full internet access** across WebVM (Unkernel & v86), `just-bash`, and `bash`/`javascript` tools, backed by built-in server WebVM bridges (`/api/vm/net-capabilities`, `/ws/wisp`, `/ws/gateway` with post-DNS IPv4 SSRF protection), zero-server Alpine `packages` fallback for Unkernel, and automatic local `/ws/wisp` probing with graceful relay fallback (`wss://relay.widgetry.org/`) for v86, plus a floating non-modal `<dialog popover="manual">` `@xterm/xterm` terminal (draggable, 8-edge resizable, minimize/maximize/fullscreen, automatic light/dark theme sync, PTY resize, rolling 64 KiB output buffer, and special-key toolbar, mounted across all views including Settings, preserving minimized/open window state across route navigation, keeping WebVM running in the background when closed/minimized, and shutting down WebVM and resetting Boot Mode to `disabled` on explicit shell `exit`) and rootless X11 GUI display forwarding over Unkernel `vsock` into lazy-loaded floating `<dialog>` `<canvas>` windows (`<shadow-claw-x11-window>` backed by `node-x11`'s `XServer` with shared minimize tray, 8-edge resize, maximize/fullscreen controls, mobile touch Pointer Events, viewport clamping, ARIA live status, opt-in desktop backdrop, isolated host-to-X11 file/text drag-and-drop & import picker via engine-aware `vm-stage-files` staging and pure-JS XDND v5 with non-XDND guest-path notice fallback, dynamic Unicode/IME keymap + hidden `16px` `<textarea>` proxy, and a sticky-modifier accessory bar + 5-layer locale-extensible built-in on-screen keyboard (with persistent Settings → WebVM runtime overrides and a direct Toggle X11 Keyboard trigger)), agent/WebMCP VM, X11, terminal, and port-preview tools backed by the bundled `webvm-alpine` skill, plus declarative WebVM Kiosk Mode (`webvm.mode: "kiosk"` in `shadow-claw.config.json`) with portable `webvm-recipe.v1` recipes (`.well-known/schemas/webvm-recipe.v1.schema.json`) enforcing recipe `target.distro` (defaulting to Alpine when omitted, supporting `packages.apk` and `packages.apt`), `webvm.display.dragAndDrop` / `webvm.display.keyboard` settings, configurable `kiosk.titlebar` controls (including `import`, `keyboard`, `usb`, `bluetooth`, and `serial`), two-phase provisioning/runtime networking, declarative Alpine `/etc/apk/repositories` + pre-`apk` signing key staging, locked X11/terminal kiosk surfaces, and `?kiosk=0` / `Ctrl+Shift+Alt+K` escape hatches, plus opt-in, user-triggered, feature-detected Unkernel hardware passthrough for **WebUSB** (`kwusb` 4-port controller), **Web Bluetooth** (`kwbt` BLE `hci0` adapter with optional custom GATT service UUIDs), and **Web Serial** (`kwserial` 4-port `/dev/ttyACM0`–`/dev/ttyACM3`) with zero permission prompts at boot, compact popovers in the Terminal header, X11 titlebar/kiosk handle, and **Settings → WebVM**, and graceful degradation (hidden controls, dropped `MessagePort`s, zero runtime errors) on `v86`, Firefox, and Safari — all grounded in Origin Private File System (OPFS) and IndexedDB, and paired with host-native Node filesystem handles and SQLite database persistence on the server side.
-- **PWA & Electron Desktop Parity:** Deployable as a progressive web app with Service Worker and Web Push, or as a native desktop application with full feature parity.
-- **A2UI v1.0 Interactive Surfaces & Multi-Transport Rendering:** Renders declarative A2UI v1.0 surfaces (`version: "1.0"`, `@path`/`@call`/`@accessibility`/`@checks`/`@catalogId`) powered by the DOM-free `A2UIMessageProcessor` (`src/ui/a2ui/protocol/`) across native browser Web Components (`<shadow-claw-a2ui>` with 18 Basic + 4 ShadowClaw extension components `CodeBlock`, `FileLink`, `DataTable`, `Badge`), zero-dependency CLI TTY rendering (`A2UITtyRenderer` via `shadow-claw a2ui` and `shadow-claw agent run --a2ui tty`), Control Plane HTTP/SSE/WebSocket (`render-a2ui` + `GET /api/control/a2ui/events`), WebRTC DataChannel (`application/a2ui+json` `DataPart`), A2A HTTP (`--a2a`), MCP (`org.a2ui/ui`), and AG-UI (`ACTIVITY_SNAPSHOT`). See [A2UI Interactive Surfaces](docs/subsystems/a2ui.md) and [A2UI v1.0 Wire & Transports](docs/decisions/a2ui-v1-wire-and-transports.md).
-- **Modular Package Library Exports & Standardized Utilities:** Exposes modular ESM exports declared in `package.json` under `.`, `./cli`, `./cli/*`, `./components`, `./components/*`, `./signals`, `./utils`, and `./utils/*`, compiled via Rolldown into `/lib/` and injected into built pages via `<script type="importmap" data-shadow-claw-importmap="local">` (plus iframe `srcdoc` fallbacks) with Node-safe `ShadowClawElement` (`BaseElement`, `defineElement`), lifted UI primitives (`base-styles`, `shadow-claw-resize-handle`, `shadow-claw-status-bar`), and standardized cross-cutting utilities (`base64`, `coerce`, `dedent`, `delay`, `filename`, `is-binary`, `mime`, `normalize-string-list`, `normalize-workspace-path`, `page-swipe-guard`, `parse-boolean-config`, `parse-stored-string-list`, `seo`, `signals`, `tool-adapter-bridge`, `ulid`, `vm-bluetooth-host`, `vm-serial-host`, `vm-usb-host`, `workbench-fullscreen`, `workspace-fs`).
-- **Static Publishing, Theming, SEO & Performance:** Publish documentation portals and knowledge hubs with Declarative Shadow DOM (DSD) SSR, root and sub-route pretty paths, resolved `<base href>` propagation across `index.html` and pre-rendered pretty paths (`resolveSiteBasePath`, `patchBaseHref`), configurable sandboxed iframe vs. direct shadow DOM page rendering (`pages.iframe`, frontmatter `iframe: false` / `render: "shadow"`), companion inline module and autoload custom element initialization (`hasInit: true`), root-relative script source normalization (`normalizeCustomElementScriptSrc`), automated Yoast-style SEO metadata synchronization (page titles, descriptions, canonical URLs, and Open Graph/Twitter social cards across pretty paths and root `index.html`), Apple Home Screen Web App standalone meta tags, automated template multi-size icon suite synthesis (`favicon.svg`, multi-resolution `favicon.ico`, `apple-touch-icon.png`, PWA raster PNG suites 48..1024), attribute-order-agnostic DSD shell container replacement, pre-activated page rendering for non-JavaScript environments, syndication feed generation (RSS 2.0, Atom 1.0, and RDF 1.0 feeds with autodiscovery `<link rel="alternate">` tags), in-place DSD HTML hydration eliminating layout shifts (CLS < 0.02) and FOUC transitions, automated build-time image dimension and resource hint injection (`optimizeImgTags`), production Brotli/Gzip asset pre-compression (`.br` and `.gz`), theme stylesheet shadow root injection for DSD and CSR, smooth anchor navigation, offline Service Worker navigation caching with query-parameter matching, custom stylesheets (`theme.stylesheet`), CSS custom property layout/shell tokens, approved custom element script descriptors (`customElements.scripts`) with page-level frontmatter dependency resolution (`dependencies:` / `scripts:`) and automatic content tag scanning, customizable slotted navigation (`sidebar-nav`, `sidebar`, `sidebar-content`, `sidebar-footer`), and declarative sections. See [Theming Subsystem](docs/subsystems/theming.md) and [Pages System](docs/subsystems/pages.md).
-- **Control Plane, CLI & Native MCP Server:** Backed by a Node.js service layer and CLI (`shadow-claw`) that provides background cron scheduling, remote backups, direct WebRTC DataChannel connectivity, and a Stateless MCP server featuring both native server management tools and dynamic browser tool relaying to external agent hosts (Claude Desktop, Cursor, Goose).
+- **Off-Main-Thread Browser Agent:** Runs the reasoning loop and tool execution in a Web Worker, defaulting to local in-browser Transformers.js with WebGPU/WASM fallback. ([Orchestration](docs/architecture/orchestrator.md))
+- **Headless CLI Agent:** Runs the same loop, tools, and Open Agent Skills natively in Node.js with host shell access, SQLite, and real filesystem handles. ([CLI Reference](docs/subsystems/cli.md))
+- **Multi-Model Routing:** Connects to cloud providers, local servers/binaries (Ollama, Llamafile, Agentfile, Mesh LLM, Transformers.js), and in-browser engines. ([Providers](docs/subsystems/providers.md), [Local Models](docs/subsystems/local-models.md))
+- **Sandboxed Execution & WebVM:** Defaults to `just-bash` over OPFS/IndexedDB, with optional Unkernel/v86 Linux VMs, floating terminal, rootless X11 GUI windows, kiosk recipes, and WebUSB/Bluetooth/Serial passthrough. ([WebVM](docs/subsystems/vm.md))
+- **A2UI v1.0 Interactive Surfaces:** Renders declarative agent UIs across browser Web Components, CLI TTY, Control Plane, WebRTC, A2A, MCP, and AG-UI. ([A2UI](docs/subsystems/a2ui.md))
+- **Static Publishing, Theming & SEO:** Builds knowledge hubs and sites with Declarative Shadow DOM SSR, pretty paths, SEO/Open Graph sync, RSS/Atom feeds, custom themes, and pre-compression. ([Pages](docs/subsystems/pages.md), [Theming](docs/subsystems/theming.md))
+- **Opt-In Bluesky (AT Protocol):** Adds static handle verification (`/.well-known/atproto-did`), comment threads, encrypted account management, and XRPC agent tools when enabled. ([Bluesky](docs/subsystems/bluesky.md), [Guide](docs/guides/bluesky-integration.md))
+- **Control Plane, MCP & Library Exports:** Ships PWA/Electron parity, WebRTC collaboration, cron scheduling, a Stateless MCP server with browser tool relaying, and reusable ESM library exports. ([Control Plane](docs/subsystems/control-plane.md), [MCP](docs/subsystems/mcp-server.md), [Reactive UI](docs/subsystems/reactive-ui.md))
 
 ---
 
@@ -244,12 +204,10 @@ ShadowClaw resolves default LLM providers and models via a strict precedence cas
 
 **Provider Highlights:**
 
-- **In-Browser Inference Default:** Defaults to Transformers.js (`transformers_js_browser`) with model `onnx-community/Qwen3-0.6B-ONNX` and guided onboarding, enabling private, local, zero-configuration in-browser execution with WebGPU acceleration and transparent CPU/WASM fallback.
-- **OpenRouter Default for Headless CLI:** Headless execution via `shadow-claw agent` defaults out-of-the-box to `openrouter` with `openrouter/free`.
-- **Local Models & Hugging Face Hub:** Automatic on-demand downloading from Hugging Face Hub, disk caching under `assets/cache/transformers.js` (and `assets/cache/llamafile` for Llamafile/Agentfile binaries), opt-in **Shared Model Cache** with zero-redownload migration across same-origin `CacheStorage` scopes, cross-domain local shared folders, HTTP mirror endpoints (`/model-cache/status`, `/model-cache/hf/*`), and shared CLI disk cache (`shadow-claw agent model migrate`), interactive paginated and searchable model browsing during `agent init`, and pre-warming endpoints (`POST /transformers-js-proxy/prewarm`). Unified local model tool calling (`parseLocalModelToolCalls`) supports multi-tool calling, Gemma 4 syntax, streaming tool-call suppression, and defensive schema sanitization across in-process Node executors and server proxy routes using OpenAI function schemas formatted directly for tokenizer chat templates. The `LocalBinaryDriver` architecture supports `.llamafile` and `.agentfile` execution with built-in tool schema catalogs and proxy forwarding. See [Local Models Guide](docs/subsystems/local-models.md).
-- **Prompt API & Polyfill Fallbacks:** When Prompt API (`prompt_api`) is manually selected in the browser client, uses native `window.LanguageModel` when available, with automatic degradation to local Transformers.js via `prompt-api-polyfill` and `built-in-ai-task-apis-polyfills` when the native Prompt API is unavailable. Local models can also be prepared and downloaded directly from Settings > AI ("Download Local AI Model") with real-time progress to satisfy browser user-activation requirements.
-- **Hardware Feature Probing & Fallbacks:** Probes WebGPU adapter capabilities (`shader-f16`), retries during downloads, and dynamically falls back to WebAssembly CPU (`device: "wasm"`, `dtype: "q4"`) if WebGPU initialization fails or software emulation is detected.
-- **Streaming & Resilience:** Streaming responses across OpenAI and Anthropic formats; adaptive rate limiting with `retry-after` handling, 30-second auto-closing, ARIA-accessible countdown dialogs for fatal errors and throttling, and base-path-resolved relative links in action dialogs.
+- **Defaults:** Browser defaults to Transformers.js (`onnx-community/Qwen3-0.6B-ONNX`) with guided onboarding; headless CLI defaults to OpenRouter (`openrouter/free`) or local models configured via `agent init`.
+- **Local Models & Shared Cache:** Supports on-demand Hugging Face downloads, interactive model browsing, disk caching, opt-in **Shared Model Cache** (`shadow-claw agent model migrate`, `/model-cache/hf/*`), unified local tool calling (`parseLocalModelToolCalls`), and `LocalBinaryDriver` execution for `.llamafile` / `.agentfile`.
+- **Prompt API & Hardware Fallbacks:** Supports native `window.LanguageModel` with polyfill degradation, WebGPU `shader-f16` probing, and automatic CPU/WASM (`q4`) fallback.
+- **Streaming & Resilience:** Streams OpenAI and Anthropic formats with adaptive rate limiting and 30-second auto-closing error/throttle dialogs.
 
 **Setup & details:** [docs/guides/adding-a-provider.md](docs/guides/adding-a-provider.md) | [docs/subsystems/providers.md](docs/subsystems/providers.md) | [docs/subsystems/local-models.md](docs/subsystems/local-models.md)
 
@@ -275,49 +233,17 @@ The agent has access to **50+ tools** including:
 | **Context**     | `update_memory` (edits `MEMORY.md`)                                                                                                                                                                                       |
 | **Remote**      | `remote_mcp_list_tools`, `remote_mcp_call_tool` (external MCP servers)                                                                                                                                                    |
 | **Email**       | `manage_email`, `email_read_messages`, `email_send_message`                                                                                                                                                               |
+| **Bluesky**     | `manage_bluesky`, `bluesky_create_post`, `bluesky_get_thread` (opt-in AT Protocol posting, `site.standard.document` publishing, public thread/feed reads, and notifications; excluded from default profile)               |
 | **Rooms**       | `create_room`, `invite_to_room`, `leave_room`, `list_room_members`                                                                                                                                                        |
 | **A2UI**        | `list_components`, `render_component`, `call_renderer_function`                                                                                                                                                           |
 
-### Headless Capability Matrix & Tool Execution
+### Tool Execution & Extensibility
 
-Tools negotiate execution capabilities depending on the active environment:
-
-- **Headless-Safe Tools:** Files, git, bash, fetch, tasks, javascript, email, MCP, and time execute natively in both browser Web Workers and headless CLI environments. In headless mode, `bash` executes directly with full host OS command power via `child_process` strictly bound to the active workspace directory, and git operations connect directly over HTTPS bypassing browser CORS proxies.
-- **Browser-Only Tools:** Interactive UI, chat, and PeerJS room tools (`ask_user`, `clear_chat`, `create_room`, `open_file`, `show_toast`, etc.) are filtered out of prompt schemas in headless mode so models are never presented with tools they cannot execute, and report clear capability diagnostics if directly invoked via CLI. A2UI tools (`render_component`, `list_components`, `call_renderer_function`) unlock automatically in headless mode when an external renderer sink is attached (`--a2ui <tty|http|webrtc>`).
-- **Direct Tool Inspection & Execution:** Inspect schemas or execute tools directly from the terminal via `npx shadow-claw agent tool <name> [jsonArgs]` and `npx shadow-claw agent tools`.
-- **Stdin Piping & Unix Composability:** Pipe JSON or plain text directly into tools (`echo ... | shadow-claw agent tool rewrite_text`) or prompts (`cat doc.txt | shadow-claw agent run "..." -o out.txt`), redirect to files with `-o, --output <file>`, and suppress logs with `-q, --quiet` for clean Unix pipelines.
-- **Stateless MCP Host Tools & Sandboxing:** In `shadow-claw mcp` mode, headless tools are exposed to external coding agents (Claude Desktop, Cursor, Goose) under a tri-tier naming hierarchy (`shadowclaw_server_*`, `shadowclaw_local_*`, `shadowclaw_client_*`) with optional unprefixed routing (`--tool-prefix none`). When `--workspace` is omitted, filesystem tools default to an isolated OS sandbox (`<tmpdir>/shadow-claw/workspace`) with strict backwards path traversal containment.
-
-### WebMCP Integration
-
-When running in browsers supporting the Model Context Protocol (or via `@w3c/webmcp-polyfill`), ShadowClaw automatically registers its tool catalog on `document.modelContext` with normalized input and output schemas across Chrome versions, output schema validation, `readOnlyHint`/`consequentialHint` annotations across tools (including VM, X11, and terminal tools), multimodal result normalization (`normalizeWebMcpToolResult` for image blocks such as `x11_screenshot`), and signal-based abort handling, routing tool execution safely through the Web Worker.
-
-### Running X11 GUI Apps (`xeyes`) in WebVM
-
-ShadowClaw renders X11 graphical apps launched inside the Unkernel WebVM directly into draggable, resizable non-modal browser `<dialog>` `<canvas>` windows (`<shadow-claw-x11-window>`):
-
-1. In **Settings → Environment → WebVM**, select and save **Boot Mode: Auto** to enable WebVM. Unkernel, **X11 Display Forwarding (GUI apps)**, and **Loopback TCP** transport are the defaults (with an optional **X11 Desktop Backdrop** toggle, off by default so ShadowClaw stays visible and interactive behind floating windows).
-2. In **Settings → Networking**, temporarily enable **Allow full internet access** so Alpine can fetch packages on first run (installed packages persist on the `kwdata` data disk, so you can disable Internet Access afterward).
-3. Open the floating Alpine Console from the header (available on all views) and run:
-
-   ```sh
-   xeyes
-   ```
-
-   By default (`VM_X11_TRANSPORT="tcp"`), Unkernel starts BusyBox `nc` (`127.0.0.1:6000` → `kwbox vsock connect 6000`) at boot and exports `DISPLAY=127.0.0.1:0` in every shell, while Alpine's built-in command handler auto-enables the `community` repo and installs `xeyes` (or `xclock`, `xcalc`) on first use. `<shadow-claw-x11-window>` supports desktop and mobile touch Pointer Events, viewport clamping, and ARIA live status announcements, and agents (guided by the bundled `webvm-alpine` skill) can inspect, screenshot, and interact with X11 windows via `x11_list_windows`, `x11_screenshot`, `x11_interact`, and `x11_wait_for_window`. For apps requiring a Unix domain socket (`DISPLAY=:0`), switch **X11 Transport** to **Unix Socket** in **Settings → WebVM** (or run `x11-up xeyes`); if installing `community` packages manually via `apk add`, run `/etc/kw-apk-enable` first. You can also publish a dedicated X11 or terminal appliance directly via `webvm.mode: "kiosk"` in `shadow-claw.config.json` and portable recipes (`npx shadow-claw init my-xeyes-kiosk --kiosk --recipe xeyes`). See [docs/subsystems/vm.md](docs/subsystems/vm.md) for architecture details.
-
-### WebVM Desktop Application Launcher
-
-The X11 window headers and kiosk handles can expose an **Apps** launcher for installed `.desktop` entries. It supports manually refreshed app/icon caches, site-configurable `webvm.display.launcher.allowList` restrictions, PNG/SVG and common image icons (including XPM conversion), detached GUI launches with startup stderr dialogs, and `Terminal=true` entries in the interactive terminal. Browser agents can use `vm_list_apps` and `vm_launch_app`; kiosk sites opt in by adding `"apps"` to `webvm.kiosk.titlebar.buttons`.
-
-### Declarative Tools, Skills & Remote Importer
-
-- **Declarative Tools & Skills**: Extend assistant capabilities by placing JSON tool definitions in `.agents/tools/*.json` (or backward-compatible `.agents/tools/main/*.json`) and markdown skill descriptors in canonical flat layout `.agents/skills/<name>/SKILL.md` (with legacy `.agents/skills/main/<name>/SKILL.md` supported for backward-compatible reads).
-- **Open Agent Skills (`npx skills` / `skills.sh`) Ecosystem**: Search, install, sync, and manage skills from the [skills.sh](https://skills.sh) registry and GitHub repositories via `npx shadow-claw skills <find|add|list|remove|init|sync|update|check|restore>` (or `npx skills add <owner/repo>`) with `skills-lock.json` provenance tracking, symlinked directory traversal, and discovery index generation (`npx shadow-claw skills:index`).
-- **Remote Artifact Importer**: Accessible via the "Import" action in Tool Configuration (`<shadow-claw-tools>`) or `npx shadow-claw agent import <source>`. Discovers tools, companion scripts, and multi-file skills over HTTP conforming to the Agent Skills Discovery RFC v0.2.0 (`/.well-known/agent-skills/index.json`), direct `SKILL.md` URLs, GitHub `owner/repo` / `owner/repo@skill` shorthands, and local directories, verifies SHA-256 digests, and persists them directly into the workspace with graceful fallback when `npx` is unavailable.
-- **Security Boundaries**: Stored tools and companion scripts execute headless logic immediately. Custom element UI components (e.g. `<block-garden>`, `<x-pwgen>`) and external domain origins are strictly guarded and must be declared in `shadow-claw.config.json` under `customElements` and `security.connectSrc`.
-
-**Full reference:** [docs/subsystems/tools.md](docs/subsystems/tools.md) | [docs/subsystems/skills.md](docs/subsystems/skills.md) | [docs/subsystems/webmcp.md](docs/subsystems/webmcp.md)
+- **Headless-safe vs. browser-only:** Files, git, bash (host `child_process` in CLI), fetch, tasks, javascript, email, opt-in Bluesky, MCP, and time run in both browser workers and headless CLI. UI/room/X11 tools are filtered out in headless mode; A2UI tools unlock with `--a2ui <tty|http|webrtc>`.
+- **Direct CLI & MCP access:** Run any tool directly with `npx shadow-claw agent tool <name> [jsonArgs]` (supports stdin piping), or expose tri-tier tools (`shadowclaw_server_*`, `shadowclaw_local_*`, `shadowclaw_client_*`) via `shadow-claw mcp` with workspace sandboxing.
+- **WebMCP:** Registers tools on `document.modelContext` with normalized schemas, output validation, and multimodal result handling (e.g. `x11_screenshot`). See [WebMCP](docs/subsystems/webmcp.md).
+- **WebVM X11 GUI (`xeyes`) & Apps Launcher:** Enable **Boot Mode: Auto** in **Settings → Environment → WebVM** (plus **Allow full internet access** in **Settings → Networking** for first-time package install), open the Alpine Console, and run `xeyes`. Installed `.desktop` apps appear in the X11 **Apps** launcher (`webvm.display.launcher.allowList`, `vm_list_apps`, `vm_launch_app`). See [WebVM Subsystem](docs/subsystems/vm.md).
+- **Declarative Tools, Skills & Remote Importer:** Author JSON tools in `.agents/tools/*.json` and skills in `.agents/skills/<name>/SKILL.md`, install community skills via `npx shadow-claw skills add <owner/repo>`, or import RFC v0.2.0 manifests via `npx shadow-claw agent import <source>`. Custom UI elements must be allowlisted in `shadow-claw.config.json`. See [Tools](docs/subsystems/tools.md) and [Skills](docs/subsystems/skills.md).
 
 ---
 
@@ -341,8 +267,8 @@ Each channel creates isolated conversations with their own message history and w
 Comprehensive architectural specifications, subsystem deep-dives, step-by-step guides, and ADRs live in [`docs/`](docs/README.md):
 
 - **[Architecture](docs/README.md#architecture):** [System Overview](docs/architecture/overview.md) · [Orchestrator & State Machine](docs/architecture/orchestrator.md) · [Worker Protocol](docs/architecture/worker-protocol.md) · [Storage System](docs/architecture/storage.md) · [Context Management](docs/architecture/context-management.md) · [Streaming](docs/architecture/streaming.md)
-- **[Subsystems](docs/README.md#subsystems):** [A2UI Interactive Surfaces](docs/subsystems/a2ui.md) · [AGUI Events & Adapter](docs/subsystems/agui.md) · [Headless Agent & CLI](docs/subsystems/cli.md) · [Local Models & Hugging Face](docs/subsystems/local-models.md) · [Shell Emulator](docs/subsystems/shell.md) · [WebVM](docs/subsystems/vm.md) · [Git Integration](docs/subsystems/git.md) · [Channels](docs/subsystems/channels.md) · [Tools & Profiles](docs/subsystems/tools.md) · [Providers & Model Registry](docs/subsystems/providers.md) · [Notifications & Scheduling](docs/subsystems/notifications.md) · [Electron Desktop](docs/subsystems/electron.md) · [Reactive UI & Web Components](docs/subsystems/reactive-ui.md) · [Remote MCP](docs/subsystems/remote-mcp.md) · [Stateless MCP Server](docs/subsystems/mcp-server.md) · [WebMCP](docs/subsystems/webmcp.md) · [Crypto & Secrets](docs/subsystems/crypto.md) · [Control Plane](docs/subsystems/control-plane.md) · [Pages System](docs/subsystems/pages.md) · [Theming & Stylesheets](docs/subsystems/theming.md) · [Agent Skills](docs/subsystems/skills.md) · [Security Hardening](docs/subsystems/custom-element-security.md) · [File Backup](docs/subsystems/backup.md) · [Web Share Target](docs/subsystems/share-target.md) · [OpenAPI](docs/subsystems/openapi.md) · [Monaco Code Editor](docs/subsystems/monaco-editor.md)
-- **[Guides](docs/README.md#guides):** [Adding a Provider](docs/guides/adding-a-provider.md) · [Adding a Tool](docs/guides/adding-a-tool.md) · [Adding a Shell Command](docs/guides/adding-a-shell-command.md) · [Adding a UI Page](docs/guides/adding-a-page.md) · [Adding a Channel](docs/guides/adding-a-channel.md) · [Protocol-Agnostic Integrations](docs/guides/protocol-agnostic-integrations.md) · [Service Accounts & Credentials](docs/guides/adding-service-accounts.md) · [Configuring Messaging Channels](docs/guides/configuring-messaging-channels.md) · [Server Development Configuration](docs/guides/server-development-configuration.md) · [Publishing to GitHub Pages](docs/guides/publishing-to-github-pages.md)
+- **[Subsystems](docs/README.md#subsystems):** [A2UI Interactive Surfaces](docs/subsystems/a2ui.md) · [AGUI Events & Adapter](docs/subsystems/agui.md) · [Bluesky (AT Protocol)](docs/subsystems/bluesky.md) · [Headless Agent & CLI](docs/subsystems/cli.md) · [Local Models & Hugging Face](docs/subsystems/local-models.md) · [Shell Emulator](docs/subsystems/shell.md) · [WebVM](docs/subsystems/vm.md) · [Git Integration](docs/subsystems/git.md) · [Channels](docs/subsystems/channels.md) · [Email](docs/subsystems/email.md) · [Tools & Profiles](docs/subsystems/tools.md) · [Providers & Model Registry](docs/subsystems/providers.md) · [Notifications & Scheduling](docs/subsystems/notifications.md) · [Electron Desktop](docs/subsystems/electron.md) · [Reactive UI & Web Components](docs/subsystems/reactive-ui.md) · [Remote MCP](docs/subsystems/remote-mcp.md) · [Stateless MCP Server](docs/subsystems/mcp-server.md) · [WebMCP](docs/subsystems/webmcp.md) · [Crypto & Secrets](docs/subsystems/crypto.md) · [Control Plane](docs/subsystems/control-plane.md) · [Pages System](docs/subsystems/pages.md) · [Theming & Stylesheets](docs/subsystems/theming.md) · [Agent Skills](docs/subsystems/skills.md) · [Security Hardening](docs/subsystems/custom-element-security.md) · [File Backup](docs/subsystems/backup.md) · [Web Share Target](docs/subsystems/share-target.md) · [OpenAPI](docs/subsystems/openapi.md) · [Monaco Code Editor](docs/subsystems/monaco-editor.md)
+- **[Guides](docs/README.md#guides):** [Adding a Provider](docs/guides/adding-a-provider.md) · [Adding a Tool](docs/guides/adding-a-tool.md) · [Adding a Shell Command](docs/guides/adding-a-shell-command.md) · [Adding a UI Page](docs/guides/adding-a-page.md) · [Adding a Channel](docs/guides/adding-a-channel.md) · [Bluesky Integration](docs/guides/bluesky-integration.md) · [Protocol-Agnostic Integrations](docs/guides/protocol-agnostic-integrations.md) · [Service Accounts & Credentials](docs/guides/adding-service-accounts.md) · [Configuring Messaging Channels](docs/guides/configuring-messaging-channels.md) · [Server Development Configuration](docs/guides/server-development-configuration.md) · [Publishing to GitHub Pages](docs/guides/publishing-to-github-pages.md)
 - **[Decisions](docs/README.md#decisions):** ADRs on [A2UI v1.0 Wire & Transports](docs/decisions/a2ui-v1-wire-and-transports.md), [Headless CLI Agent Participant](docs/decisions/headless-cli-agent-participant.md), [Bundled TypeScript Architecture](docs/decisions/bundled-typescript-architecture.md), [Native Web Components and Signals](docs/decisions/native-web-components-and-signals.md), [Worker-Isolated Agent Runtime](docs/decisions/worker-isolated-agent-runtime.md), [IndexedDB and OPFS Storage](docs/decisions/indexeddb-and-opfs-storage.md), [Peer-to-Peer Protocol (A2A via AGUI)](docs/decisions/peer-protocol-a2a-agui.md), and [Server A2A Protocol (HTTP Binding)](docs/decisions/server-a2a-http-binding.md)
 - **[Agent Conventions](AGENTS.md):** Architectural guardrails and conventions for AI coding agents
 - **[E2E Testing Architecture](e2e/README.md):** Playwright fixtures, page objects, and feature-gated testing
@@ -376,82 +302,30 @@ npm run electron:build:mac   # Build Electron for macOS
 
 ### CLI Runtime Commands
 
-The `shadow-claw` CLI provides runtime driving, server services, and the headless agent participant:
-
 ```bash
-# Agent Prompts & Pipeline Execution
-npx shadow-claw agent run "prompt"                     # Run agent prompt (retains multi-turn history by default)
-npx shadow-claw agent run "prompt" --no-history        # Run isolated one-shot prompt without prior history
-npx shadow-claw agent run "prompt" --tools none        # Strip all tool schemas for pure text completion (or --no-tools)
-npx shadow-claw agent run "prompt" --no-system-prompt  # Strip system prompt for direct text completion
-cat doc.txt | npx shadow-claw agent run -o sum.txt     # Pipe document into agent prompt and write to file
-npx shadow-claw agent run "Describe" -f a.png -f b.pdf # Attach one or more local files (repeatable)
-npx shadow-claw agent clear                            # Reset conversation history for the group (default server:main)
+# Headless agent & models
+npx shadow-claw agent <init|run|clear|tools|tool|skill|import|listen>
+npx shadow-claw agent model <list|remote|download|set|migrate>
 
-# Model Management & Setup
-npx shadow-claw agent init [dir]                       # Initialize workspace with interactive model selection (supports HF browsing, paging, search)
-npx shadow-claw agent model list                       # List local cached ONNX and GGUF models
-npx shadow-claw agent model download [modelId]         # Download model from Hugging Face with progress bar
-npx shadow-claw agent model set [modelId]              # Configure default headless agent model
-npx shadow-claw agent model remote --query <search>    # Search Hugging Face onnx-community repository
+# Skills & discovery
+npx shadow-claw skills <find|add|list|remove|init|sync|update|check|restore>
+npx shadow-claw skills:index
 
-# Direct Tool & Declarative Skill Execution (No LLM Inference)
-npx shadow-claw agent tools                            # List tools with capability matrix
-npx shadow-claw agent tool <name> [jsonArgs]           # Inspect tool schema or execute directly
-echo "hello" | npx shadow-claw agent tool <name>       # Pipe text directly into tool (schema auto-mapping)
-npx shadow-claw agent skill <name>                     # Execute a declarative skill tool chain directly
+# Scaffolding, recipes & icons
+npx shadow-claw init <dir> [--kiosk --recipe xeyes]
+npx shadow-claw recipe <validate|export|import> <file-or-url>
+npx shadow-claw icons [dir] [--force]
 
-# WebVM Kiosk & Portable Recipes
-npx shadow-claw init <dir> --kiosk --recipe xeyes --yes             # Scaffold an X11 kiosk appliance
-npx shadow-claw recipe validate ./.well-known/recipes/xeyes.recipe.json            # Validate a webvm-recipe.v1 JSON file
-npx shadow-claw recipe export ./.well-known/recipes/xeyes.recipe.json --format dockerfile  # Export (dockerfile|cloud-init|devcontainer|shell)
-npx shadow-claw recipe import ./xeyes.recipe.json                      # Import recipe into ./.well-known/recipes/
+# A2UI v1.0 surfaces
+npx shadow-claw a2ui <validate|render|send> <surface.jsonl>
 
-# Template Iconography & Apple Web Apps
-npx shadow-claw icons [dir]                            # Generate template favicon.svg, favicon.ico, apple-touch-icon, and PWA icons
-npx shadow-claw icons [dir] --force                    # Regenerate all raster icons from primary SVG/PNG or monogram
-
-# Decentralized Skills & Tools Discovery (RFC v0.2.0)
-npx shadow-claw agent import <source> [options]        # Discover and import remote RFC v0.2.0, GitHub shorthand, or local skills/tools
-npx shadow-claw skills:index                           # Generate or update .well-known/agent-skills/index.json
-
-# Open Agent Skills Ecosystem (skills.sh)
-npx shadow-claw skills find <query>                    # Search skills on the skills.sh registry
-npx shadow-claw skills add <owner/repo>                # Install skills from skills.sh or GitHub via npx skills
-npx shadow-claw skills list                            # List discovered workspace skills with lockfile provenance
-npx shadow-claw skills <remove|init|sync|restore>      # Manage Open Agent Skills and sync to workspace
-
-# A2UI v1.0 CLI, Terminal Rendering & Browser Streaming
-npx shadow-claw a2ui validate surface.jsonl             # Validate A2UI v1.0 payloads against official JSON schemas
-npx shadow-claw a2ui render surface.jsonl               # Render interactive A2UI surfaces in the terminal (zero-dep TTY)
-npx shadow-claw a2ui send surface.jsonl --client <id> --wait  # Render surface in browser and stream actions back as JSONL
-npx shadow-claw agent run "Build a status dashboard" --a2ui tty  # Run headless agent with live TTY A2UI output
-
-# Peer Collaboration & WebRTC
-npx shadow-claw agent listen                           # Start headless agent WebRTC listener with orchestration loop
-npx shadow-claw clients                                # List connected browser/Electron clients
-npx shadow-claw send "your prompt" --client <id>       # Send a prompt to a connected client or peer agent (supports -f, --file)
-npx shadow-claw send-file <file> --client <peerId>     # Transfer a file to a peer over WebRTC with optional --prompt
-npx shadow-claw peer-id                                # Get or generate persistent CLI Peer ID
-npx shadow-claw webrtc listen                          # Start headless WebRTC DataChannel daemon
-
-# Services, MCP & Workspace Storage
-npx shadow-claw mcp                                    # Run Stateless MCP server (STDIO, isolated tmpdir sandbox)
-npx shadow-claw mcp --workspace .                      # Run Stateless MCP server exposing tools for current workspace
-npx shadow-claw mcp --tool-prefix none                 # Expose unprefixed tools (read_file, bash) for Cursor/Claude
-npx shadow-claw server --tmp                           # Run services with temporary directory cache (/tmp/shadow-claw)
-npx shadow-claw server --cache-dir <dir>               # Run services with custom cache directory
-npx shadow-claw tasks --client <id>                    # List scheduled tasks on a client
-npx shadow-claw backup                                 # Trigger OPFS workspace backup
-npx shadow-claw backup list                            # List available backup snapshots
-npx shadow-claw backup delete --backup-id <id>         # Delete a backup snapshot
+# Server, MCP, peers & storage
+npx shadow-claw server [--a2a] [--tmp|--cache-dir <dir>]
+npx shadow-claw mcp [--workspace <dir>] [--tool-prefix none]
+npx shadow-claw <clients|send|send-file|peer-id|webrtc|tasks|backup>
 ```
 
-When launching `dev`, `run`, `serve`, or `server` without an existing cache, ShadowClaw prompts interactively to select between `.cache`, `tmpdir()`, or a custom path (skip prompting via `--tmp`, `-y`, `--cache-dir <dir>`, or `SHADOWCLAW_CACHE_DIR`).
-
-Commands support `--transport webrtc` for direct peer-to-peer DataChannel execution with connected browser clients. Control plane authentication automatically resolves tokens across flags, environment variables (`SHADOWCLAW_CONTROL_TOKEN`), system temporary directory (`tmpdir()`), parent directories, and SQLite with automatic fallback retry on 401 Unauthorized errors, and supports HTTPS endpoints via `--https` (and `--insecure` for self-signed certs).
-
-**Full CLI reference:** [docs/subsystems/cli.md](docs/subsystems/cli.md)
+Supports `--transport webrtc`, `--https` / `--insecure`, and automatic control-token resolution (`SHADOWCLAW_CONTROL_TOKEN`, temp directory, SQLite). **Full CLI reference:** [docs/subsystems/cli.md](docs/subsystems/cli.md)
 
 ---
 

@@ -25,6 +25,15 @@ import { applySidebarVisibilityToTemplate } from "../prerender/dsd-shell/prerend
 import { patchHtmlHeadMetadata } from "../../utils/seo.js";
 import { ensureTemplateIconSet } from "./generate-icons.js";
 import { resolveSiteConfigWebVMRecipes } from "./webvm/resolve-webvm-recipes.js";
+import {
+  emitBlueskyArtifacts,
+  readExistingAtprotoDid,
+} from "./bluesky/emit-bluesky-artifacts.js";
+import {
+  isBlueskySiteEnabled,
+  normalizeBlueskySiteConfig,
+  type SiteConfigBluesky,
+} from "../../utils/bluesky-config.js";
 import type { SiteConfigWebVM } from "../../utils/webvm-config.js";
 
 export interface SiteConfigSite {
@@ -163,6 +172,7 @@ export interface SiteConfig {
   allowedCustomElementDomains?: string[];
   customElements?: any;
   webvm?: SiteConfigWebVM;
+  bluesky?: boolean | SiteConfigBluesky;
 }
 
 export function escapeHtml(str: string): string {
@@ -337,6 +347,7 @@ export interface PatchIndexHtmlOptions {
   isProduction?: boolean;
   resolvedAppleTouchIconPath?: string;
   appleTouchIcons?: AppleTouchIconLink[];
+  resolvedBlueskyDid?: string;
 }
 
 export function resolveRootRelativeAssetHref(
@@ -870,6 +881,43 @@ export function patchIndexHtml(
     allowedDomains,
   );
 
+  const configBlueskyDid =
+    typeof config.bluesky === "object" && config.bluesky !== null
+      ? config.bluesky.did?.trim()
+      : "";
+  const effectiveEnvDid =
+    process.env.BLUESKY_DID?.trim() ||
+    (!configBlueskyDid ? options?.resolvedBlueskyDid : undefined);
+
+  const normalizedBluesky = normalizeBlueskySiteConfig(config.bluesky, {
+    envDid: effectiveEnvDid,
+    envHandle: process.env.BLUESKY_HANDLE,
+    envPdsUrl: process.env.BLUESKY_PDS_URL,
+    envAppViewUrl: process.env.BLUESKY_APPVIEW_URL,
+  });
+
+  if (normalizedBluesky.enabled) {
+    sanitizedConfig.bluesky = {
+      enabled: true,
+      handle: normalizedBluesky.handle,
+      did: normalizedBluesky.did,
+      pdsUrl: normalizedBluesky.pdsUrl,
+      appViewUrl: normalizedBluesky.appViewUrl,
+      profileUrl: normalizedBluesky.profileUrl,
+      emitAtprotoDid: normalizedBluesky.emitAtprotoDid,
+      emitProfileLink: normalizedBluesky.emitProfileLink,
+      comments: {
+        enabled: normalizedBluesky.comments.enabled,
+        autoAppend: normalizedBluesky.comments.autoAppend,
+        appViewUrl: normalizedBluesky.comments.appViewUrl,
+        maxDepth: normalizedBluesky.comments.maxDepth,
+        maxReplies: normalizedBluesky.comments.maxReplies,
+        heading: normalizedBluesky.comments.heading,
+        sort: normalizedBluesky.comments.sort,
+      },
+    };
+  }
+
   const safeJson = JSON.stringify(sanitizedConfig)
     .replace(/</g, "\\u003c")
     .replace(/>/g, "\\u003e")
@@ -981,6 +1029,27 @@ export function patchIndexHtml(
     }
     if (!next.includes('type="application/rdf+xml"')) {
       next = insertBeforeClosingHead(next, `  ${rdfTag}`);
+    }
+  }
+
+  if (
+    normalizedBluesky.enabled &&
+    normalizedBluesky.emitProfileLink &&
+    normalizedBluesky.profileUrl
+  ) {
+    const escapedProfileUrl = escapeHtml(normalizedBluesky.profileUrl);
+    const relMeTag = `<link rel="me" href="${escapedProfileUrl}" />`;
+    if (
+      !next.includes(`href="${escapedProfileUrl}"`) ||
+      !/<link\b[^>]*\brel=["']me["'][^>]*>/iu.test(next)
+    ) {
+      const hasSameRelMe = new RegExp(
+        `<link\\b[^>]*\\brel=["']me["'][^>]*\\bhref=["']${escapedProfileUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["'][^>]*\\/?>`,
+        "iu",
+      ).test(next);
+      if (!hasSameRelMe) {
+        next = insertBeforeClosingHead(next, `  ${relMeTag}`);
+      }
     }
   }
 
@@ -2027,6 +2096,17 @@ export async function applySiteConfig(
 
   const indexPath = path.join(distPublicDir, "index.html");
   const indexHtml = await readText(indexPath);
+  const configBlueskyDid =
+    typeof config.bluesky === "object" && config.bluesky !== null
+      ? config.bluesky.did?.trim()
+      : "";
+  const resolvedBlueskyDid =
+    isBlueskySiteEnabled(config) &&
+    !process.env.BLUESKY_DID?.trim() &&
+    !configBlueskyDid
+      ? (await readExistingAtprotoDid(distPublicDir)) || undefined
+      : undefined;
+
   if (indexHtml) {
     const patched = patchIndexHtml(indexHtml, config, sidebarHtml, {
       basePath,
@@ -2034,6 +2114,7 @@ export async function applySiteConfig(
       isProduction,
       resolvedAppleTouchIconPath,
       appleTouchIcons,
+      resolvedBlueskyDid,
     });
     await writeText(indexPath, patched);
     console.log("  Patched index.html");
@@ -2150,6 +2231,11 @@ export async function applySiteConfig(
     await writeText(notFoundPath, patched);
     console.log("  Patched 404.html");
   }
+
+  await emitBlueskyArtifacts(config, distPublicDir, {
+    env: process.env,
+    singleFile: Boolean(options?.singleFile),
+  });
 
   console.log("Site configuration applied successfully.");
   return { applied: true };

@@ -213,4 +213,68 @@ describe("email connections", () => {
       await bindEmailCredentialRef({} as any, "missing-conn", null),
     ).toBeNull();
   });
+
+  it("preserves non-email plugin records on upsert, bind, and delete", async () => {
+    const atprotoRecord = {
+      id: "bsky-1",
+      label: "infinitym.ca",
+      pluginId: "atproto",
+      enabled: true,
+      config: { handle: "infinitym.ca" },
+      credentialRef: {
+        serviceType: "http_api",
+        authType: "basic_userpass",
+        username: "infinitym.ca",
+        encryptedSecret: "enc:bsky",
+      },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const emailRecord = {
+      id: "imap-1",
+      label: "Mail",
+      pluginId: "imap",
+      enabled: true,
+      config: {},
+      credentialRef: null,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    mockGetConfig.mockResolvedValue([atprotoRecord, emailRecord]);
+
+    await upsertEmailConnection({} as any, {
+      id: "imap-1",
+      label: "Updated Mail",
+      pluginId: "imap",
+    });
+    expect(mockSetConfig).toHaveBeenLastCalledWith(
+      {} as any,
+      legacyKeyValue,
+      expect.arrayContaining([
+        atprotoRecord,
+        expect.objectContaining({ id: "imap-1", label: "Updated Mail" }),
+      ]),
+    );
+
+    await bindEmailCredentialRef({} as any, "imap-1", {
+      serviceType: "http_api",
+      authType: "basic_userpass",
+      username: "user@example.com",
+      encryptedSecret: "enc:imap",
+    });
+    expect(mockSetConfig).toHaveBeenLastCalledWith(
+      {} as any,
+      legacyKeyValue,
+      expect.arrayContaining([
+        atprotoRecord,
+        expect.objectContaining({ id: "imap-1" }),
+      ]),
+    );
+
+    const deleted = await deleteEmailConnection({} as any, "imap-1");
+    expect(deleted).toBe(true);
+    expect(mockSetConfig).toHaveBeenLastCalledWith({} as any, legacyKeyValue, [
+      atprotoRecord,
+    ]);
+  });
 });

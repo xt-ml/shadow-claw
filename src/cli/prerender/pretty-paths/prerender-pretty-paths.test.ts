@@ -1396,4 +1396,113 @@ Body content paragraph for auto description.`;
     expect(dirPrettyHtml).toContain('<base href="/shadow-claw/" />');
     expect(filePrettyHtml).toContain('<base href="/shadow-claw/" />');
   });
+
+  it("injects site.standard.document link and bluesky thread tag only when Bluesky is enabled", async () => {
+    const publicDir = path.join(tmpDir, "public-bsky");
+    const sourcePath = path.join(tmpDir, "source-bsky");
+    const routesPath = path.join(tmpDir, "routes-bsky.json");
+    const indexPath = path.join(publicDir, "index.html");
+
+    await mkdir(publicDir, { recursive: true });
+    await mkdir(sourcePath, { recursive: true });
+    await mkdir(path.join(publicDir, "components/shadow-claw"), {
+      recursive: true,
+    });
+    await mkdir(path.join(publicDir, "components/shadow-claw-pages"), {
+      recursive: true,
+    });
+    await mkdir(path.join(publicDir, "components/shadow-claw-page-header"), {
+      recursive: true,
+    });
+
+    await writeFile(
+      path.join(publicDir, "components/shadow-claw/shadow-claw.html"),
+      '<template><div class="app"><shadow-claw-pages></shadow-claw-pages></div></template>',
+      "utf8",
+    );
+    await writeFile(
+      path.join(
+        publicDir,
+        "components/shadow-claw-pages/shadow-claw-pages.html",
+      ),
+      '<template><div class="pages__list" data-pages-list role="list"></div><div class="pages__rendered" data-pages-rendered hidden></div><div class="pages__empty" data-pages-empty></div><shadow-claw-page-header title="Pages"></shadow-claw-page-header></template>',
+      "utf8",
+    );
+    await writeFile(
+      path.join(
+        publicDir,
+        "components/shadow-claw-page-header/shadow-claw-page-header.html",
+      ),
+      '<template><header class="header"><h2 class="header__title"></h2><details class="header__actions-disclosure"></details><div class="header__actions" id="header-actions-panel"></div></header></template>',
+      "utf8",
+    );
+    await writeFile(
+      indexPath,
+      '<!doctype html><html><head><base href="/" /><title>Site</title></head><body><shadow-claw></shadow-claw></body></html>',
+      "utf8",
+    );
+    await writeFile(
+      path.join(sourcePath, "post.md"),
+      [
+        "---",
+        'title: "Test Post"',
+        'blueskyUri: "at://did:plc:ewvi7nxzyoun6zhxrhs64oiz/app.bsky.feed.post/3abc"',
+        'siteStandardDocument: "at://did:plc:ewvi7nxzyoun6zhxrhs64oiz/site.standard.document/3doc"',
+        "---",
+        "Hello post",
+      ].join("\n"),
+      "utf8",
+    );
+    await writeFile(
+      routesPath,
+      JSON.stringify({
+        routes: {
+          "/pages/main/post.md": { prettyPath: "/post/" },
+        },
+      }),
+      "utf8",
+    );
+
+    await prerenderPrettyPaths({
+      publicDir,
+      routesPath,
+      sourcePath,
+      indexPath,
+      prerenderPages: 1,
+      siteConfig: {
+        bluesky: {
+          enabled: true,
+          handle: "infinitym.ca",
+          comments: { enabled: true, autoAppend: true },
+        },
+      },
+    });
+
+    const postHtml = await readFile(
+      path.join(publicDir, "post/index.html"),
+      "utf8",
+    );
+    expect(postHtml).toContain(
+      '<link rel="site.standard.document" href="at://did:plc:ewvi7nxzyoun6zhxrhs64oiz/site.standard.document/3doc" />',
+    );
+    expect(postHtml).toContain(
+      '<shadow-claw-bluesky-thread uri="at://did:plc:ewvi7nxzyoun6zhxrhs64oiz/app.bsky.feed.post/3abc"></shadow-claw-bluesky-thread>',
+    );
+
+    // Verify disabled config injects neither
+    await prerenderPrettyPaths({
+      publicDir,
+      routesPath,
+      sourcePath,
+      indexPath,
+      prerenderPages: 1,
+      siteConfig: { bluesky: { enabled: false } },
+    });
+    const postDisabledHtml = await readFile(
+      path.join(publicDir, "post/index.html"),
+      "utf8",
+    );
+    expect(postDisabledHtml).not.toContain('rel="site.standard.document"');
+    expect(postDisabledHtml).not.toContain("<shadow-claw-bluesky-thread");
+  });
 });

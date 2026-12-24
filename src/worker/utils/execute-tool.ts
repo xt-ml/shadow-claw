@@ -40,6 +40,7 @@ import {
   executeX11Screenshot,
   executeX11WaitForWindow,
 } from "../tools/vm/x11-tools.js";
+import { executeManageBlueskyTool } from "../tools/bluesky/bluesky.js";
 import { executeManageEmailTool } from "../tools/email/email.js";
 import { executeFetchFileTool } from "../tools/fetch-file/fetch-file.js";
 import { executeFetchUrlTool } from "../tools/fetch-url/fetch-url.js";
@@ -334,6 +335,30 @@ TOOL_HANDLERS.set("prompt_peer", (db, input, groupId) =>
 );
 TOOL_HANDLERS.set("list_peers", (db, input, groupId) =>
   executeListPeers(db, input, groupId),
+);
+
+// Bluesky (AT Protocol) tools
+const executeBluesky = (
+  db: ShadowClawDatabase,
+  input: Record<string, any>,
+  groupId: string,
+) => executeManageBlueskyTool(db, input, groupId);
+TOOL_HANDLERS.set("manage_bluesky", executeBluesky);
+TOOL_HANDLERS.set("bluesky_create_post", (db, input, groupId) =>
+  executeTool(
+    db,
+    "manage_bluesky",
+    { ...input, action: "create_post" },
+    groupId,
+  ),
+);
+TOOL_HANDLERS.set("bluesky_get_thread", (db, input, groupId) =>
+  executeTool(
+    db,
+    "manage_bluesky",
+    { ...input, action: "get_thread" },
+    groupId,
+  ),
 );
 
 // Email & integration tools

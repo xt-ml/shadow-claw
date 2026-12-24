@@ -41,6 +41,12 @@ import { toolsStore } from "../../stores/tools.js";
 import { showError, showSuccess } from "../../ui/toast.js";
 import { getIframeThemeStylesheetLink } from "../../ui/iframe-theme.js";
 import { getSiteConfig } from "../../utils/site-config.js";
+import {
+  extractBlueskyPostRefFromFrontmatter,
+  isBlueskySiteEnabled,
+  normalizeBlueskySiteConfig,
+} from "../../utils/bluesky-config.js";
+import { ensureComponentLoaded } from "../shadow-claw/utils/load-component.js";
 
 import {
   getNamespacedItem,
@@ -1574,6 +1580,13 @@ export class ShadowClawPages extends ShadowClawElement {
         removePreviewIframe(root);
         this.showNavButtonsTemporarily(2500);
 
+        if (
+          isBlueskySiteEnabled(getSiteConfig()) &&
+          rendered.querySelector("shadow-claw-bluesky-thread")
+        ) {
+          void ensureComponentLoaded("bluesky-thread");
+        }
+
         // Even when reusing the DSD pre-rendered shell, autoload scripts with
         // hasInit:true (e.g. block-garden-adapter.js) must still be loaded and
         // initialized so that their BroadcastChannel bridges are installed.
@@ -1740,6 +1753,11 @@ export class ShadowClawPages extends ShadowClawElement {
             rendered,
             selectedPage.groupId,
             selectedPage.path,
+          );
+
+          await this.maybeHydrateBlueskyThread(
+            rendered,
+            parsedFrontmatter?.data,
           );
 
           await Promise.all(
@@ -2004,6 +2022,8 @@ export class ShadowClawPages extends ShadowClawElement {
           selectedPage.path,
         );
 
+        await this.maybeHydrateBlueskyThread(rendered, parsedFrontmatter?.data);
+
         if (token !== this.renderToken) {
           return;
         }
@@ -2048,6 +2068,35 @@ export class ShadowClawPages extends ShadowClawElement {
       removePreviewIframe(root);
       const message = error instanceof Error ? error.message : String(error);
       showError(`Failed to load page ${selectedPage.path}: ${message}`, 5000);
+    }
+  }
+
+  async maybeHydrateBlueskyThread(
+    rendered: Element,
+    frontmatter?: Record<string, any> | null,
+  ): Promise<void> {
+    const siteConfig = getSiteConfig();
+    if (!isBlueskySiteEnabled(siteConfig)) {
+      return;
+    }
+
+    const normalized = normalizeBlueskySiteConfig(siteConfig?.bluesky);
+    if (
+      normalized.comments.enabled &&
+      normalized.comments.autoAppend &&
+      !rendered.querySelector("shadow-claw-bluesky-thread")
+    ) {
+      const ref = extractBlueskyPostRefFromFrontmatter(frontmatter);
+      const target = ref.uri || ref.url;
+      if (target && !ref.disabled) {
+        const threadEl = document.createElement("shadow-claw-bluesky-thread");
+        threadEl.setAttribute("uri", target);
+        rendered.appendChild(threadEl);
+      }
+    }
+
+    if (rendered.querySelector("shadow-claw-bluesky-thread")) {
+      await ensureComponentLoaded("bluesky-thread");
     }
   }
 

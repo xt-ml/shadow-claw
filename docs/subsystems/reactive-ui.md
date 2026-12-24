@@ -116,17 +116,14 @@ and event listener teardown.
 
 `ShadowClawElement` is Node-safe (`BaseElement` falls back to an empty class when `HTMLElement` is undefined, and `defineElement(tagName, ctor)` guards `customElements`), supports declarative static `styles` (constructable `CSSStyleSheet` or cached string fallback), static `template`, `shadowRootOptions`, and `static disablePageSwipe = true` (which automatically installs and cleans up `installPageSwipeGuard(this)`).
 
-Both `shadow-claw build` and `shadow-claw dev` copy the compiled runtime modules into `<basePath>lib/` and inject a local `<script type="importmap">` (plus nonce-gated fallback mappings in preview iframe `srcdoc` HTML) so downstream template pages and Node `node --test` suites can import canonical primitives with zero build step:
+Both `shadow-claw build` and `shadow-claw dev` copy the compiled runtime modules into `<basePath>lib/` and inject a local `<script type="importmap" data-shadow-claw-importmap="local">` (plus nonce-gated fallback mappings in preview iframe `srcdoc` HTML) so downstream template pages and Node `node --test` suites can import canonical primitives with zero build step. The `package.json` ESM export map exposes `.`, `./audio`, `./cli`, `./cli/*`, `./components`, `./components/*`, `./signals`, `./utils`, and `./utils/*`:
 
 - `shadow-claw/signals` — TC39 `Signal`, `State`, `Computed`, `effect`, `batch`
 - `shadow-claw/components/shadow-claw-element` — `ShadowClawElement`, `BaseElement`, `defineElement`
 - `shadow-claw/components/base-styles` — canonical `--shadow-claw-*` tokens & shared stylesheet
 - `shadow-claw/components/shadow-claw-resize-handle` — accessible `<shadow-claw-resize-handle>` split-pane separator
 - `shadow-claw/components/shadow-claw-status-bar` — container-responsive `<shadow-claw-status-bar>` with polite status and dismissible error alert
-- `shadow-claw/utils/page-swipe-guard` — `installPageSwipeGuard` & `SWIPE_GUARD_ATTRS`
-- `shadow-claw/utils/workbench-fullscreen` — `resolveWorkbenchFullscreenState` & `setupWorkbenchFullscreen`
-- `shadow-claw/utils/workspace-fs` — namespaced OPFS/IndexedDB conversation storage client (`listConversations`, `listWorkspaceFiles`, `readWorkspaceFile`, `saveWorkspaceFile`, `deleteWorkspaceFile`, mock storage hooks, `getAppBasePath`, `getDeploymentNamespace`)
-- `shadow-claw/utils/tool-adapter-bridge` — `createToolAdapterBridge` & `registerNativeWebMcp`
+- `shadow-claw/utils/*` — cross-cutting utilities: `base64`, `bluesky-config`, `coerce`, `dedent`, `delay`, `filename`, `is-binary`, `mime`, `normalize-string-list`, `normalize-workspace-path`, `page-swipe-guard` (`installPageSwipeGuard`, `SWIPE_GUARD_ATTRS`), `parse-boolean-config`, `parse-stored-string-list`, `seo`, `signals`, `tool-adapter-bridge` (`createToolAdapterBridge`, `registerNativeWebMcp`), `ulid`, `vm-bluetooth-host`, `vm-serial-host`, `vm-usb-host`, `workbench-fullscreen` (`resolveWorkbenchFullscreenState`, `setupWorkbenchFullscreen`), and `workspace-fs` (namespaced OPFS/IndexedDB conversation storage client: `listConversations`, `listWorkspaceFiles`, `readWorkspaceFile`, `saveWorkspaceFile`, `deleteWorkspaceFile`, mock storage hooks, `getAppBasePath`, `getDeploymentNamespace`)
 
 ### Component file structure & stories
 

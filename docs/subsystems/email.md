@@ -21,7 +21,7 @@ The subsystem provides complete mail client functionality exposed as a set of to
 
 Email configurations are managed as connection records and stored securely.
 
-- **Connection Records**: Managed via `src/subsystems/email/connections.ts`, connections are stored in IndexedDB under the `INTEGRATION_CONNECTIONS` config key. A connection consists of a plugin ID, a label, enablement status, and plugin-specific configuration (like host, port, and secure flags).
+- **Connection Records**: Managed via `src/subsystems/email/connections.ts`, connections are stored in IndexedDB under the `INTEGRATION_CONNECTIONS` config key. A connection consists of a plugin ID, a label, enablement status, and plugin-specific configuration (like host, port, and secure flags). Saves preserve records belonging to other integration plugins (such as `atproto` from `src/subsystems/bluesky/`).
 - **Plugins**: Supported protocols are defined in `src/subsystems/email/catalog.ts` via `EmailPluginManifest` (e.g., the `imap` plugin which supports both `basic_userpass` and `oauth` auth types).
 - **Credential Storage**: Passwords and OAuth secrets are never stored in plaintext. They are stored as `EmailCredentialRef` objects with the actual secret encrypted by the Cryptography subsystem (`encryptedSecret`).
 

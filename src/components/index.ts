@@ -32,6 +32,7 @@ export {
 export { ShadowClawTools } from "./shadow-claw-tools/shadow-claw-tools.js";
 export { ShadowClawA2UI } from "./shadow-claw-a2ui/shadow-claw-a2ui.js";
 export { ShadowClawA2UIInterceptor } from "./shadow-claw-a2ui-interceptor/shadow-claw-a2ui-interceptor.js";
+export { ShadowClawBlueskyThread } from "./shadow-claw-bluesky-thread/shadow-claw-bluesky-thread.js";
 
 // Common custom elements & shared styles
 export {
@@ -55,6 +56,7 @@ export { ShadowClawStatusBar } from "./common/shadow-claw-status-bar/shadow-claw
 
 // Settings custom elements
 export { ShadowClawAccounts } from "./settings/shadow-claw-accounts/shadow-claw-accounts.js";
+export { ShadowClawBluesky } from "./settings/shadow-claw-bluesky/shadow-claw-bluesky.js";
 export { ShadowClawChannelConfig } from "./settings/shadow-claw-channel-config/shadow-claw-channel-config.js";
 export { ShadowClawControlPlane } from "./settings/shadow-claw-control-plane/shadow-claw-control-plane.js";
 export { ShadowClawGit } from "./settings/shadow-claw-git/shadow-claw-git.js";

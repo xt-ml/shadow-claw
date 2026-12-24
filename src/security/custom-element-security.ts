@@ -19,6 +19,11 @@ import {
   getRuntimeAssetBase,
   isCrossOriginAsset,
 } from "../utils/runtime-assets.js";
+import {
+  isBlueskySiteEnabled,
+  normalizeBlueskySiteConfig,
+  type SiteConfigBluesky,
+} from "../utils/bluesky-config.js";
 
 import type { Config } from "dompurify";
 import type { ShadowClawDatabase } from "../db/types.js";
@@ -146,6 +151,7 @@ export function configureCustomElementSecurity(config: {
     styleSrc?: string[] | string;
     imgSrc?: string[] | string;
   };
+  bluesky?: boolean | SiteConfigBluesky;
 }): void {
   if (!config || typeof config !== "object") {
     return;
@@ -214,6 +220,24 @@ export function configureCustomElementSecurity(config: {
   }
   if (config.security?.imgSrc !== undefined) {
     activeImgSrc = normalizePatternList(config.security.imgSrc);
+  }
+
+  // Only add Bluesky origins to connect-src when the site explicitly opts in.
+  if (isBlueskySiteEnabled(config)) {
+    const normalizedBluesky = normalizeBlueskySiteConfig(config.bluesky);
+    const candidateUrls = [
+      normalizedBluesky.appViewUrl,
+      normalizedBluesky.comments.appViewUrl,
+      normalizedBluesky.pdsUrl,
+    ];
+    const nextConnectSrc = new Set(activeConnectSrc);
+    for (const candidateUrl of candidateUrls) {
+      if (!candidateUrl) continue;
+      try {
+        nextConnectSrc.add(new URL(candidateUrl).origin);
+      } catch {}
+    }
+    activeConnectSrc = Array.from(nextConnectSrc);
   }
 }
 

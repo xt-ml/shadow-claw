@@ -9,6 +9,7 @@ import {
   buildIframeCustomElementScriptsHtml,
   buildIframeImportMapHtml,
 } from "../../../ui/iframe-importmap.js";
+import { isBlueskySiteEnabled } from "../../../utils/bluesky-config.js";
 import {
   getIframeHtmlClass,
   getIframeThemeStyleHtml,
@@ -97,6 +98,12 @@ export async function buildHtmlPageSrcdoc({
     typeof document !== "undefined"
       ? document.getElementById("shadow-claw-site-config")
       : null;
+  let embeddedSiteConfig: any = null;
+  if (configScript && configScript.textContent) {
+    try {
+      embeddedSiteConfig = JSON.parse(configScript.textContent);
+    } catch {}
+  }
   const siteConfigHtml =
     configScript && configScript.textContent
       ? `<script id="shadow-claw-site-config" type="application/json">${configScript.textContent}</script>`
@@ -110,13 +117,22 @@ export async function buildHtmlPageSrcdoc({
   const shouldInjectCustomElementScripts =
     scopedScripts.length > 0 && hasApprovedCustomElement(safeContent);
 
+  const shouldInjectBlueskyThread =
+    isBlueskySiteEnabled(embeddedSiteConfig) &&
+    /<shadow-claw-bluesky-thread[\s>]/i.test(safeContent);
+
   const customElementScriptsHtml = shouldInjectCustomElementScripts
     ? buildIframeCustomElementScriptsHtml(scopedScripts, nonce)
     : "";
 
-  const iframeImportMapHtml = shouldInjectCustomElementScripts
-    ? buildIframeImportMapHtml({ origin, nonce })
+  const blueskyThreadScriptHtml = shouldInjectBlueskyThread
+    ? `<script type="module" nonce="${nonce}">import("shadow-claw/components/shadow-claw-bluesky-thread");</script>`
     : "";
+
+  const iframeImportMapHtml =
+    shouldInjectCustomElementScripts || shouldInjectBlueskyThread
+      ? buildIframeImportMapHtml({ origin, nonce })
+      : "";
 
   const themeStylesheetLink = getIframeThemeStylesheetLink();
 
@@ -133,6 +149,7 @@ export async function buildHtmlPageSrcdoc({
     getIframeThemeStyleHtml(),
     themeStylesheetLink,
     customElementScriptsHtml,
+    blueskyThreadScriptHtml,
     `</head><body class="${getIframeHtmlClass()}">`,
     safeContent,
     "</body></html>",

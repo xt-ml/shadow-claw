@@ -16,7 +16,12 @@ Integration plugins implement a common contract:
 - `actions`: declared operations with JSON-schema-like input/output
 - `executeAction(actionName, input, context)`: runtime action dispatch
 
-The current integration contract is implemented by worker tool adapters and server route handlers. For example, email integration is implemented in `src/worker/tools/email/email.ts` and `src/server/routes/integrations-email.ts`.
+The current integration contract is implemented by worker tool adapters, subsystem catalogs/connections, and optional server route handlers:
+
+- **Email (`imap`)**: `src/subsystems/email/`, `src/worker/tools/email/email.ts`, and `src/server/routes/integrations-email.ts`
+- **Bluesky (`atproto`)**: `src/subsystems/bluesky/` and `src/worker/tools/bluesky/bluesky.ts` (static-first client-side XRPC — no server route required)
+
+Both plugins share `CONFIG_KEYS.INTEGRATION_CONNECTIONS` and preserve records belonging to other plugins when saving.
 
 ## Registry
 
@@ -33,16 +38,10 @@ It enforces:
 
 ## Configurable Plugin Catalog
 
-The configurable protocol catalog is defined by the worker tool metadata and server route handlers for integrations.
-
-- Includes built-in manifests for IMAP, SMTP, RSS, XMPP, AT Protocol, ActivityPub, and Mastodon.
+- **Implemented plugin manifests:** `imap` (`listEmailPluginManifests()` / `getEmailPluginManifest(id)` in `src/subsystems/email/catalog.ts`) and `atproto` (`listBlueskyPluginManifests()` / `getBlueskyPluginManifest(id)` in `src/subsystems/bluesky/catalog.ts`).
+- **Planned protocol templates:** SMTP, RSS, XMPP, ActivityPub, and Mastodon.
 - Each manifest declares expected actions, auth modes, and configurable fields.
 - New protocols can be onboarded by adding a manifest plus a plugin implementation.
-
-Helper APIs:
-
-- `listIntegrationPluginManifests()`
-- `getIntegrationPluginManifest(id)`
 
 ## Connection Records
 

@@ -7,6 +7,11 @@
 import type { ToolDefinition } from "./types.js";
 
 import { bash } from "./bash.js";
+import {
+  bluesky_create_post,
+  bluesky_get_thread,
+  manage_bluesky,
+} from "./bluesky.js";
 import { clear_chat, ask_user } from "./chat.js";
 import {
   manage_email,
@@ -117,6 +122,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   ask_user,
   attach_file_to_chat,
   bash,
+  bluesky_create_post,
+  bluesky_get_thread,
   clear_chat,
   copy_file,
   create_directory,
@@ -167,6 +174,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   list_room_members,
   list_tasks,
   list_tool_profiles,
+  manage_bluesky,
   manage_email,
   manage_tools,
   move_file,

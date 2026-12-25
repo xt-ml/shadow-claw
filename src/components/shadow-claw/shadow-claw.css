@@ -448,6 +448,10 @@ shadow-claw-conversations {
   display: flex;
 }
 
+.page:focus {
+  outline: none;
+}
+
 .chat-split-resize-handle {
   background: transparent;
   cursor: row-resize;

@@ -478,6 +478,7 @@ export class ShadowClaw extends ShadowClawElement {
     if (typeof navigateEvent.intercept === "function") {
       navigateEvent.intercept({
         scroll: "manual",
+        focusReset: "manual",
         handler: async () => {
           await applyRouteFromCurrentLocation(
             this.shadowRoot,

@@ -965,7 +965,7 @@ describe("shadow-claw", () => {
 
     component.handleNavigationApiNavigate(navEvent);
     expect(mockIntercept).toHaveBeenCalledWith(
-      expect.objectContaining({ scroll: "manual" }),
+      expect.objectContaining({ scroll: "manual", focusReset: "manual" }),
     );
 
     const handlerObj = mockIntercept.mock.calls[0][0] as any;
@@ -973,6 +973,18 @@ describe("shadow-claw", () => {
 
     // The file viewer must be closed and root page view restored
     expect(fileViewerStore.file).toBeNull();
+  });
+
+  it("marks the pages scroll container with tabindex=-1 and suppresses .page:focus outline", () => {
+    const comp = new ShadowClaw();
+    const pagesContainer = comp.shadowRoot?.querySelector(
+      '[data-page-id="pages"]',
+    );
+    expect(pagesContainer?.getAttribute("tabindex")).toBe("-1");
+
+    const styles = ShadowClaw.styles as any;
+    const cssText = styles?.cssText || "";
+    expect(cssText).toMatch(/\.page:focus\s*\{[^}]*outline\s*:\s*none/);
   });
 
   it("yields to the main thread during connectedCallback initialization", async () => {

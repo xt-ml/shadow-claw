@@ -1870,6 +1870,74 @@ describe("shadow-claw-pages", () => {
       }
     });
 
+    it("focuses the enclosing .page scroll container on ArrowRight/ArrowLeft navigation and after async render", async () => {
+      const pageContainer = document.createElement("div");
+      pageContainer.className = "page active";
+      const component = new ShadowClawPages();
+      pageContainer.appendChild(component);
+      document.body.appendChild(pageContainer);
+      await component.connectedCallback();
+
+      const focusSpy = jest.spyOn(pageContainer, "focus");
+      const pages = [
+        { groupId: "group-1", path: "docs/first.md" },
+        { groupId: "group-1", path: "docs/second.md" },
+      ];
+      (orchestratorStore as any).pages = pages;
+      component.selectedPage = pages[0];
+      await Promise.resolve();
+
+      (
+        readGroupFile as jest.MockedFunction<typeof readGroupFile>
+      ).mockResolvedValue("# Second Page");
+
+      focusSpy.mockClear();
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+      );
+      expect(pageContainer.getAttribute("tabindex")).toBe("-1");
+      expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+      const callsAtNavigate = focusSpy.mock.calls.length;
+      await component.renderSelectedPage();
+      expect(focusSpy.mock.calls.length).toBeGreaterThan(callsAtNavigate);
+
+      // Press ArrowLeft back to first page
+      focusSpy.mockClear();
+      (component as any).keyNavState.lastNavigationTime = 0;
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }),
+      );
+      expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+      pageContainer.remove();
+    });
+
+    it("does not steal focus to .page on background renderSelectedPage refreshes", async () => {
+      const pageContainer = document.createElement("div");
+      pageContainer.className = "page active";
+      const component = new ShadowClawPages();
+      pageContainer.appendChild(component);
+      document.body.appendChild(pageContainer);
+      await component.connectedCallback();
+
+      const focusSpy = jest.spyOn(pageContainer, "focus");
+      const page = { groupId: "group-1", path: "docs/first.md" };
+      (orchestratorStore as any).pages = [page];
+      component.selectedPage = page;
+      await Promise.resolve();
+
+      (
+        readGroupFile as jest.MockedFunction<typeof readGroupFile>
+      ).mockResolvedValue("# First Page");
+
+      focusSpy.mockClear();
+      await component.renderSelectedPage();
+      expect(focusSpy).not.toHaveBeenCalled();
+
+      pageContainer.remove();
+    });
+
     it("throttles keyboard navigation when holding down arrow keys", async () => {
       const component = new ShadowClawPages();
       document.body.appendChild(component);

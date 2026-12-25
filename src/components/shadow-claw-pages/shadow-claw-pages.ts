@@ -232,6 +232,12 @@ export class ShadowClawPages extends ShadowClawElement {
       }
       if (rendered instanceof HTMLElement && rendered.innerHTML.trim()) {
         this.dsdInitialHtml = rendered.innerHTML;
+        if (
+          isBlueskySiteEnabled(getSiteConfig()) &&
+          rendered.querySelector("shadow-claw-bluesky-thread")
+        ) {
+          void ensureComponentLoaded("bluesky-thread");
+        }
       }
     }
 
@@ -1437,6 +1443,12 @@ export class ShadowClawPages extends ShadowClawElement {
       !rendered.hidden;
 
     if (isAlreadyDsdRendered) {
+      if (
+        isBlueskySiteEnabled(getSiteConfig()) &&
+        rendered.querySelector("shadow-claw-bluesky-thread")
+      ) {
+        void ensureComponentLoaded("bluesky-thread");
+      }
       this.showNavButtonsTemporarily(2500);
 
       return;
@@ -1457,6 +1469,12 @@ export class ShadowClawPages extends ShadowClawElement {
       this.renderedFrontmatterToggle = null;
       removePreviewIframe(root);
       this.showNavButtonsTemporarily(2500);
+      if (
+        isBlueskySiteEnabled(getSiteConfig()) &&
+        rendered.querySelector("shadow-claw-bluesky-thread")
+      ) {
+        void ensureComponentLoaded("bluesky-thread");
+      }
 
       // Lazily cache backing content in background without blocking initial SSR render
       void (async () => {
@@ -1494,6 +1512,7 @@ export class ShadowClawPages extends ShadowClawElement {
                 selectedPage.path,
               );
             }
+            await this.maybeHydrateBlueskyThread(rendered, parsedFm.data);
           }
         } catch {}
       })();

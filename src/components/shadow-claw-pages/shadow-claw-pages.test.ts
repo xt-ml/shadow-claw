@@ -112,6 +112,10 @@ jest.unstable_mockModule("./utils/request-confirmation.js", () => ({
   requestConfirmation: jest.fn(),
 }));
 
+jest.unstable_mockModule("../shadow-claw/utils/load-component.js", () => ({
+  ensureComponentLoaded: jest.fn(async () => undefined),
+}));
+
 const { ShadowClawPages } = await import("./shadow-claw-pages.js");
 const { orchestratorStore } = await import("../../stores/orchestrator.js");
 const { readGroupFile } = await import("../../storage/read-group-file.js");
@@ -125,6 +129,9 @@ const { getConfig } = await import("../../db/get-config.js");
 const { setSanitizedHtml, setTrustedSrcdoc } =
   await import("../../security/trusted-types.js");
 const { requestConfirmation } = await import("./utils/request-confirmation.js");
+const { ensureComponentLoaded } =
+  await import("../shadow-claw/utils/load-component.js");
+const { resetSiteConfigCache } = await import("../../utils/site-config.js");
 const { showError, showSuccess } = await import("../../ui/toast.js");
 const { fileViewerStore } = await import("../../stores/file-viewer.js");
 const { toolsStore } = await import("../../stores/tools.js");
@@ -413,6 +420,96 @@ describe("shadow-claw-pages", () => {
     // setSanitizedHtml should NOT have been called, preserving DSD DOM!
     expect(setSanitizedHtml).toHaveBeenCalledTimes(0);
     expect(rendered.innerHTML).toBe("<p>DSD Pre-rendered Markup</p>");
+  });
+
+  it("lazy-loads bluesky-thread on the DSD fast path when Bluesky is enabled", async () => {
+    resetSiteConfigCache();
+    const configScript = document.createElement("script");
+    configScript.id = "shadow-claw-site-config";
+    configScript.type = "application/json";
+    configScript.textContent = JSON.stringify({
+      bluesky: {
+        enabled: true,
+        comments: { enabled: true, autoAppend: true },
+      },
+    });
+    document.head.appendChild(configScript);
+
+    try {
+      const component = new ShadowClawPages();
+      const root = component.shadowRoot;
+      if (!root) {
+        return;
+      }
+
+      const rendered = root.querySelector(
+        "[data-pages-rendered]",
+      ) as HTMLElement;
+      const dsdMarkup =
+        '<p>Post body</p><shadow-claw-bluesky-thread uri="at://karlherrick.com/app.bsky.feed.post/3n5hjc32aws2y"></shadow-claw-bluesky-thread>';
+      rendered.innerHTML = dsdMarkup;
+      rendered.hidden = false;
+
+      (component as any).dsdInitialPath = "docs/post.md";
+      component.db = {} as any;
+      component.selectedPage = { groupId: "group-1", path: "docs/post.md" };
+
+      (
+        readGroupFile as jest.MockedFunction<typeof readGroupFile>
+      ).mockResolvedValue("Markdown Content");
+
+      await component.renderSelectedPage();
+
+      expect(setSanitizedHtml).toHaveBeenCalledTimes(0);
+      expect(rendered.innerHTML).toBe(dsdMarkup);
+      expect(ensureComponentLoaded).toHaveBeenCalledWith("bluesky-thread");
+    } finally {
+      configScript.remove();
+      resetSiteConfigCache();
+    }
+  });
+
+  it("does not lazy-load bluesky-thread on the DSD fast path when Bluesky is disabled", async () => {
+    resetSiteConfigCache();
+    const configScript = document.createElement("script");
+    configScript.id = "shadow-claw-site-config";
+    configScript.type = "application/json";
+    configScript.textContent = JSON.stringify({
+      bluesky: { enabled: false },
+    });
+    document.head.appendChild(configScript);
+
+    try {
+      const component = new ShadowClawPages();
+      const root = component.shadowRoot;
+      if (!root) {
+        return;
+      }
+
+      const rendered = root.querySelector(
+        "[data-pages-rendered]",
+      ) as HTMLElement;
+      const dsdMarkup =
+        '<p>Post body</p><shadow-claw-bluesky-thread uri="at://karlherrick.com/app.bsky.feed.post/3n5hjc32aws2y"></shadow-claw-bluesky-thread>';
+      rendered.innerHTML = dsdMarkup;
+      rendered.hidden = false;
+
+      (component as any).dsdInitialPath = "docs/post.md";
+      component.db = {} as any;
+      component.selectedPage = { groupId: "group-1", path: "docs/post.md" };
+
+      (
+        readGroupFile as jest.MockedFunction<typeof readGroupFile>
+      ).mockResolvedValue("Markdown Content");
+
+      await component.renderSelectedPage();
+
+      expect(setSanitizedHtml).toHaveBeenCalledTimes(0);
+      expect(ensureComponentLoaded).not.toHaveBeenCalledWith("bluesky-thread");
+    } finally {
+      configScript.remove();
+      resetSiteConfigCache();
+    }
   });
 
   it("preserves pre-rendered DSD markup in place without creating an iframe when initial HTML page matches selectedPage and iframe is disabled", async () => {

@@ -170,8 +170,9 @@
 
       <!-- Main Content -->
       <main class="main-content">
-        <div class="main-content-boot-skeleton" aria-hidden="true">
+        <div class="main-content-boot-skeleton">
           <svg
+            aria-hidden="true"
             class="boot-loading-svg"
             viewBox="0 0 44 44"
             xmlns="http://www.w3.org/2000/svg"
@@ -229,6 +230,12 @@
             </g>
           </svg>
           <div class="boot-loading-text">Preparing workspace...</div>
+          <div class="boot-loading-hint">
+            Workspace not prepared yet?
+            <a class="boot-loading-reload" data-boot-reload="true" href=""
+              >Try reloading.</a
+            >
+          </div>
         </div>
 
         <!-- Chat Page — element stamped on first navigation via showPage() -->

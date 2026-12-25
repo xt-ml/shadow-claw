@@ -1,6 +1,6 @@
 {
   "name": "shadow-claw",
-  "version": "1.82.2",
+  "version": "1.82.3",
   "type": "module",
   "license": "AGPL-3.0",
   "description": "ShadowClaw - multi-runtime AI assistant.",
@@ -258,7 +258,12 @@
     },
     "external-editor": {
       "tmp": "^0.2.7"
-    }
+    },
+    "htmlnano": {
+      "posthtml": "^1.0.0",
+      "posthtml-parser": "^1.0.0"
+    },
+    "parse5": "^8.1.1"
   },
   "build": {
     "appId": "io.github.xt-ml.shadowclaw",

@@ -39,6 +39,7 @@ export {
   BOOT_PENDING_CLASS,
   BOOT_PENDING_ATTR,
   HYDRATION_PENDING_ATTR,
+  BOOT_STALLED_ATTR,
 } from "./constants.js";
 
 let isInitializing = false;

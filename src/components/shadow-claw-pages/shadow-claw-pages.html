@@ -85,6 +85,44 @@
             No pages yet. In Files, use "Set as Page" on a markdown or HTML
             file.
           </div>
+          <div
+            class="pages__loading"
+            data-pages-loading
+            role="status"
+            aria-live="polite"
+            aria-label="Loading page"
+            hidden
+          >
+            <svg
+              aria-hidden="true"
+              class="pages__loading-svg"
+              viewBox="0 0 44 44"
+              xmlns="http://www.w3.org/2000/svg"
+            >
+              <g
+                fill="none"
+                fill-rule="evenodd"
+                stroke-width="2"
+                stroke="currentColor"
+              >
+                <circle
+                  class="pages__loading-ring"
+                  cx="22"
+                  cy="22"
+                  r="20"
+                  vector-effect="non-scaling-stroke"
+                />
+                <circle
+                  class="pages__loading-ring pages__loading-ring--delayed"
+                  cx="22"
+                  cy="22"
+                  r="20"
+                  vector-effect="non-scaling-stroke"
+                />
+              </g>
+            </svg>
+            <div class="pages__loading-text">Loading...</div>
+          </div>
           <div class="pages__rendered" data-pages-rendered hidden></div>
         </div>
       </article>

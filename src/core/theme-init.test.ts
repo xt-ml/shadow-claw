@@ -220,4 +220,75 @@ describe("theme-init initializeThemeAndBootState", () => {
       meta.remove();
     }
   });
+
+  it("handles primary unmodified clicks on [data-boot-reload] including via composedPath()", async () => {
+    const { handleBootReloadClick } = (await import("./theme-init.js")) as any;
+    const reloadFn = jest.fn();
+
+    const host = document.createElement("div");
+    const sr = host.attachShadow({ mode: "open" });
+    const link = document.createElement("a");
+    link.setAttribute("data-boot-reload", "true");
+    link.href = "";
+    sr.appendChild(link);
+    document.body.appendChild(host);
+
+    const preventDefault = jest.fn();
+    const stopPropagation = jest.fn();
+    const handled = handleBootReloadClick(
+      {
+        type: "click",
+        button: 0,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        target: host,
+        composedPath: () => [link, sr, host, document.body],
+        preventDefault,
+        stopPropagation,
+      },
+      reloadFn,
+    );
+
+    expect(handled).toBe(true);
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(stopPropagation).toHaveBeenCalledTimes(1);
+    expect(reloadFn).toHaveBeenCalledTimes(1);
+
+    // Modified clicks and middle clicks are ignored
+    const ctrlClick = new MouseEvent("click", { button: 0, ctrlKey: true });
+    Object.defineProperty(ctrlClick, "composedPath", { value: () => [link] });
+    expect(handleBootReloadClick(ctrlClick, reloadFn)).toBe(false);
+
+    const metaClick = new MouseEvent("click", { button: 0, metaKey: true });
+    Object.defineProperty(metaClick, "composedPath", { value: () => [link] });
+    expect(handleBootReloadClick(metaClick, reloadFn)).toBe(false);
+
+    const middleClick = new MouseEvent("click", { button: 1 });
+    Object.defineProperty(middleClick, "composedPath", { value: () => [link] });
+    expect(handleBootReloadClick(middleClick, reloadFn)).toBe(false);
+
+    // Unrelated element is ignored
+    const other = document.createElement("a");
+    const unrelatedClick = new MouseEvent("click", { button: 0 });
+    Object.defineProperty(unrelatedClick, "composedPath", {
+      value: () => [other],
+    });
+    expect(handleBootReloadClick(unrelatedClick, reloadFn)).toBe(false);
+    expect(reloadFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("sets data-boot-stalled='true' on shadow-claw-chunk-load-error only while boot is pending", () => {
+    initializeThemeAndBootState();
+
+    // Not boot pending -> should not mark stalled
+    window.dispatchEvent(new CustomEvent("shadow-claw-chunk-load-error"));
+    expect(shadowClawEl.hasAttribute("data-boot-stalled")).toBe(false);
+
+    // Boot pending -> should mark stalled immediately
+    shadowClawEl.setAttribute("data-js-boot-pending", "true");
+    window.dispatchEvent(new CustomEvent("shadow-claw-chunk-load-error"));
+    expect(shadowClawEl.getAttribute("data-boot-stalled")).toBe("true");
+  });
 });

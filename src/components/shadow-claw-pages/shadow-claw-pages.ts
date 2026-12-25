@@ -182,6 +182,8 @@ export class ShadowClawPages extends ShadowClawElement {
 
   private dsdInitialPath: string | null = null;
   private dsdInitialHtml: string | null = null;
+  private isPageLoading: boolean = false;
+  private pendingLoadKey: string | null = null;
   private pendingScrollContainerFocus: boolean = false;
   private renderedContent: string | null = null;
   private renderedFrontmatterToggle: boolean | null = null;
@@ -373,7 +375,9 @@ export class ShadowClawPages extends ShadowClawElement {
     this.renderedContent = null;
     this.renderedFrontmatterToggle = null;
     this.dsdInitialPath = null;
+    this.pendingLoadKey = null;
     this.pendingScrollContainerFocus = false;
+    this.setLoadingState(false);
 
     if (this.themeObserver) {
       this.themeObserver.disconnect();
@@ -816,6 +820,210 @@ export class ShadowClawPages extends ShadowClawElement {
       void this.renderSelectedPage();
     }
   };
+
+  private ensureLoadingElement(root: ShadowRoot): HTMLElement | null {
+    const existing = root.querySelector("[data-pages-loading]");
+    if (existing instanceof HTMLElement) {
+      return existing;
+    }
+
+    const container = root.querySelector(".pages__viewer-scroll");
+    if (!container) {
+      return null;
+    }
+
+    const wrapper = document.createElement("div");
+    wrapper.className = "pages__loading";
+    wrapper.setAttribute("data-pages-loading", "");
+    wrapper.setAttribute("role", "status");
+    wrapper.setAttribute("aria-live", "polite");
+    wrapper.setAttribute("aria-label", "Loading page");
+    wrapper.hidden = true;
+
+    const svgNs = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNs, "svg");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("class", "pages__loading-svg");
+    svg.setAttribute("viewBox", "0 0 44 44");
+
+    const group = document.createElementNS(svgNs, "g");
+    group.setAttribute("fill", "none");
+    group.setAttribute("fill-rule", "evenodd");
+    group.setAttribute("stroke-width", "2");
+    group.setAttribute("stroke", "currentColor");
+
+    const ring1 = document.createElementNS(svgNs, "circle");
+    ring1.setAttribute("class", "pages__loading-ring");
+    ring1.setAttribute("cx", "22");
+    ring1.setAttribute("cy", "22");
+    ring1.setAttribute("r", "20");
+    ring1.setAttribute("vector-effect", "non-scaling-stroke");
+
+    const ring2 = document.createElementNS(svgNs, "circle");
+    ring2.setAttribute(
+      "class",
+      "pages__loading-ring pages__loading-ring--delayed",
+    );
+    ring2.setAttribute("cx", "22");
+    ring2.setAttribute("cy", "22");
+    ring2.setAttribute("r", "20");
+    ring2.setAttribute("vector-effect", "non-scaling-stroke");
+
+    group.appendChild(ring1);
+    group.appendChild(ring2);
+    svg.appendChild(group);
+
+    const text = document.createElement("div");
+    text.className = "pages__loading-text";
+    text.textContent = "Loading...";
+
+    wrapper.appendChild(svg);
+    wrapper.appendChild(text);
+
+    const rendered = root.querySelector("[data-pages-rendered]");
+    if (rendered && rendered.parentNode === container) {
+      container.insertBefore(wrapper, rendered);
+    } else {
+      container.appendChild(wrapper);
+    }
+
+    return wrapper;
+  }
+
+  private isTargetAlreadyRendered(target: SavedPageRef): boolean {
+    const root = this.shadowRoot;
+    if (!root) {
+      return false;
+    }
+
+    const targetKey = `${target.groupId}:${target.path}`;
+    const rendered = root.querySelector("[data-pages-rendered]");
+    const iframe = root.querySelector("[data-pages-iframe]");
+
+    if (
+      this.renderedKey === targetKey &&
+      ((rendered instanceof HTMLElement &&
+        rendered.children.length > 0 &&
+        !rendered.hidden) ||
+        (iframe instanceof HTMLIFrameElement && !iframe.hidden))
+    ) {
+      return true;
+    }
+
+    if (
+      !this.renderedKey &&
+      Boolean(
+        this.dsdInitialPath &&
+        matchesPagePath(this.dsdInitialPath, target.path),
+      ) &&
+      rendered instanceof HTMLElement &&
+      rendered.children.length > 0 &&
+      !rendered.hidden
+    ) {
+      return true;
+    }
+
+    return false;
+  }
+
+  private setLoadingState(loading: boolean): void {
+    this.isPageLoading = loading;
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+
+    const viewer = root.querySelector(".pages__viewer");
+    const loadingEl = this.ensureLoadingElement(root);
+    const rendered = root.querySelector("[data-pages-rendered]");
+    const empty = root.querySelector("[data-pages-empty]");
+    const iframe = root.querySelector("[data-pages-iframe]");
+
+    if (loading) {
+      if (loadingEl) {
+        loadingEl.hidden = false;
+      }
+      if (rendered instanceof HTMLElement) {
+        rendered.hidden = true;
+      }
+      if (empty instanceof HTMLElement) {
+        empty.hidden = true;
+      }
+      if (iframe instanceof HTMLIFrameElement) {
+        iframe.hidden = true;
+      }
+      if (viewer instanceof HTMLElement) {
+        viewer.setAttribute("aria-busy", "true");
+      }
+    } else {
+      if (loadingEl) {
+        loadingEl.hidden = true;
+      }
+      if (viewer instanceof HTMLElement) {
+        viewer.removeAttribute("aria-busy");
+      }
+    }
+  }
+
+  beginPageLoad(target: SavedPageRef | null | undefined): void {
+    if (!target || this.isTargetAlreadyRendered(target)) {
+      return;
+    }
+    this.pendingLoadKey = `${target.groupId}:${target.path}`;
+    this.setLoadingState(true);
+  }
+
+  clearPendingPageLoad(target?: SavedPageRef | null): void {
+    if (!this.pendingLoadKey) {
+      return;
+    }
+    if (target && this.pendingLoadKey !== `${target.groupId}:${target.path}`) {
+      return;
+    }
+    this.pendingLoadKey = null;
+    if (this.isPageLoading) {
+      this.setLoadingState(false);
+      const root = this.shadowRoot;
+      const rendered = root?.querySelector("[data-pages-rendered]");
+      const iframe = root?.querySelector("[data-pages-iframe]");
+      if (iframe instanceof HTMLIFrameElement) {
+        iframe.hidden = false;
+      } else if (
+        rendered instanceof HTMLElement &&
+        rendered.children.length > 0
+      ) {
+        rendered.hidden = false;
+      }
+    }
+  }
+
+  private resetScrollToTop(): void {
+    if (typeof window !== "undefined" && window.location?.hash) {
+      return;
+    }
+    const root = this.shadowRoot;
+    const viewerScroll = root?.querySelector(".pages__viewer-scroll");
+    if (viewerScroll instanceof HTMLElement) {
+      if (typeof viewerScroll.scrollTo === "function") {
+        viewerScroll.scrollTo(0, 0);
+      } else {
+        viewerScroll.scrollTop = 0;
+      }
+    }
+
+    let ancestor: HTMLElement | null = this.parentElement;
+    while (ancestor) {
+      if (ancestor.classList.contains("page")) {
+        if (typeof ancestor.scrollTo === "function") {
+          ancestor.scrollTo(0, 0);
+        } else {
+          ancestor.scrollTop = 0;
+        }
+        break;
+      }
+      ancestor = ancestor.parentElement;
+    }
+  }
 
   private consumePendingScrollContainerFocus() {
     if (!this.pendingScrollContainerFocus) {
@@ -1424,6 +1632,8 @@ export class ShadowClawPages extends ShadowClawElement {
           selectedPage.groupId,
         ))
     ) {
+      this.pendingLoadKey = null;
+      this.setLoadingState(false);
       this.renderedKey = null;
       this.renderedContent = null;
       this.renderedFrontmatterToggle = null;
@@ -1436,8 +1646,15 @@ export class ShadowClawPages extends ShadowClawElement {
       return;
     }
 
-    const token = ++this.renderToken;
     const pageKey = `${selectedPage.groupId}:${selectedPage.path}`;
+    if (this.pendingLoadKey && this.pendingLoadKey !== pageKey) {
+      return;
+    }
+    if (this.pendingLoadKey === pageKey) {
+      this.pendingLoadKey = null;
+    }
+
+    const token = ++this.renderToken;
 
     const useInitialIframe =
       isHtmlPath(selectedPage.path) &&
@@ -1456,6 +1673,7 @@ export class ShadowClawPages extends ShadowClawElement {
       !rendered.hidden;
 
     if (isAlreadyDsdRendered) {
+      this.setLoadingState(false);
       if (
         isBlueskySiteEnabled(getSiteConfig()) &&
         rendered.querySelector("shadow-claw-bluesky-thread")
@@ -1477,6 +1695,7 @@ export class ShadowClawPages extends ShadowClawElement {
       !rendered.hidden;
 
     if (hasDsdSeed && isDirectRenderable) {
+      this.setLoadingState(false);
       this.renderedKey = pageKey;
       empty.hidden = true;
       rendered.hidden = false;
@@ -1533,6 +1752,19 @@ export class ShadowClawPages extends ShadowClawElement {
       })();
 
       return;
+    }
+
+    const isMatchingDsdSeed =
+      !this.renderedKey &&
+      Boolean(
+        this.dsdInitialPath &&
+        matchesPagePath(this.dsdInitialPath, selectedPage.path),
+      ) &&
+      rendered.children.length > 0 &&
+      !rendered.hidden;
+    const isPageTransition = this.renderedKey !== pageKey && !isMatchingDsdSeed;
+    if (isPageTransition) {
+      this.setLoadingState(true);
     }
 
     try {
@@ -1706,7 +1938,6 @@ export class ShadowClawPages extends ShadowClawElement {
           }
 
           removePreviewIframe(root);
-          rendered.hidden = false;
 
           const rawScriptSrcs: string[] = [];
           const scriptSrcRegex = /<script\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi;
@@ -1796,6 +2027,14 @@ export class ShadowClawPages extends ShadowClawElement {
             parsedFrontmatter?.data,
           );
 
+          if (token !== this.renderToken) {
+            return;
+          }
+
+          this.setLoadingState(false);
+          rendered.hidden = false;
+          this.resetScrollToTop();
+
           await Promise.all(
             resolvedScripts.map(async (desc) => {
               if (desc.hasInit) {
@@ -1848,17 +2087,6 @@ export class ShadowClawPages extends ShadowClawElement {
           this.showNavButtonsTemporarily(2500);
           this.consumePendingScrollContainerFocus();
 
-          if (!window.location.hash) {
-            const viewerScroll = root.querySelector(".pages__viewer-scroll");
-            if (viewerScroll instanceof HTMLElement) {
-              if (typeof viewerScroll.scrollTo === "function") {
-                viewerScroll.scrollTo(0, 0);
-              } else {
-                viewerScroll.scrollTop = 0;
-              }
-            }
-          }
-
           return;
         }
 
@@ -1897,7 +2125,7 @@ export class ShadowClawPages extends ShadowClawElement {
           iframe.style.height = `${rendered.offsetHeight}px`;
         }
         if (
-          hasExistingRendered &&
+          (hasExistingRendered || isPageTransition) &&
           (typeof process === "undefined" || process.env?.NODE_ENV !== "test")
         ) {
           await new Promise<void>((resolve) => {
@@ -1907,8 +2135,11 @@ export class ShadowClawPages extends ShadowClawElement {
               done = true;
               iframe.removeEventListener("load", onDone);
               iframe.removeEventListener("error", onDone);
-              rendered.hidden = true;
-              iframe.hidden = false;
+              if (token === this.renderToken) {
+                this.setLoadingState(false);
+                rendered.hidden = true;
+                iframe.hidden = false;
+              }
               resolve();
             };
             iframe.addEventListener("load", onDone, { once: true });
@@ -1916,6 +2147,7 @@ export class ShadowClawPages extends ShadowClawElement {
             setTimeout(onDone, 3000);
           });
         } else {
+          this.setLoadingState(false);
           rendered.hidden = true;
           iframe.hidden = false;
         }
@@ -1965,8 +2197,6 @@ export class ShadowClawPages extends ShadowClawElement {
 
           return;
         }
-
-        rendered.hidden = false;
 
         const { renderMarkdown } = await import("../../content/markdown.js");
         const html = await renderMarkdown(content, {
@@ -2068,6 +2298,11 @@ export class ShadowClawPages extends ShadowClawElement {
           return;
         }
 
+        this.setLoadingState(false);
+        rendered.hidden = false;
+        if (isPageTransition) {
+          this.resetScrollToTop();
+        }
         this.renderedKey = pageKey;
         this.renderedContent = content;
         this.renderedFrontmatterToggle = renderFrontmatter;
@@ -2092,8 +2327,12 @@ export class ShadowClawPages extends ShadowClawElement {
         return;
       }
 
-      rendered.hidden = false;
       rendered.textContent = content;
+      this.setLoadingState(false);
+      rendered.hidden = false;
+      if (isPageTransition) {
+        this.resetScrollToTop();
+      }
       this.renderedKey = pageKey;
       this.renderedContent = content;
       this.renderedFrontmatterToggle = null;
@@ -2101,6 +2340,10 @@ export class ShadowClawPages extends ShadowClawElement {
       this.showNavButtonsTemporarily(2500);
       this.consumePendingScrollContainerFocus();
     } catch (error) {
+      if (token !== this.renderToken) {
+        return;
+      }
+      this.setLoadingState(false);
       this.renderedKey = null;
       this.renderedContent = null;
       this.renderedFrontmatterToggle = null;

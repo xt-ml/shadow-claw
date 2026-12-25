@@ -1009,4 +1009,34 @@ describe("shadow-claw", () => {
       }
     }
   });
+
+  it("includes an accessible boot stall hint and reload link inside .main-content-boot-skeleton", () => {
+    const comp = new ShadowClaw();
+    const skeleton = comp.shadowRoot?.querySelector(
+      ".main-content-boot-skeleton",
+    );
+    expect(skeleton).not.toBeNull();
+    expect(skeleton?.hasAttribute("aria-hidden")).toBe(false);
+
+    const svg = skeleton?.querySelector(".boot-loading-svg");
+    expect(svg?.getAttribute("aria-hidden")).toBe("true");
+
+    const hint = skeleton?.querySelector(".boot-loading-hint");
+    expect(hint).not.toBeNull();
+    expect(hint?.textContent).toContain("Workspace not prepared yet?");
+
+    const reloadLink = hint?.querySelector(
+      "a.boot-loading-reload[data-boot-reload='true']",
+    ) as HTMLAnchorElement | null;
+    expect(reloadLink).not.toBeNull();
+    expect(reloadLink?.getAttribute("href")).toBe("");
+    expect(reloadLink?.textContent?.trim()).toBe("Try reloading.");
+
+    const styles = ShadowClaw.styles as any;
+    const cssText = styles?.cssText || "";
+    expect(cssText).toContain(".boot-loading-hint");
+    expect(cssText).toContain("var(--shadow-claw-boot-stall-delay, 30s)");
+    expect(cssText).toContain("boot-hint-reveal");
+    expect(cssText).toContain("data-boot-stalled");
+  });
 });

@@ -270,6 +270,8 @@ describe("applyRoute", () => {
       route.page = "pages";
       route.path = "/test-page";
       pagesComp = {
+        beginPageLoad: jest.fn(),
+        clearPendingPageLoad: jest.fn(),
         renderSelectedPage: jest.fn<any>().mockResolvedValue(undefined),
         handleAnchorNavigation: jest.fn().mockReturnValue(true),
       };
@@ -283,6 +285,60 @@ describe("applyRoute", () => {
           return null;
         });
       }
+    });
+
+    it("calls beginPageLoad before showPage and clearPendingPageLoad after completion", async () => {
+      const order: string[] = [];
+      pagesComp.beginPageLoad.mockImplementation(() => order.push("begin"));
+      mockShowPage.mockImplementation(() => order.push("showPage"));
+      pagesComp.clearPendingPageLoad.mockImplementation(() =>
+        order.push("clear"),
+      );
+
+      await applyRoute(shadow, shadowClaw, db, fStore, oStore, route);
+
+      expect(pagesComp.beginPageLoad).toHaveBeenCalledWith({
+        groupId: "group1",
+        path: "/test-page",
+      });
+      expect(pagesComp.clearPendingPageLoad).toHaveBeenCalledWith({
+        groupId: "group1",
+        path: "/test-page",
+      });
+      expect(order).toEqual(["begin", "showPage", "clear"]);
+    });
+
+    it("calls clearPendingPageLoad even when setActivePinnedPage rejects", async () => {
+      oStore.setActivePinnedPage.mockRejectedValue(new Error("DB error"));
+
+      await expect(
+        applyRoute(shadow, shadowClaw, db, fStore, oStore, route),
+      ).rejects.toThrow("DB error");
+
+      expect(pagesComp.beginPageLoad).toHaveBeenCalledWith({
+        groupId: "group1",
+        path: "/test-page",
+      });
+      expect(pagesComp.clearPendingPageLoad).toHaveBeenCalledWith({
+        groupId: "group1",
+        path: "/test-page",
+      });
+    });
+
+    it("calls beginPageLoad with effectiveDefaultPage before showPage when route.path is omitted", async () => {
+      route.path = undefined;
+      oStore.effectiveDefaultPage = { groupId: "group1", path: "index.html" };
+      const order: string[] = [];
+      pagesComp.beginPageLoad.mockImplementation(() => order.push("begin"));
+      mockShowPage.mockImplementation(() => order.push("showPage"));
+
+      await applyRoute(shadow, shadowClaw, db, fStore, oStore, route);
+
+      expect(pagesComp.beginPageLoad).toHaveBeenCalledWith({
+        groupId: "group1",
+        path: "index.html",
+      });
+      expect(order).toEqual(["begin", "showPage"]);
     });
 
     it("should call setActivePinnedPage and render when pages component exists", async () => {

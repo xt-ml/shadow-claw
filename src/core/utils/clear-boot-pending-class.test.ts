@@ -3,6 +3,7 @@ import { clearBootPendingClass } from "./clear-boot-pending-class.js";
 import {
   BOOT_PENDING_ATTR,
   BOOT_PENDING_CLASS,
+  BOOT_STALLED_ATTR,
   HYDRATION_PENDING_ATTR,
 } from "../constants.js";
 
@@ -31,12 +32,14 @@ describe("clearBootPendingClass", () => {
     const host = document.createElement("shadow-claw");
     host.setAttribute(BOOT_PENDING_ATTR, "true");
     host.setAttribute(HYDRATION_PENDING_ATTR, "true");
+    host.setAttribute(BOOT_STALLED_ATTR, "true");
     document.body.appendChild(host);
 
     try {
       clearBootPendingClass(document);
       expect(host.hasAttribute(BOOT_PENDING_ATTR)).toBe(false);
       expect(host.hasAttribute(HYDRATION_PENDING_ATTR)).toBe(false);
+      expect(host.hasAttribute(BOOT_STALLED_ATTR)).toBe(false);
     } finally {
       host.remove();
     }

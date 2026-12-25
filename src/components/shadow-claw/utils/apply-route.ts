@@ -60,70 +60,10 @@ export async function applyRoute(
     }
   }
 
-  if (resolvedPage) {
-    if (anchor) {
-      showPage(shadow, shadowClaw, db, oStore, resolvedPage, true, false);
-    } else {
-      showPage(shadow, shadowClaw, db, oStore, resolvedPage);
-    }
-  }
-
-  if (resolvedPage === "settings" && anchor) {
-    await ensureComponentLoaded("settings");
-    if (shadowClaw.currentPage === "settings") {
-      await applyAnchorWithRetry(() => {
-        const settings = shadow?.querySelector<ShadowClawSettings>(
-          "shadow-claw-settings",
-        );
-        return settings?.handleAnchorNavigation(anchor) ?? false;
-      });
-    }
-  }
-
-  if (resolvedPage === "files" && path) {
-    const hasExtension = /\.[^./]+$/u.test(path);
-    if (hasExtension) {
-      try {
-        await fStore.openFile(db, path, groupId || oStore.activeGroupId);
-        if (anchor) {
-          await applyAnchorWithRetry(() => {
-            const viewer = shadow?.querySelector(
-              "shadow-claw-file-viewer",
-            ) as any;
-            if (viewer && typeof viewer.handleAnchorNavigation === "function") {
-              return !!viewer.handleAnchorNavigation(anchor);
-            }
-
-            return false;
-          });
-        }
-      } catch (err) {
-        console.error("Failed to open file via route navigation:", path, err);
-      }
-    } else {
-      try {
-        await oStore.setCurrentPath(db, path);
-        fStore.closeFile();
-      } catch (err) {
-        console.error("Failed to open folder via route navigation:", path, err);
-      }
-    }
-  }
+  let targetPinnedPage: { groupId: string; path: string } | null = null;
+  let shouldPinPage = false;
 
   if (resolvedPage === "pages") {
-    // The pages component is lazy-loaded via a dynamic import that is
-    // fire-and-forgotten from showPage(). On initial boot the import may
-    // still be in-flight here, leaving the DSD-prerendered element in the
-    // DOM but not yet upgraded. Awaiting whenDefined() guarantees the
-    // element is fully upgraded before clearBootPendingClass() fires —
-    // regardless of whether a specific page path is in the URL. The upgrade
-    // synchronously runs the connectedCallback() preamble which clears stale
-    // SSR content, so the first visible frame after boot always shows CSR.
-    if (typeof customElements !== "undefined") {
-      await customElements.whenDefined("shadow-claw-pages");
-    }
-
-    // When a specific path is in the URL, pin it before rendering.
     if (path) {
       const targetGroup = groupId || oStore.activeGroupId || DEFAULT_GROUP_ID;
       const isAllowed =
@@ -131,44 +71,143 @@ export async function applyRoute(
           ? oStore.isPageAllowed(path, targetGroup)
           : true;
       if (isAllowed) {
-        await oStore.setActivePinnedPage(db, {
+        targetPinnedPage = {
           groupId: targetGroup,
           path: path,
-        });
+        };
       } else {
-        const defaultPage =
+        targetPinnedPage =
           oStore.effectiveDefaultPage ||
           (oStore.pages && oStore.pages[0]) ||
           null;
-        await oStore.setActivePinnedPage(db, defaultPage);
       }
+      shouldPinPage = true;
     } else {
       const defaultPage =
         oStore.effectiveDefaultPage ||
         (oStore.pages && oStore.pages[0]) ||
         null;
       if (defaultPage) {
-        await oStore.setActivePinnedPage(db, defaultPage);
+        targetPinnedPage = defaultPage;
+        shouldPinPage = true;
+      }
+    }
+  }
+
+  const existingPagesComp =
+    resolvedPage === "pages"
+      ? (shadow?.querySelector("shadow-claw-pages") as any)
+      : null;
+
+  if (
+    shouldPinPage &&
+    targetPinnedPage &&
+    typeof existingPagesComp?.beginPageLoad === "function"
+  ) {
+    existingPagesComp.beginPageLoad(targetPinnedPage);
+  }
+
+  try {
+    if (resolvedPage) {
+      if (anchor) {
+        showPage(shadow, shadowClaw, db, oStore, resolvedPage, true, false);
+      } else {
+        showPage(shadow, shadowClaw, db, oStore, resolvedPage);
       }
     }
 
-    // Always render the active pinned page (either just-set from path, or the
-    // persisted default page).
-    const pagesComp = shadow?.querySelector("shadow-claw-pages") as any;
-    if (pagesComp && typeof pagesComp.renderSelectedPage === "function") {
-      await pagesComp.renderSelectedPage();
-      if (typeof pagesComp.setupAutoRefreshTimer === "function") {
-        void pagesComp.setupAutoRefreshTimer();
-      }
-      if (anchor) {
+    if (resolvedPage === "settings" && anchor) {
+      await ensureComponentLoaded("settings");
+      if (shadowClaw.currentPage === "settings") {
         await applyAnchorWithRetry(() => {
-          if (typeof pagesComp.handleAnchorNavigation === "function") {
-            return !!pagesComp.handleAnchorNavigation(anchor);
-          }
-
-          return false;
-        }, 10);
+          const settings = shadow?.querySelector<ShadowClawSettings>(
+            "shadow-claw-settings",
+          );
+          return settings?.handleAnchorNavigation(anchor) ?? false;
+        });
       }
+    }
+
+    if (resolvedPage === "files" && path) {
+      const hasExtension = /\.[^./]+$/u.test(path);
+      if (hasExtension) {
+        try {
+          await fStore.openFile(db, path, groupId || oStore.activeGroupId);
+          if (anchor) {
+            await applyAnchorWithRetry(() => {
+              const viewer = shadow?.querySelector(
+                "shadow-claw-file-viewer",
+              ) as any;
+              if (
+                viewer &&
+                typeof viewer.handleAnchorNavigation === "function"
+              ) {
+                return !!viewer.handleAnchorNavigation(anchor);
+              }
+
+              return false;
+            });
+          }
+        } catch (err) {
+          console.error("Failed to open file via route navigation:", path, err);
+        }
+      } else {
+        try {
+          await oStore.setCurrentPath(db, path);
+          fStore.closeFile();
+        } catch (err) {
+          console.error(
+            "Failed to open folder via route navigation:",
+            path,
+            err,
+          );
+        }
+      }
+    }
+
+    if (resolvedPage === "pages") {
+      // The pages component is lazy-loaded via a dynamic import that is
+      // fire-and-forgotten from showPage(). On initial boot the import may
+      // still be in-flight here, leaving the DSD-prerendered element in the
+      // DOM but not yet upgraded. Awaiting whenDefined() guarantees the
+      // element is fully upgraded before clearBootPendingClass() fires —
+      // regardless of whether a specific page path is in the URL. The upgrade
+      // synchronously runs the connectedCallback() preamble which clears stale
+      // SSR content, so the first visible frame after boot always shows CSR.
+      if (typeof customElements !== "undefined") {
+        await customElements.whenDefined("shadow-claw-pages");
+      }
+
+      if (shouldPinPage) {
+        await oStore.setActivePinnedPage(db, targetPinnedPage);
+      }
+
+      // Always render the active pinned page (either just-set from path, or the
+      // persisted default page).
+      const pagesComp = shadow?.querySelector("shadow-claw-pages") as any;
+      if (pagesComp && typeof pagesComp.renderSelectedPage === "function") {
+        await pagesComp.renderSelectedPage();
+        if (typeof pagesComp.setupAutoRefreshTimer === "function") {
+          void pagesComp.setupAutoRefreshTimer();
+        }
+        if (anchor) {
+          await applyAnchorWithRetry(() => {
+            if (typeof pagesComp.handleAnchorNavigation === "function") {
+              return !!pagesComp.handleAnchorNavigation(anchor);
+            }
+
+            return false;
+          }, 10);
+        }
+      }
+    }
+  } finally {
+    if (
+      shouldPinPage &&
+      targetPinnedPage &&
+      typeof existingPagesComp?.clearPendingPageLoad === "function"
+    ) {
+      existingPagesComp.clearPendingPageLoad(targetPinnedPage);
     }
   }
 

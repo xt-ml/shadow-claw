@@ -3360,4 +3360,322 @@ describe("shadow-claw-pages", () => {
       document.body.removeChild(legacy);
     });
   });
+
+  describe("page transition loading indicator", () => {
+    it("hides rendered/empty/iframe, reveals loading indicator, and sets aria-busy on beginPageLoad for a different page", () => {
+      const component = new ShadowClawPages();
+      const root = component.shadowRoot!;
+      const viewer = root.querySelector(".pages__viewer") as HTMLElement;
+      const rendered = root.querySelector(
+        "[data-pages-rendered]",
+      ) as HTMLElement;
+      const empty = root.querySelector("[data-pages-empty]") as HTMLElement;
+      const iframe = document.createElement("iframe");
+      iframe.setAttribute("data-pages-iframe", "");
+      iframe.hidden = false;
+      rendered.before(iframe);
+
+      rendered.hidden = false;
+      rendered.innerHTML = "<article>Old post</article>";
+      empty.hidden = false;
+      (component as any).renderedKey = "group-1:index.html";
+
+      (component as any).beginPageLoad({
+        groupId: "group-1",
+        path: "posts/new-post.md",
+      });
+
+      const loading = root.querySelector(
+        "[data-pages-loading]",
+      ) as HTMLElement | null;
+      expect(loading).not.toBeNull();
+      expect(loading?.hidden).toBe(false);
+      expect(rendered.hidden).toBe(true);
+      expect(empty.hidden).toBe(true);
+      expect(iframe.hidden).toBe(true);
+      expect(viewer.getAttribute("aria-busy")).toBe("true");
+    });
+
+    it("treats beginPageLoad for the already-rendered page or matching DSD seed as a no-op", () => {
+      const component = new ShadowClawPages();
+      const root = component.shadowRoot!;
+      const viewer = root.querySelector(".pages__viewer") as HTMLElement;
+      const rendered = root.querySelector(
+        "[data-pages-rendered]",
+      ) as HTMLElement;
+
+      rendered.hidden = false;
+      rendered.innerHTML = "<article>Current post</article>";
+      (component as any).renderedKey = "group-1:posts/current.md";
+
+      (component as any).beginPageLoad({
+        groupId: "group-1",
+        path: "posts/current.md",
+      });
+
+      let loading = root.querySelector(
+        "[data-pages-loading]",
+      ) as HTMLElement | null;
+      expect(loading?.hidden ?? true).toBe(true);
+      expect(rendered.hidden).toBe(false);
+      expect(viewer.getAttribute("aria-busy")).toBeNull();
+
+      // Matching initial DSD seed
+      (component as any).renderedKey = null;
+      (component as any).dsdInitialPath = "index.html";
+      (component as any).beginPageLoad({
+        groupId: "group-1",
+        path: "pages/main/index.html",
+      });
+
+      loading = root.querySelector(
+        "[data-pages-loading]",
+      ) as HTMLElement | null;
+      expect(loading?.hidden ?? true).toBe(true);
+      expect(rendered.hidden).toBe(false);
+      expect(viewer.getAttribute("aria-busy")).toBeNull();
+    });
+
+    it("ignores stray renderSelectedPage calls for the old page while beginPageLoad is pending for a new target", async () => {
+      const component = new ShadowClawPages();
+      component.db = {} as any;
+      const root = component.shadowRoot!;
+      const viewer = root.querySelector(".pages__viewer") as HTMLElement;
+      const rendered = root.querySelector(
+        "[data-pages-rendered]",
+      ) as HTMLElement;
+
+      rendered.hidden = false;
+      rendered.innerHTML = "<article>Feed page</article>";
+      (component as any).renderedKey = "group-1:index.html";
+      component.selectedPage = { groupId: "group-1", path: "index.html" };
+
+      (readGroupFile as jest.MockedFunction<typeof readGroupFile>).mockClear();
+
+      (component as any).beginPageLoad({
+        groupId: "group-1",
+        path: "posts/block-garden.md",
+      });
+
+      await component.renderSelectedPage();
+
+      const loading = root.querySelector(
+        "[data-pages-loading]",
+      ) as HTMLElement | null;
+      expect(loading?.hidden).toBe(false);
+      expect(rendered.hidden).toBe(true);
+      expect(viewer.getAttribute("aria-busy")).toBe("true");
+      expect(readGroupFile).not.toHaveBeenCalled();
+    });
+
+    it("restores non-loading state via clearPendingPageLoad when navigation aborts", () => {
+      const component = new ShadowClawPages();
+      const root = component.shadowRoot!;
+      const viewer = root.querySelector(".pages__viewer") as HTMLElement;
+      const rendered = root.querySelector(
+        "[data-pages-rendered]",
+      ) as HTMLElement;
+
+      rendered.hidden = false;
+      rendered.innerHTML = "<article>Feed page</article>";
+      (component as any).renderedKey = "group-1:index.html";
+
+      (component as any).beginPageLoad({
+        groupId: "group-1",
+        path: "posts/aborted.md",
+      });
+      expect(
+        (root.querySelector("[data-pages-loading]") as HTMLElement | null)
+          ?.hidden,
+      ).toBe(false);
+
+      // Mismatched target does not clear pending load
+      (component as any).clearPendingPageLoad({
+        groupId: "group-1",
+        path: "posts/other.md",
+      });
+      expect(
+        (root.querySelector("[data-pages-loading]") as HTMLElement | null)
+          ?.hidden,
+      ).toBe(false);
+
+      // Matching target clears pending load and restores rendered view
+      (component as any).clearPendingPageLoad({
+        groupId: "group-1",
+        path: "posts/aborted.md",
+      });
+      expect(
+        (root.querySelector("[data-pages-loading]") as HTMLElement | null)
+          ?.hidden,
+      ).toBe(true);
+      expect(rendered.hidden).toBe(false);
+      expect(viewer.getAttribute("aria-busy")).toBeNull();
+    });
+
+    it("keeps loading indicator visible and rendered hidden during async markdown transition, then swaps on completion", async () => {
+      const component = new ShadowClawPages();
+      component.db = {} as any;
+      const root = component.shadowRoot!;
+      const viewer = root.querySelector(".pages__viewer") as HTMLElement;
+      const rendered = root.querySelector(
+        "[data-pages-rendered]",
+      ) as HTMLElement;
+
+      rendered.hidden = false;
+      rendered.innerHTML = "<article>Old Feed Post 1</article>";
+      (component as any).renderedKey = "group-1:index.html";
+
+      let resolveRead!: (value: string) => void;
+      (
+        readGroupFile as jest.MockedFunction<typeof readGroupFile>
+      ).mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            resolveRead = resolve;
+          }),
+      );
+
+      let resolveMarkdown!: (value: string) => void;
+      (
+        renderMarkdown as jest.MockedFunction<typeof renderMarkdown>
+      ).mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            resolveMarkdown = resolve;
+          }),
+      );
+
+      orchestratorStore._activePinnedPage.set({
+        groupId: "group-1",
+        path: "posts/block-garden.md",
+      });
+
+      const renderPromise = component.renderSelectedPage();
+
+      // While readGroupFile is pending
+      let loading = root.querySelector(
+        "[data-pages-loading]",
+      ) as HTMLElement | null;
+      expect(loading?.hidden).toBe(false);
+      expect(rendered.hidden).toBe(true);
+      expect(viewer.getAttribute("aria-busy")).toBe("true");
+
+      resolveRead("# Block Garden\n\nPost body");
+      await new Promise((r) => setTimeout(r, 0));
+
+      // While renderMarkdown is still pending, rendered must remain hidden
+      loading = root.querySelector(
+        "[data-pages-loading]",
+      ) as HTMLElement | null;
+      expect(loading?.hidden).toBe(false);
+      expect(rendered.hidden).toBe(true);
+
+      resolveMarkdown(
+        "<article><h1>Block Garden</h1><p>Post body</p></article>",
+      );
+      await renderPromise;
+
+      expect(loading?.hidden).toBe(true);
+      expect(rendered.hidden).toBe(false);
+      expect(rendered.innerHTML).toContain("Block Garden");
+      expect(viewer.getAttribute("aria-busy")).toBeNull();
+    });
+
+    it("does not show loading indicator or hide content on same-page refresh", async () => {
+      const component = new ShadowClawPages();
+      component.db = {} as any;
+      const root = component.shadowRoot!;
+      const viewer = root.querySelector(".pages__viewer") as HTMLElement;
+      const rendered = root.querySelector(
+        "[data-pages-rendered]",
+      ) as HTMLElement;
+
+      const md = "# Same Page";
+      (component as any).renderedKey = "group-1:same.md";
+      (component as any).renderedContent = md;
+      rendered.hidden = false;
+      rendered.innerHTML = "<p># Same Page</p>";
+      orchestratorStore._activePinnedPage.set({
+        groupId: "group-1",
+        path: "same.md",
+      });
+
+      let resolveRead!: (value: string) => void;
+      (
+        readGroupFile as jest.MockedFunction<typeof readGroupFile>
+      ).mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            resolveRead = resolve;
+          }),
+      );
+
+      const renderPromise = component.renderSelectedPage();
+      const loading = root.querySelector(
+        "[data-pages-loading]",
+      ) as HTMLElement | null;
+      expect(loading?.hidden ?? true).toBe(true);
+      expect(rendered.hidden).toBe(false);
+      expect(viewer.getAttribute("aria-busy")).toBeNull();
+
+      resolveRead(md);
+      await renderPromise;
+    });
+
+    it("lazily creates and displays loading indicator on legacy DSD shadow roots missing [data-pages-loading]", () => {
+      const component = new ShadowClawPages();
+      const root = component.shadowRoot!;
+      root.querySelector("[data-pages-loading]")?.remove();
+      expect(root.querySelector("[data-pages-loading]")).toBeNull();
+
+      const rendered = root.querySelector(
+        "[data-pages-rendered]",
+      ) as HTMLElement;
+      rendered.hidden = false;
+      rendered.innerHTML = "<article>Legacy content</article>";
+      (component as any).renderedKey = "group-1:index.html";
+
+      (component as any).beginPageLoad({
+        groupId: "group-1",
+        path: "posts/new.md",
+      });
+
+      const created = root.querySelector(
+        "[data-pages-loading]",
+      ) as HTMLElement | null;
+      expect(created).not.toBeNull();
+      expect(created?.hidden).toBe(false);
+      expect(created?.getAttribute("role")).toBe("status");
+      expect(rendered.hidden).toBe(true);
+    });
+
+    it("hides loading indicator and clears aria-busy if renderSelectedPage throws", async () => {
+      const component = new ShadowClawPages();
+      component.db = {} as any;
+      const root = component.shadowRoot!;
+      const viewer = root.querySelector(".pages__viewer") as HTMLElement;
+      const empty = root.querySelector("[data-pages-empty]") as HTMLElement;
+
+      (
+        readGroupFile as jest.MockedFunction<typeof readGroupFile>
+      ).mockRejectedValue(new Error("Network error"));
+      (
+        getStaticPageContent as jest.MockedFunction<typeof getStaticPageContent>
+      ).mockResolvedValue(null);
+
+      orchestratorStore._activePinnedPage.set({
+        groupId: "group-1",
+        path: "posts/broken.md",
+      });
+
+      await component.renderSelectedPage();
+
+      const loading = root.querySelector(
+        "[data-pages-loading]",
+      ) as HTMLElement | null;
+      expect(loading?.hidden).toBe(true);
+      expect(viewer.getAttribute("aria-busy")).toBeNull();
+      expect(empty.hidden).toBe(false);
+    });
+  });
 });

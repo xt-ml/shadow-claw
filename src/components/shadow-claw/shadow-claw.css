@@ -904,6 +904,59 @@ button:tool-submit-active {
   text-transform: uppercase;
 }
 
+.boot-loading-hint {
+  color: var(--shadow-claw-text-secondary);
+  font-size: var(--shadow-claw-font-size-sm);
+  margin-top: 0.75rem;
+  opacity: 0;
+  pointer-events: none;
+  text-align: center;
+  visibility: hidden;
+}
+
+.boot-loading-reload {
+  color: var(--shadow-claw-link);
+  text-decoration: underline;
+}
+
+.boot-loading-reload:hover {
+  color: var(--shadow-claw-link-hover);
+}
+
+:host([data-prerender-no-seed="true"][data-js-boot-pending="true"])
+  .boot-loading-hint,
+:host([data-prerender-no-seed="true"][data-hydration-pending="true"])
+  .boot-loading-hint {
+  animation: boot-hint-reveal var(--shadow-claw-duration-regular, 300ms)
+    var(--shadow-claw-ease-out, ease-out)
+    var(--shadow-claw-boot-stall-delay, 30s) forwards;
+}
+
+:host([data-prerender-no-seed="true"][data-boot-stalled="true"])
+  .boot-loading-hint {
+  animation: none;
+  opacity: 1;
+  pointer-events: auto;
+  visibility: visible;
+}
+
+@keyframes boot-hint-reveal {
+  to {
+    opacity: 1;
+    pointer-events: auto;
+    visibility: visible;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :host([data-prerender-no-seed="true"][data-js-boot-pending="true"])
+    .boot-loading-hint,
+  :host([data-prerender-no-seed="true"][data-hydration-pending="true"])
+    .boot-loading-hint {
+    animation-duration: 0.01ms;
+  }
+}
+
 @keyframes skeleton-pulse {
   0% {
     background-position: 200% 0;

@@ -24,6 +24,78 @@ export function handleGithubPages404Redirects() {
   }
 }
 
+let bootRecoveryListenersAttached = false;
+
+export function handleBootReloadClick(
+  event: Event,
+  reloadFn: () => void = () => window.location.reload(),
+): boolean {
+  const mouseEvent = event as MouseEvent;
+  if (
+    (typeof mouseEvent.button === "number" && mouseEvent.button !== 0) ||
+    mouseEvent.metaKey ||
+    mouseEvent.ctrlKey ||
+    mouseEvent.shiftKey ||
+    mouseEvent.altKey
+  ) {
+    return false;
+  }
+
+  const path =
+    typeof event.composedPath === "function"
+      ? event.composedPath()
+      : event.target
+        ? [event.target]
+        : [];
+  const reloadTarget = path.find((node) => {
+    if (!node || typeof node !== "object") {
+      return false;
+    }
+    const el = node as Element;
+    return (
+      (typeof el.hasAttribute === "function" &&
+        el.hasAttribute("data-boot-reload")) ||
+      (typeof el.closest === "function" &&
+        Boolean(el.closest("[data-boot-reload]")))
+    );
+  });
+
+  if (!reloadTarget) {
+    return false;
+  }
+
+  event.preventDefault();
+  event.stopPropagation();
+  reloadFn();
+  return true;
+}
+
+export function installBootRecoveryListeners(): void {
+  if (bootRecoveryListenersAttached) {
+    return;
+  }
+  bootRecoveryListenersAttached = true;
+
+  document.addEventListener(
+    "click",
+    (event) => {
+      handleBootReloadClick(event);
+    },
+    true,
+  );
+
+  window.addEventListener("shadow-claw-chunk-load-error", () => {
+    const host = document.querySelector("shadow-claw");
+    if (
+      host &&
+      (host.getAttribute("data-js-boot-pending") === "true" ||
+        host.getAttribute("data-hydration-pending") === "true")
+    ) {
+      host.setAttribute("data-boot-stalled", "true");
+    }
+  });
+}
+
 export function initializeThemeAndBootState() {
   // Install Trusted Types tinyfill first (no-op if browser already supports it)
   initializeTrustedTypesTinyfill();
@@ -33,6 +105,7 @@ export function initializeThemeAndBootState() {
   // Guard custom element registry and DOM mutations as early as possible
   installCustomElementsRegistryGuard();
   installCustomElementDomGuard();
+  installBootRecoveryListeners();
 
   const root = document.documentElement;
   root.classList.add("sc-js-enabled", "sc-js-boot-pending");

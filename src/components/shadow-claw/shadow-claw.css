@@ -277,7 +277,8 @@ a:hover {
     border-radius: 0;
     box-shadow: none;
     display: flex;
-    height: auto;
+    height: calc(100vh - 4rem);
+    height: calc(100dvh - 4rem);
     opacity: 1;
     position: relative;
     transition:
@@ -332,6 +333,10 @@ a:hover {
   }
 }
 
+.sidebar > nav {
+  flex: none;
+}
+
 .nav-menu {
   display: var(--shadow-claw-sidebar-nav-display, flex);
   flex-direction: column;
@@ -350,6 +355,7 @@ slot[name="sidebar-nav"],
 slot[name="sidebar-content"],
 slot[name="sidebar-footer"] {
   display: block;
+  flex: none;
 }
 
 ::slotted([slot="sidebar"]),

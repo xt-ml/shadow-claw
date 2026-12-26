@@ -446,7 +446,11 @@ describe("shadow-claw", () => {
 
     expect(sidebar?.getAttribute("id")).toBe("sidebar");
     expect(sidebar?.getAttribute("aria-label")).toBe("Sidebar");
+    expect(sidebar?.getAttribute("part")).toBe("sidebar");
     expect(nav?.getAttribute("aria-label")).toBe("Primary");
+    expect(sidebar?.querySelector("ul.nav-menu")?.getAttribute("part")).toBe(
+      "nav-menu",
+    );
 
     expect(resizeHandle?.getAttribute("role")).toBe("separator");
     expect(resizeHandle?.getAttribute("aria-orientation")).toBe("vertical");
@@ -466,6 +470,14 @@ describe("shadow-claw", () => {
       ".app-body.sidebar-collapsed .sidebar-resize-handle",
     );
     expect(styleText).toContain("@media (min-width: 56rem)");
+    expect(styleText).toContain("height: calc(100dvh - 4rem);");
+    expect(styleText).not.toMatch(
+      /@media\s*\(min-width:\s*56rem\)\s*\{[\s\S]*?\.sidebar\s*\{[^}]*\bheight:\s*auto\b/,
+    );
+    expect(styleText).toMatch(/\.sidebar\s*>\s*nav\s*\{[^}]*flex:\s*none\s*;/);
+    expect(styleText).toMatch(
+      /slot\[name="sidebar-footer"\]\s*\{[^}]*flex:\s*none\s*;/,
+    );
     expect(styleText).toContain(
       "@media (min-width: 56rem) and (pointer: coarse)",
     );

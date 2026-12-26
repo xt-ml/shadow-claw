@@ -457,6 +457,7 @@ describe("rolldown.config.mjs", () => {
     );
 
     it("verifies copy targets and their transform/rename functions", async () => {
+      expect(frontendConfig?.checks?.bundlerTimings).toBe(false);
       expect(copyPlugin).toBeDefined();
 
       const cssTarget = frontendConfig.plugins

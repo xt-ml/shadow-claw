@@ -63,20 +63,25 @@ export default function copy({ targets = [], copyOnce = false } = {}) {
 
         for (const srcPattern of srcList) {
           if (isGlobPattern(srcPattern)) {
-            for await (const entry of glob(srcPattern, {
-              cwd: process.cwd(),
-            })) {
-              const st = await stat(entry).catch(() => null);
-              if (!st?.isFile()) {
-                continue;
-              }
-              await copySingleFile(
-                entry,
-                destList,
-                target.rename,
-                target.transform,
-              );
-            }
+            const entries = await Array.fromAsync(
+              glob(srcPattern, {
+                cwd: process.cwd(),
+              }),
+            );
+            await Promise.all(
+              entries.map(async (entry) => {
+                const st = await stat(entry).catch(() => null);
+                if (!st?.isFile()) {
+                  return;
+                }
+                await copySingleFile(
+                  entry,
+                  destList,
+                  target.rename,
+                  target.transform,
+                );
+              }),
+            );
             continue;
           }
 

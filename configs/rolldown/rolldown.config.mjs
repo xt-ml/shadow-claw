@@ -23,7 +23,14 @@ const htmlMinifyOptions = {
   removeComments: true,
   removeOptionalTags: false,
   removeAttributeQuotes: false,
+  minifySvg: false,
 };
+
+const cssMinifier = postcss([
+  cssnano({
+    preset: ["default", { discardComments: { removeAll: true } }],
+  }),
+]);
 
 const aliasEntries = {
   "^assert$": "assert",
@@ -410,6 +417,9 @@ const configs = [
   // Frontend
   {
     input: "src/core/index.ts",
+    checks: {
+      bundlerTimings: false,
+    },
     output: {
       dir: "dist/public",
       entryFileNames: "index.js",
@@ -445,11 +455,7 @@ const configs = [
                 return contents;
               }
 
-              const result = await postcss([
-                cssnano({
-                  preset: ["default", { discardComments: { removeAll: true } }],
-                }),
-              ]).process(contents.toString(), {
+              const result = await cssMinifier.process(contents.toString(), {
                 from: sourcePath,
                 to: join("dist/public", "index.css"),
               });
@@ -487,11 +493,7 @@ const configs = [
                 return contents;
               }
 
-              const result = await postcss([
-                cssnano({
-                  preset: ["default", { discardComments: { removeAll: true } }],
-                }),
-              ]).process(contents.toString(), {
+              const result = await cssMinifier.process(contents.toString(), {
                 from: sourcePath,
                 to: join("dist/public", sourcePath.replace(/^src\//, "")),
               });

@@ -354,6 +354,25 @@ describe("MCP Streamable HTTP Route (POST /mcp)", () => {
     }
   });
 
+  it("serves ARD manifest at GET /.well-known/ard.json", async () => {
+    const res = await makeHttpRequest({
+      port,
+      path: "/.well-known/ard.json",
+      method: "GET",
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toContain("application/json");
+    expect(res.headers["access-control-allow-origin"]).toBe("*");
+    expect(res.data.specVersion).toBe("1.0");
+    expect(Array.isArray(res.data.entries)).toBe(true);
+    expect(res.data.entries[0].identifier).toMatch(
+      /^urn:air:[^:]+:mcp:shadow-claw$/,
+    );
+    expect(res.data.entries[0].type).toBe("application/mcp-server-card+json");
+    expect(res.data.entries[0].url).toContain("/.well-known/mcp.json");
+  });
+
   it("serves AI Catalog discovery at GET /.well-known/ai-catalog.json", async () => {
     const res = await makeHttpRequest({
       port,

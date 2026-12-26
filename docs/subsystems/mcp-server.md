@@ -2,7 +2,7 @@
 
 > First-class Model Context Protocol (MCP) server exposing ShadowClaw CLI capabilities, server endpoints, and live browser WebMCP tools to external agent hosts.
 
-**Source:** `src/server/mcp/` · `src/server/mcp/tools/built-in-tool-definitions.ts` · `src/server/mcp/tools/client-tool-names.ts` · `src/server/routes/mcp.ts` · `src/cli/commands/mcp.ts` · `src/cli/cli.ts`
+**Source:** `src/server/mcp/` · `src/server/mcp/tools/built-in-tool-definitions.ts` · `src/server/mcp/tools/client-tool-names.ts` · `src/server/routes/mcp.ts` · `src/utils/ard-manifest.ts` · `src/cli/site-config/ard/emit-ard-manifest.ts` · `src/cli/commands/mcp.ts` · `src/cli/cli.ts`
 
 ---
 
@@ -95,6 +95,14 @@ Runs as part of the Express server (available automatically during `npx shadow-c
   - `Mcp-Method: <method>` (optional routing validation)
   - `Mcp-Name: <toolName>` (optional tool name validation)
   - `x-control-token: <token>` or `Authorization: Bearer <token>`
+
+### 3. Discovery Endpoints
+
+- **`GET /.well-known/ard.json`** — Agentic Resource Discovery (ARD) manifest (`specVersion: "1.0"`, `entries` array with domain-anchored `urn:air:<hostname>:mcp:<slug>` identifier pointing to `/.well-known/mcp.json`, `Access-Control-Allow-Origin: *`). Also emitted statically at build time by `applySiteConfig()` with `<link rel="ard">` injection; configure via `ard` in `shadow-claw.config.json` (`"ard": false` to opt out, or override `identifier`, `displayName`, `description`, `representativeQueries`, or `entries`), or supply a valid custom `.well-known/ard.json` in the site root.
+- **`GET /.well-known/mcp.json`** (also `/.well-known/mcp`, `/mcp/server-card`) — SEP-2127 MCP Server Card.
+- **`GET /.well-known/ai-catalog.json`** — Legacy SEP-2127 AI Catalog (retained for backwards compatibility).
+- **`GET /.well-known/mcp/servers.json`** — MCP servers manifest (Discussion #1147).
+- **`GET /.well-known/oauth-protected-resource`** — OAuth 2.0 Protected Resource Metadata (RFC 9728).
 
 ---
 

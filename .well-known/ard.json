@@ -1,0 +1,17 @@
+{
+  "specVersion": "1.0",
+  "entries": [
+    {
+      "identifier": "urn:air:xt-ml.github.io:mcp:shadow-claw",
+      "displayName": "ShadowClaw MCP Server",
+      "type": "application/mcp-server-card+json",
+      "url": "https://xt-ml.github.io/shadow-claw/.well-known/mcp.json",
+      "description": "ShadowClaw - multi-runtime AI assistant.",
+      "representativeQueries": [
+        "discover MCP tools and capabilities on ShadowClaw",
+        "browse pages and documentation on ShadowClaw",
+        "inspect the ShadowClaw MCP Server configuration"
+      ]
+    }
+  ]
+}

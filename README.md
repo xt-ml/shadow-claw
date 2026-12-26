@@ -105,7 +105,7 @@ npm install && npm run dev  # Dev server → http://localhost:8888
 - **A2UI v1.0 Interactive Surfaces:** Renders declarative agent UIs across browser Web Components, CLI TTY, Control Plane, WebRTC, A2A, MCP, and AG-UI. ([A2UI](docs/subsystems/a2ui.md))
 - **Static Publishing, Theming & SEO:** Builds knowledge hubs and sites with Declarative Shadow DOM SSR, pretty paths, SEO/Open Graph sync, RSS/Atom feeds, custom themes, and pre-compression. ([Pages](docs/subsystems/pages.md), [Theming](docs/subsystems/theming.md))
 - **Opt-In Bluesky (AT Protocol):** Adds static handle verification (`/.well-known/atproto-did`), comment threads, encrypted account management, and XRPC agent tools when enabled. ([Bluesky](docs/subsystems/bluesky.md), [Guide](docs/guides/bluesky-integration.md))
-- **Control Plane, MCP & Library Exports:** Ships PWA/Electron parity, WebRTC collaboration, cron scheduling, a Stateless MCP server with browser tool relaying, and reusable ESM library exports. ([Control Plane](docs/subsystems/control-plane.md), [MCP](docs/subsystems/mcp-server.md), [Reactive UI](docs/subsystems/reactive-ui.md))
+- **Control Plane, MCP & Library Exports:** Ships PWA/Electron parity, WebRTC collaboration, cron scheduling, a Stateless MCP server with browser tool relaying and automatic `/.well-known/ard.json` discovery, and reusable ESM library exports. ([Control Plane](docs/subsystems/control-plane.md), [MCP](docs/subsystems/mcp-server.md), [Reactive UI](docs/subsystems/reactive-ui.md))
 
 ---
 

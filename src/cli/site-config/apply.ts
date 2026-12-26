@@ -29,6 +29,8 @@ import {
   emitBlueskyArtifacts,
   readExistingAtprotoDid,
 } from "./bluesky/emit-bluesky-artifacts.js";
+import { emitArdManifest } from "./ard/emit-ard-manifest.js";
+import { isArdEnabled, type SiteConfigArd } from "../../utils/ard-manifest.js";
 import {
   isBlueskySiteEnabled,
   normalizeBlueskySiteConfig,
@@ -173,6 +175,7 @@ export interface SiteConfig {
   customElements?: any;
   webvm?: SiteConfigWebVM;
   bluesky?: boolean | SiteConfigBluesky;
+  ard?: boolean | SiteConfigArd;
 }
 
 export function escapeHtml(str: string): string {
@@ -348,6 +351,7 @@ export interface PatchIndexHtmlOptions {
   resolvedAppleTouchIconPath?: string;
   appleTouchIcons?: AppleTouchIconLink[];
   resolvedBlueskyDid?: string;
+  singleFile?: boolean;
 }
 
 export function resolveRootRelativeAssetHref(
@@ -1050,6 +1054,23 @@ export function patchIndexHtml(
       if (!hasSameRelMe) {
         next = insertBeforeClosingHead(next, `  ${relMeTag}`);
       }
+    }
+  }
+
+  if (!options?.singleFile && isArdEnabled(config.ard)) {
+    const ardHref = resolveRootRelativeAssetHref(
+      ".well-known/ard.json",
+      options?.basePath || "/",
+    );
+    const ardLinkTag = `<link rel="ard" href="${escapeHtml(ardHref)}" type="application/json" />`;
+    const ardTagRe = /<link\b[^>]*\brel=["']?ard["']?[^>]*\/?>/giu;
+    const headEnd = findClosingHeadIndex(next);
+    const headSlice = headEnd !== -1 ? next.slice(0, headEnd) : next;
+    if (ardTagRe.test(headSlice)) {
+      ardTagRe.lastIndex = 0;
+      next = replaceTagOccurrencesInHead(next, ardTagRe, ardLinkTag).html;
+    } else {
+      next = insertBeforeClosingHead(next, `  ${ardLinkTag}`);
     }
   }
 
@@ -2115,6 +2136,7 @@ export async function applySiteConfig(
       resolvedAppleTouchIconPath,
       appleTouchIcons,
       resolvedBlueskyDid,
+      singleFile: Boolean(options?.singleFile),
     });
     await writeText(indexPath, patched);
     console.log("  Patched index.html");
@@ -2234,6 +2256,21 @@ export async function applySiteConfig(
 
   await emitBlueskyArtifacts(config, distPublicDir, {
     env: process.env,
+    singleFile: Boolean(options?.singleFile),
+  });
+
+  const toolchainRootDir = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "../../..",
+  );
+  const preserveExistingCustomArdPath =
+    config.ard === undefined && path.resolve(repoRootDir) !== toolchainRootDir
+      ? path.join(repoRootDir, ".well-known", "ard.json")
+      : undefined;
+
+  await emitArdManifest(config, distPublicDir, {
+    origin: pagesOrigin || config.branding?.siteUrl || "",
+    preserveExistingCustomArdPath,
     singleFile: Boolean(options?.singleFile),
   });
 

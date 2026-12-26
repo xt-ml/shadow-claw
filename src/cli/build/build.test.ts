@@ -301,10 +301,22 @@ describe("build without and with pages", () => {
         consumerDistPublic,
         ".well-known/ai-catalog.json",
       );
+      const consumerArdPath = path.join(
+        consumerDistPublic,
+        ".well-known/ard.json",
+      );
 
       expect(fs.existsSync(consumerMcpJsonPath)).toBe(true);
       expect(fs.existsSync(consumerServerCardPath)).toBe(true);
       expect(fs.existsSync(consumerAiCatalogPath)).toBe(true);
+      expect(fs.existsSync(consumerArdPath)).toBe(true);
+
+      const consumerArdJson = JSON.parse(
+        await readFile(consumerArdPath, "utf8"),
+      );
+      expect(consumerArdJson.specVersion).toBe("1.0");
+      expect(Array.isArray(consumerArdJson.entries)).toBe(true);
+      expect(consumerArdJson.entries.length).toBeGreaterThan(0);
 
       const consumerMcpJson = JSON.parse(
         await readFile(consumerMcpJsonPath, "utf8"),

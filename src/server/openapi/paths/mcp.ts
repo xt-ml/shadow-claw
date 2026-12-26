@@ -88,6 +88,20 @@ export const mcpPaths: Record<string, OpenApiPathItem> = {
       },
     },
   },
+  "/.well-known/ard.json": {
+    get: {
+      tags: ["Model Context Protocol"],
+      summary: "Agentic Resource Discovery (ARD) Manifest",
+      description:
+        "Returns an ARD manifest referencing this server's MCP Server Card.",
+      responses: {
+        "200": {
+          description: "ARD manifest",
+          content: { "application/json": { schema: { type: "object" } } },
+        },
+      },
+    },
+  },
   "/.well-known/ai-catalog.json": {
     get: {
       tags: ["Model Context Protocol"],

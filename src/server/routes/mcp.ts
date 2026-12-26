@@ -17,6 +17,7 @@ import { registerBuiltInTools } from "../mcp/tools/built-in-tools.js";
 import { createClientToolRelay } from "../mcp/tools/client-tool-relay.js";
 import { getOrCreateControlToken } from "../client-registry.js";
 import { getPackageVersion } from "../utils/package-version.js";
+import { buildArdManifest } from "../../utils/ard-manifest.js";
 
 export interface McpRouteOptions {
   mcpServer?: McpServer;
@@ -305,6 +306,21 @@ export function registerMcpRoutes(
     app.get("/.well-known/mcp", handleServerCard);
     app.get("/.well-known/mcp.json", handleServerCard);
     app.get("/mcp/server-card", handleServerCard);
+
+    // Agentic Resource Discovery (ARD) Manifest
+    app.get("/.well-known/ard.json", (req: Request, res: Response) => {
+      const origin = getBaseUrl(req);
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      res.json(
+        buildArdManifest({
+          origin,
+          siteTitle: "ShadowClaw",
+          siteDescription:
+            "Multi-runtime AI assistant with local and remote LLM orchestration, Web Workers, OPFS storage, and agentic tool execution.",
+        }),
+      );
+    });
 
     // AI Catalog Discovery (SEP-2127)
     app.get("/.well-known/ai-catalog.json", (req: Request, res: Response) => {

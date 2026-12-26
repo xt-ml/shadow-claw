@@ -453,6 +453,16 @@ Static deployments can also boot directly into an Alpine Linux X11 GUI or termin
 
 ---
 
+## Agentic Resource Discovery (`/.well-known/ard.json`)
+
+Static builds automatically emit a spec-compliant `dist/public/.well-known/ard.json` manifest anchored to `PAGES_ORIGIN` / `branding.siteUrl` and inject `<link rel="ard" href="<basePath>.well-known/ard.json" type="application/json" />` into `index.html` (supporting both root domains and GitHub Pages subpaths):
+
+- Customize generated entries via `ard` in `shadow-claw.config.json` (`identifier`, `displayName`, `description`, `representativeQueries`, or full `entries`).
+- Supply your own `.well-known/ard.json` at the repository root and it is preserved automatically when valid and `ard` is not explicitly configured.
+- Opt out by setting `"ard": false` in `shadow-claw.config.json`.
+
+---
+
 ## Bluesky (AT Protocol) Identity & Comments (Optional)
 
 Static deployments can opt into Bluesky custom-domain handle verification and client-side discussion threads by setting `bluesky.enabled: true` in `shadow-claw.config.json`:

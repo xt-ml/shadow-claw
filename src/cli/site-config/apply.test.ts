@@ -2323,4 +2323,116 @@ https://example.com/about`;
       }
     });
   });
+
+  describe("ARD manifest generation", () => {
+    it("emits .well-known/ard.json matching branding.siteUrl and injects link rel=ard", async () => {
+      const tempDir = await mkdtemp(path.join(os.tmpdir(), "sc-apply-ard-"));
+      try {
+        const distPublicDir = path.join(tempDir, "dist/public");
+        await mkdir(distPublicDir, { recursive: true });
+        const siteConfigPath = path.join(tempDir, "shadow-claw.config.json");
+        const indexPath = path.join(distPublicDir, "index.html");
+
+        await writeFile(
+          siteConfigPath,
+          JSON.stringify({
+            site: { title: "Demo Portal", description: "Demo ARD site." },
+            branding: { siteUrl: "https://demo.example.com" },
+          }),
+          "utf8",
+        );
+        await writeFile(
+          indexPath,
+          "<!doctype html><html><head><title>Demo</title></head><body><shadow-claw></shadow-claw></body></html>",
+          "utf8",
+        );
+
+        await applySiteConfig(distPublicDir, siteConfigPath, {
+          isProduction: true,
+        });
+
+        const ard = JSON.parse(
+          await readFile(
+            path.join(distPublicDir, ".well-known/ard.json"),
+            "utf8",
+          ),
+        );
+        expect(ard.specVersion).toBe("1.0");
+        expect(ard.entries[0].identifier).toBe(
+          "urn:air:demo.example.com:mcp:shadow-claw",
+        );
+        expect(ard.entries[0].url).toBe(
+          "https://demo.example.com/.well-known/mcp.json",
+        );
+
+        const patchedHtml = await readFile(indexPath, "utf8");
+        expect(patchedHtml).toContain(
+          '<link rel="ard" href="/.well-known/ard.json" type="application/json" />',
+        );
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it("uses basePath for link rel=ard and skips when ard is false", async () => {
+      const tempDir = await mkdtemp(
+        path.join(os.tmpdir(), "sc-apply-ard-off-"),
+      );
+      try {
+        const distPublicDir = path.join(tempDir, "dist/public");
+        await mkdir(distPublicDir, { recursive: true });
+        const siteConfigPath = path.join(tempDir, "shadow-claw.config.json");
+        const indexPath = path.join(distPublicDir, "index.html");
+
+        await writeFile(
+          siteConfigPath,
+          JSON.stringify({
+            site: { title: "Subpath" },
+            branding: { siteUrl: "https://xt-ml.github.io/xeyes/" },
+          }),
+          "utf8",
+        );
+        await writeFile(
+          indexPath,
+          "<!doctype html><html><head><title>Sub</title></head><body><shadow-claw></shadow-claw></body></html>",
+          "utf8",
+        );
+
+        await applySiteConfig(distPublicDir, siteConfigPath, {
+          isProduction: true,
+          basePath: "/xeyes/",
+        });
+        expect(await readFile(indexPath, "utf8")).toContain(
+          '<link rel="ard" href="/xeyes/.well-known/ard.json" type="application/json" />',
+        );
+
+        await rm(path.join(distPublicDir, ".well-known"), {
+          recursive: true,
+          force: true,
+        });
+        await writeFile(
+          siteConfigPath,
+          JSON.stringify({
+            site: { title: "No ARD" },
+            ard: false,
+          }),
+          "utf8",
+        );
+        await writeFile(
+          indexPath,
+          "<!doctype html><html><head><title>No ARD</title></head><body><shadow-claw></shadow-claw></body></html>",
+          "utf8",
+        );
+        await applySiteConfig(distPublicDir, siteConfigPath, {
+          isProduction: true,
+        });
+        expect(await readFile(indexPath, "utf8")).not.toContain('rel="ard"');
+        await expect(
+          stat(path.join(distPublicDir, ".well-known/ard.json")),
+        ).rejects.toThrow();
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+  });
 });

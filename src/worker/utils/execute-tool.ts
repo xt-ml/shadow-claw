@@ -94,7 +94,6 @@ import { executeSendFile } from "../tools/workspace/send-file.js";
 import { executeUpdateMemory } from "../tools/workspace/update-memory.js";
 import { executeWriteFile } from "../tools/workspace/write-file.js";
 import { executeActivateSkill } from "../../subsystems/skills/activate-skill.js";
-import { toolsStore } from "../../stores/tools.js";
 import {
   executeDetectLanguage,
   executeEmbedText,
@@ -470,13 +469,14 @@ TOOL_HANDLERS.set("spawn_subagent", async (_db, input, groupId, options) => {
 TOOL_HANDLERS.set("get_current_time", (_db, input) =>
   executeGetCurrentTime(input),
 );
-TOOL_HANDLERS.set("search_files", (db, input, groupId) =>
-  executeSearchFiles(db, input, groupId, {
+TOOL_HANDLERS.set("search_files", async (db, input, groupId) => {
+  const { toolsStore } = await import("../../stores/tools.js");
+  return executeSearchFiles(db, input, groupId, {
     maxFileBytes: toolsStore.searchFilesMaxFileBytes,
     maxFilesVisited: toolsStore.searchFilesMaxFilesVisited,
     skipDirs: toolsStore.searchFilesSkipDirsSet,
-  }),
-);
+  });
+});
 TOOL_HANDLERS.set("diff_files", (db, input, groupId) =>
   executeDiffFiles(db, input, groupId),
 );

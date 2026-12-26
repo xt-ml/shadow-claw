@@ -24,7 +24,7 @@ import {
   minifyDsdTemplateHtml,
   normalizePrerenderPagesOption,
   renderPageHtml,
-  splitFrontmatterWithGrayMatter,
+  parsePageFrontmatter,
   type PageSource,
 } from "../dsd-shell/prerender-dsd-shell.js";
 import { extractDisplayPathFromRouteKey } from "../utils/extract-display-path-from-route-key.js";
@@ -491,7 +491,7 @@ export async function prerenderPrettyPaths(
       }
     }
 
-    const parsed = splitFrontmatterWithGrayMatter(matchedPage.content || "");
+    const parsed = parsePageFrontmatter(matchedPage.content || "");
     const frontmatterTitle =
       parsed.data && parsed.data.title ? parsed.data.title : "";
 

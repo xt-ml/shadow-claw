@@ -15,7 +15,6 @@ import { listGroups } from "../../../db/groups.js";
 
 import { readGroupFile } from "../../../storage/read-group-file.js";
 import { orchestratorStore } from "../../../stores/orchestrator.js";
-import { toolsStore } from "../../../stores/tools.js";
 
 import {
   compactWithPromptApi,
@@ -104,6 +103,7 @@ export async function compactContext(
     // No memory file yet
   }
 
+  const { toolsStore } = await import("../../../stores/tools.js");
   const compactTools = toolsStore.enabledTools;
   const peerState = orchestratorStore.getPeerState(groupId) || undefined;
   const systemPrompt = buildSystemPrompt(

@@ -165,28 +165,6 @@ export class VertexAIBackend extends AgentPlatformBackend {
   };
 }
 
-function patchGrayMatterEvalPlugin() {
-  return {
-    name: "patch-gray-matter-direct-eval",
-    transform(code, id) {
-      if (!id.includes("node_modules/gray-matter/lib/engines.js")) {
-        return null;
-      }
-
-      const replaced = code.replace(
-        /return\s+eval\(str\)\s*\|\|\s*\{\s*\};/u,
-        "return (0, eval)(str) || {};",
-      );
-
-      if (replaced === code) {
-        return null;
-      }
-
-      return { code: replaced, map: null };
-    },
-  };
-}
-
 function replacePrerenderMainMemoryPlugin() {
   return {
     name: "replace-prerender-main-memory",
@@ -311,7 +289,6 @@ const commonResolve = (platform = "browser", extraPlugins = []) => {
         ? [injectGlobalShimPlugin(), stubX11NodeBuiltinsPlugin()]
         : []),
       replacePrerenderMainMemoryPlugin(),
-      patchGrayMatterEvalPlugin(),
       rolldownImportAttributes(),
       swWatchPlugin(),
       ...extraPlugins,
@@ -745,7 +722,6 @@ const configs = [
       "@aws-sdk/credential-providers",
       "@google/genai",
       "@huggingface/transformers",
-      "gray-matter",
       "isomorphic-git",
       "just-bash",
       "@mongodb-js/zstd",

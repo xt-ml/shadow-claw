@@ -1,5 +1,5 @@
 import { escapeJsonForHtmlScript } from "../../../utils/html.js";
-import { insertBeforeClosingHead } from "./insert-before-closing-head.js";
+import { insertBeforeClosingBody } from "./insert-before-closing-head.js";
 
 export function injectStaticManifestScript(
   html: string,
@@ -17,11 +17,11 @@ export function injectStaticManifestScript(
       () => manifestScriptTag,
     );
   } else {
-    resultHtml = insertBeforeClosingHead(resultHtml, `  ${manifestScriptTag}`);
+    resultHtml = insertBeforeClosingBody(resultHtml, `  ${manifestScriptTag}`);
   }
 
   if (!/id="shadow-claw-static-routing"/iu.test(resultHtml)) {
-    resultHtml = insertBeforeClosingHead(resultHtml, `  ${routingScriptTag}`);
+    resultHtml = insertBeforeClosingBody(resultHtml, `  ${routingScriptTag}`);
   }
 
   return resultHtml;

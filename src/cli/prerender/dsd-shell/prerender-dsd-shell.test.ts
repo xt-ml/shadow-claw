@@ -16,7 +16,7 @@ import {
   prerenderDsdShell,
   renderPageHtml,
   sortPagePaths,
-  splitFrontmatterWithGrayMatter,
+  parsePageFrontmatter,
 } from "./prerender-dsd-shell.js";
 
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -757,9 +757,9 @@ describe("prerenderDsdShell purge flag pages", () => {
   });
 
   describe("prerender helper functions", () => {
-    it("splits frontmatter with gray-matter", () => {
+    it("parses YAML frontmatter from page content", () => {
       const src = "---\ntitle: Hello\n---\n# Content";
-      const res = splitFrontmatterWithGrayMatter(src);
+      const res = parsePageFrontmatter(src);
       expect(res.data.title).toBe("Hello");
       expect(res.content.trim()).toBe("# Content");
     });
@@ -989,6 +989,169 @@ describe("prerenderDsdShell purge flag pages", () => {
       expect(result).toContain('<link rel="modulepreload" href="min-a.js" />');
       expect(result).toContain('<link rel="modulepreload" href="min-b.js" />');
       expect(result).toContain('<link rel="modulepreload" href="min-c.js" />');
+    });
+
+    it("inlines small local stylesheets and skips external or print stylesheets", async () => {
+      await mkdir(path.join(tempDir, "pages/main"), { recursive: true });
+      await writeFile(
+        path.join(tempDir, "pages/main/theme.css"),
+        "/* theme comment */\n:root {\n  --color: #333;\n}\n",
+        "utf8",
+      );
+      const htmlWithStyles = [
+        "<!doctype html>",
+        "<html>",
+        "<head>",
+        '  <link rel="stylesheet" href="index.css" />',
+        '  <link rel="stylesheet" href="pages/main/theme.css" />',
+        '  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter" media="print" />',
+        '  <link rel="stylesheet" href="https://example.com/ext.css" />',
+        "</head>",
+        "<body></body>",
+        "</html>",
+      ].join("\n");
+
+      const result = await inlineCriticalAssets(htmlWithStyles, tempDir, {
+        isProduction: true,
+      });
+      expect(result).toContain(
+        '<style data-inlined-stylesheet="pages/main/theme.css">:root { --color: #333; }</style>',
+      );
+      expect(result).not.toContain('href="pages/main/theme.css"');
+      expect(result).toContain('href="https://example.com/ext.css"');
+      expect(result).toContain("fonts.googleapis.com");
+    });
+
+    it("does not emit modulepreload tags for lazy opt-in or dynamic shell chunks", async () => {
+      await writeFile(
+        path.join(tempDir, "index.js"),
+        'import { boot } from "./shadow-claw-app.js";\nawait import("./e2e-bridge-abc123.js");\nboot();',
+        "utf8",
+      );
+      await writeFile(
+        path.join(tempDir, "shadow-claw-app.js"),
+        'import { core } from "./chunk-core.js";\nexport function boot(){ import("./transformers-xyz789.js"); return core; }',
+        "utf8",
+      );
+      await writeFile(
+        path.join(tempDir, "chunk-core.js"),
+        "export const core = 1;",
+        "utf8",
+      );
+
+      const result = await inlineCriticalAssets(sampleHtml, tempDir, {
+        isProduction: true,
+      });
+      expect(result).toContain('<link rel="modulepreload" href="index.js" />');
+      expect(result).toContain(
+        '<link rel="modulepreload" href="shadow-claw-app.js" />',
+      );
+      expect(result).toContain(
+        '<link rel="modulepreload" href="chunk-core.js" />',
+      );
+      expect(result).not.toContain("e2e-bridge-abc123.js");
+      expect(result).not.toContain("transformers-xyz789.js");
+    });
+
+    it("auto-injects LCP image preload for hero img inside picture or standalone", async () => {
+      const htmlWithPicture = [
+        "<!doctype html>",
+        "<html>",
+        "<head>",
+        '  <link rel="stylesheet" href="index.css" />',
+        "</head>",
+        "<body>",
+        "  <picture>",
+        '    <source srcset="/hero-320.webp 320w, /hero.webp 640w" sizes="100vw" type="image/webp" />',
+        '    <img src="/hero.jpg" alt="Hero" fetchpriority="high" />',
+        "  </picture>",
+        "</body>",
+        "</html>",
+      ].join("\n");
+
+      const pictureResult = await inlineCriticalAssets(
+        htmlWithPicture,
+        tempDir,
+        {
+          isProduction: true,
+        },
+      );
+      expect(pictureResult).toContain(
+        '<link rel="preload" as="image" imagesrcset="/hero-320.webp 320w, /hero.webp 640w" imagesizes="100vw" type="image/webp" fetchpriority="high" />',
+      );
+
+      const htmlWithStandalone = [
+        "<!doctype html>",
+        "<html>",
+        "<head></head>",
+        "<body>",
+        '  <img src="/banner.webp" alt="Banner" fetchpriority="high" />',
+        "</body>",
+        "</html>",
+      ].join("\n");
+
+      const standaloneResult = await inlineCriticalAssets(
+        htmlWithStandalone,
+        tempDir,
+        { isProduction: true },
+      );
+      expect(standaloneResult).toContain(
+        '<link rel="preload" as="image" href="/banner.webp" fetchpriority="high" />',
+      );
+    });
+
+    it("leaves oversized, missing, or traversal stylesheet hrefs untouched", async () => {
+      await writeFile(
+        path.join(tempDir, "large.css"),
+        `body { content: "${"a".repeat(25 * 1024)}"; }`,
+        "utf8",
+      );
+      const htmlEdgeCases = [
+        "<!doctype html>",
+        "<html>",
+        "<head>",
+        '  <link rel="stylesheet" href="index.css" />',
+        '  <link rel="stylesheet" href="large.css" />',
+        '  <link rel="stylesheet" href="missing.css" />',
+        '  <link rel="stylesheet" href="../outside.css" />',
+        "</head>",
+        "<body></body>",
+        "</html>",
+      ].join("\n");
+
+      const result = await inlineCriticalAssets(htmlEdgeCases, tempDir, {
+        isProduction: true,
+      });
+      expect(result).toContain('href="large.css"');
+      expect(result).toContain('href="missing.css"');
+      expect(result).toContain('href="../outside.css"');
+      expect(result).not.toContain("data-inlined-stylesheet");
+    });
+
+    it("skips LCP image preload when already present, data URI, or only inside script tags", async () => {
+      const alreadyPreloaded =
+        '<!doctype html><html><head><link rel="preload" as="image" href="/existing.webp" /></head><body><img src="/hero.webp" fetchpriority="high" /></body></html>';
+      expect(
+        await inlineCriticalAssets(alreadyPreloaded, tempDir, {
+          isProduction: true,
+        }),
+      ).not.toContain('href="/hero.webp"');
+
+      const dataUriHero =
+        '<!doctype html><html><head></head><body><img src="data:image/png;base64,AAAA" fetchpriority="high" /></body></html>';
+      expect(
+        await inlineCriticalAssets(dataUriHero, tempDir, {
+          isProduction: true,
+        }),
+      ).not.toContain('rel="preload"');
+
+      const scriptOnlyHero =
+        '<!doctype html><html><head></head><body><script>var h = \'<img src="/fake.webp" fetchpriority="high">\';</script></body></html>';
+      expect(
+        await inlineCriticalAssets(scriptOnlyHero, tempDir, {
+          isProduction: true,
+        }),
+      ).not.toContain('href="/fake.webp"');
     });
   });
 });

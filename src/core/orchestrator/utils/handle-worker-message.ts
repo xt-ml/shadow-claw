@@ -11,7 +11,6 @@ import { roomIdFromGroupId } from "../../../db/rooms.js";
 import { saveTask } from "../../../db/save-task.js";
 
 import { orchestratorStore } from "../../../stores/orchestrator.js";
-import { toolsStore } from "../../../stores/tools.js";
 
 import { getRemoteMcpConnection } from "../../../subsystems/mcp/mcp-connections.js";
 import { reconnectMcpOAuth } from "../../../subsystems/mcp/mcp-reconnect.js";
@@ -406,6 +405,7 @@ WORKER_MESSAGE_HANDLERS.set("mcp-reauth-required", async (o, db, payload) => {
 });
 
 WORKER_MESSAGE_HANDLERS.set("manage-tools", async (o, db, payload) => {
+  const { toolsStore } = await import("../../../stores/tools.js");
   const { action, toolNames, profileId } = payload;
   if (action === "activate_profile" && profileId) {
     await toolsStore.activateProfile(db, profileId);

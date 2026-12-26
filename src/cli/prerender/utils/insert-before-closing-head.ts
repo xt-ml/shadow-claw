@@ -27,3 +27,33 @@ export function insertBeforeClosingHead(
   }
   return `${contentToInsert}\n${html}`;
 }
+
+/**
+ * Finds the index of the top-level </body> closing tag in an HTML document,
+ * skipping any occurrences inside <script>, <style>, <template>, or comments.
+ */
+export function findClosingBodyIndex(html: string): number {
+  const tokenRegex =
+    /<!--[\s\S]*?-->|<script\b[\s\S]*?<\/script>|<style\b[\s\S]*?<\/style>|<template\b[\s\S]*?<\/template>|<\/body>/gi;
+  let lastIndex = -1;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRegex.exec(html)) !== null) {
+    if (match[0].toLowerCase().startsWith("</body")) {
+      lastIndex = match.index;
+    }
+  }
+  return lastIndex;
+}
+
+export function insertBeforeClosingBody(
+  html: string,
+  contentToInsert: string,
+): string {
+  const bodyIndex = findClosingBodyIndex(html);
+  if (bodyIndex !== -1) {
+    return (
+      html.slice(0, bodyIndex) + contentToInsert + "\n" + html.slice(bodyIndex)
+    );
+  }
+  return insertBeforeClosingHead(html, contentToInsert);
+}

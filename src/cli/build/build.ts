@@ -931,6 +931,8 @@ export async function runBuild(options: RunBuildOptions = {}): Promise<void> {
         if (contentRoot !== toolchainRoot) {
           const rel = relative(toolchainDist, src).replace(/\\/g, "/");
           if (
+            rel.endsWith(".br") ||
+            rel.endsWith(".gz") ||
             rel === "docs" ||
             rel.startsWith("docs/") ||
             rel === "main" ||

@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import matter from "gray-matter";
+import { splitFrontmatter } from "../../../utils/frontmatter.js";
 
 export const escapeXml = (value: string): string =>
   value
@@ -243,7 +243,7 @@ export async function collectFeedItems(
 
     if (fileContent) {
       try {
-        const parsed = matter(fileContent);
+        const parsed = splitFrontmatter(fileContent);
         frontmatter = parsed.data || {};
         markdownContent = parsed.content || "";
       } catch {}

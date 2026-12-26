@@ -13,7 +13,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import matter from "gray-matter";
+import { splitFrontmatter } from "../../utils/frontmatter.js";
 import type { AgentSkill } from "../../subsystems/channels/peer-protocol.js";
 import { setStorageRootFromPath } from "../../storage/node-fs-handle.js";
 import { setHeadlessMode } from "../../config/headless.js";
@@ -29,7 +29,7 @@ const MAX_DIRECTORIES = 2000;
  * Invalid or unparseable skills are silently skipped (same behaviour as the
  * CLI agent and the browser-side skill discovery).
  *
- * Tags are read directly from gray-matter frontmatter since SkillRecord
+ * Tags are read directly from YAML frontmatter since SkillRecord
  * does not carry them (they are an AgentSkill-only protocol concept).
  */
 export async function discoverServerSkills(
@@ -70,7 +70,7 @@ export async function discoverServerSkills(
       } else if (entry.name === "SKILL.md") {
         try {
           const src = fs.readFileSync(full, "utf8");
-          const { data } = matter(src);
+          const { data } = splitFrontmatter(src);
           const name = typeof data.name === "string" ? data.name.trim() : "";
           if (name) {
             const raw = data.tags;

@@ -289,44 +289,6 @@ describe("rolldown.config.mjs", () => {
     });
   });
 
-  describe("patchGrayMatterEvalPlugin", () => {
-    const frontendConfig = (config as any[]).find(
-      (entry) => entry.input === "src/core/index.ts",
-    );
-    const grayMatterPlugin = frontendConfig?.plugins?.find(
-      (p: any) => p && p.name === "patch-gray-matter-direct-eval",
-    );
-
-    it("ignores files not matching gray-matter/lib/engines.js", () => {
-      expect(grayMatterPlugin).toBeDefined();
-      expect(
-        grayMatterPlugin.transform(
-          "return eval(str) || {};",
-          "/src/engines.js",
-        ),
-      ).toBeNull();
-    });
-
-    it("replaces direct eval in gray-matter engines.js", () => {
-      const input = "function js(str) { return eval(str) || {}; }";
-      const result = grayMatterPlugin.transform(
-        input,
-        "/node_modules/gray-matter/lib/engines.js",
-      );
-      expect(result).not.toBeNull();
-      expect(result.code).toContain("return (0, eval)(str) || {};");
-    });
-
-    it("returns null if code in gray-matter engines.js does not contain target eval", () => {
-      const input = "function js(str) { return {}; }";
-      const result = grayMatterPlugin.transform(
-        input,
-        "/node_modules/gray-matter/lib/engines.js",
-      );
-      expect(result).toBeNull();
-    });
-  });
-
   describe("replacePrerenderMainMemoryPlugin", () => {
     const frontendConfig = (config as any[]).find(
       (entry) => entry.input === "src/core/index.ts",

@@ -17,7 +17,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
-import matter from "gray-matter";
+import { splitFrontmatter } from "../../utils/frontmatter.js";
 
 /**
  * Computes a standardized sha256:{hex} digest from Buffer or string.
@@ -342,7 +342,7 @@ export async function generateSkillsIndex(
 
     let frontmatter: any = {};
     try {
-      const parsed = matter(rawContent.toString("utf8"));
+      const parsed = splitFrontmatter(rawContent.toString("utf8"));
       frontmatter = parsed.data || {};
     } catch {}
 
@@ -465,7 +465,7 @@ export async function generateSkillsIndex(
 
       let frontmatter: any = {};
       try {
-        const parsed = matter(rawContent.toString("utf8"));
+        const parsed = splitFrontmatter(rawContent.toString("utf8"));
         frontmatter = parsed.data || {};
       } catch {}
 

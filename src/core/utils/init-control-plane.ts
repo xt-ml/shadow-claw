@@ -17,7 +17,6 @@ import {
   DEFAULT_CONTROL_PLANE_TRANSPORT,
 } from "../../config/config.js";
 import type { ControlPlaneTransport } from "../../server/control-plane-types.js";
-import { toolsStore } from "../../stores/tools.js";
 
 export function getOrCreateControlPlaneClientId(): string {
   if (typeof localStorage !== "undefined") {
@@ -469,20 +468,23 @@ export async function executeClientControlCommand(
               `Tool '${args.toolName}' is not enabled in the active conversation (${activeGroupId}).`,
             );
           }
-        } else if (
-          toolsStore?.allTools &&
-          toolsStore.allTools.some((t: any) => t.name === args.toolName) &&
-          toolsStore?.enabledToolNames &&
-          toolsStore.enabledToolNames.size > 0
-        ) {
-          const isBuiltIn = toolsStore.enabledToolNames.has(args.toolName);
-          const isDeclarative = toolsStore.isDeclarativeToolEnabled(
-            args.toolName,
-          );
-          if (!isBuiltIn && !isDeclarative) {
-            throw new Error(
-              `Tool '${args.toolName}' is not enabled on this client.`,
+        } else {
+          const { toolsStore } = await import("../../stores/tools.js");
+          if (
+            toolsStore?.allTools &&
+            toolsStore.allTools.some((t: any) => t.name === args.toolName) &&
+            toolsStore?.enabledToolNames &&
+            toolsStore.enabledToolNames.size > 0
+          ) {
+            const isBuiltIn = toolsStore.enabledToolNames.has(args.toolName);
+            const isDeclarative = toolsStore.isDeclarativeToolEnabled(
+              args.toolName,
             );
+            if (!isBuiltIn && !isDeclarative) {
+              throw new Error(
+                `Tool '${args.toolName}' is not enabled on this client.`,
+              );
+            }
           }
         }
       } catch (err: any) {

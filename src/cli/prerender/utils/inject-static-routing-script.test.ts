@@ -2,14 +2,20 @@ import { describe, it, expect } from "@jest/globals";
 import { injectStaticRoutingScript } from "./inject-static-routing-script.js";
 
 describe("injectStaticRoutingScript (utils)", () => {
-  it("injects routing script safely", () => {
-    const html = "<html><head></head><body></body></html>";
+  it("injects routing script safely before </body>", () => {
+    const html = "<html><head></head><body><main>Hi</main></body></html>";
     const next = injectStaticRoutingScript(
       html,
       '{"routes":{"/a":{"prettyPath":"/b/"}}}',
     );
     expect(next).toContain('id="shadow-claw-static-routing"');
     expect(next).toContain("\\u002fb\\u002f");
+    expect(next.indexOf('id="shadow-claw-static-routing"')).toBeGreaterThan(
+      next.indexOf("</head>"),
+    );
+    expect(next.indexOf('id="shadow-claw-static-routing"')).toBeLessThan(
+      next.indexOf("</body>"),
+    );
   });
 
   it("replaces existing static routing script", () => {

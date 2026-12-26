@@ -2867,6 +2867,245 @@ describe("OrchestratorStore", () => {
       expect(spy).toHaveBeenCalledWith({} as any);
     });
 
+    it("defers static main site seeding until user interaction on read-only static sites", () => {
+      const store = new OrchestratorStore();
+      const origIdle = (window as any).requestIdleCallback;
+      const idleMock = jest.fn();
+      (window as any).requestIdleCallback = idleMock;
+
+      const configEl = document.createElement("script");
+      configEl.id = "shadow-claw-site-config";
+      configEl.type = "application/json";
+      configEl.textContent = JSON.stringify({
+        sidebar: {
+          pagesHidden: true,
+          chatHidden: true,
+          tasksHidden: true,
+          filesHidden: true,
+        },
+        settings: { defaultToolsProfile: "none" },
+      });
+      document.head.appendChild(configEl);
+
+      const routingEl = document.createElement("script");
+      routingEl.id = "shadow-claw-static-routing";
+      routingEl.type = "application/json";
+      routingEl.textContent = JSON.stringify({ routes: {} });
+      document.body.appendChild(routingEl);
+
+      const addSpy = jest.spyOn(window, "addEventListener");
+      const removeSpy = jest.spyOn(window, "removeEventListener");
+
+      try {
+        store.scheduleBackgroundStaticMainSiteSeeding({} as any);
+
+        expect(idleMock).not.toHaveBeenCalled();
+        expect(addSpy).toHaveBeenCalledWith(
+          "pointerdown",
+          expect.any(Function),
+          { once: true, passive: true },
+        );
+        expect(addSpy).toHaveBeenCalledWith("keydown", expect.any(Function), {
+          once: true,
+          passive: true,
+        });
+        expect(addSpy).toHaveBeenCalledWith(
+          "touchstart",
+          expect.any(Function),
+          { once: true, passive: true },
+        );
+
+        const handlerCall = addSpy.mock.calls.find(
+          (call) => call[0] === "pointerdown",
+        );
+        const handler = handlerCall?.[1] as EventListener;
+        handler(new Event("pointerdown"));
+
+        expect(removeSpy).toHaveBeenCalledWith("pointerdown", handler);
+        expect(removeSpy).toHaveBeenCalledWith("keydown", handler);
+        expect(removeSpy).toHaveBeenCalledWith("touchstart", handler);
+      } finally {
+        addSpy.mockRestore();
+        removeSpy.mockRestore();
+        configEl.remove();
+        routingEl.remove();
+        (window as any).requestIdleCallback = origIdle;
+      }
+    });
+
+    it("keeps idle callback seeding for interactive or kiosk sites", () => {
+      const store = new OrchestratorStore();
+      const origIdle = (window as any).requestIdleCallback;
+      const idleMock = jest.fn();
+      (window as any).requestIdleCallback = idleMock;
+
+      const configEl = document.createElement("script");
+      configEl.id = "shadow-claw-site-config";
+      configEl.type = "application/json";
+      configEl.textContent = JSON.stringify({
+        sidebar: {
+          pagesHidden: true,
+          chatHidden: true,
+          tasksHidden: true,
+          filesHidden: true,
+        },
+        enabledTools: ["x11_click"],
+        webvm: { enabled: true, mode: "kiosk" },
+      });
+      document.head.appendChild(configEl);
+
+      const routingEl = document.createElement("script");
+      routingEl.id = "shadow-claw-static-routing";
+      routingEl.type = "application/json";
+      routingEl.textContent = JSON.stringify({ routes: {} });
+      document.body.appendChild(routingEl);
+
+      try {
+        store.scheduleBackgroundStaticMainSiteSeeding({} as any);
+        expect(idleMock).toHaveBeenCalledWith(expect.any(Function), {
+          timeout: 3000,
+        });
+      } finally {
+        configEl.remove();
+        routingEl.remove();
+        (window as any).requestIdleCallback = origIdle;
+      }
+    });
+
+    it("keeps idle callback seeding when no static metadata script exists (e.g. single-file mode)", () => {
+      const store = new OrchestratorStore();
+      const origIdle = (window as any).requestIdleCallback;
+      const idleMock = jest.fn();
+      (window as any).requestIdleCallback = idleMock;
+
+      const configEl = document.createElement("script");
+      configEl.id = "shadow-claw-site-config";
+      configEl.type = "application/json";
+      configEl.textContent = JSON.stringify({
+        sidebar: {
+          pagesHidden: true,
+          chatHidden: true,
+          tasksHidden: true,
+          filesHidden: true,
+        },
+        settings: { defaultToolsProfile: "none" },
+      });
+      document.head.appendChild(configEl);
+
+      try {
+        store.scheduleBackgroundStaticMainSiteSeeding({} as any);
+        expect(idleMock).toHaveBeenCalledWith(expect.any(Function), {
+          timeout: 3000,
+        });
+      } finally {
+        configEl.remove();
+        (window as any).requestIdleCallback = origIdle;
+      }
+    });
+
+    it("keeps idle callback seeding when enabledTools are configured even with hidden sidebar", () => {
+      const store = new OrchestratorStore();
+      const origIdle = (window as any).requestIdleCallback;
+      const idleMock = jest.fn();
+      (window as any).requestIdleCallback = idleMock;
+
+      const configEl = document.createElement("script");
+      configEl.id = "shadow-claw-site-config";
+      configEl.type = "application/json";
+      configEl.textContent = JSON.stringify({
+        sidebar: {
+          pagesHidden: true,
+          chatHidden: true,
+          tasksHidden: true,
+          filesHidden: true,
+        },
+        enabledTools: ["custom_tool"],
+      });
+      document.head.appendChild(configEl);
+
+      const routingEl = document.createElement("script");
+      routingEl.id = "shadow-claw-static-routing";
+      routingEl.type = "application/json";
+      routingEl.textContent = JSON.stringify({ routes: {} });
+      document.body.appendChild(routingEl);
+
+      try {
+        store.scheduleBackgroundStaticMainSiteSeeding({} as any);
+        expect(idleMock).toHaveBeenCalledWith(expect.any(Function), {
+          timeout: 3000,
+        });
+      } finally {
+        configEl.remove();
+        routingEl.remove();
+        (window as any).requestIdleCallback = origIdle;
+      }
+    });
+
+    it("persists active_tool_profile=null directly without calling toolsStore.deactivateProfile on read-only static sites", async () => {
+      const store = new OrchestratorStore();
+      const { toolsStore } = await import("./tools.js");
+      const deactivateSpy = jest
+        .spyOn(toolsStore, "deactivateProfile")
+        .mockImplementation(async () => {});
+
+      const configEl = document.createElement("script");
+      configEl.id = "shadow-claw-site-config";
+      configEl.type = "application/json";
+      configEl.textContent = JSON.stringify({
+        sidebar: {
+          pagesHidden: true,
+          chatHidden: true,
+          tasksHidden: true,
+          filesHidden: true,
+        },
+        settings: { defaultToolsProfile: "none" },
+      });
+      document.head.appendChild(configEl);
+
+      try {
+        await (store as any).applySiteConfigDefaults({} as any);
+        expect(deactivateSpy).not.toHaveBeenCalled();
+        expect(mockSetConfig).toHaveBeenCalledWith(
+          {} as any,
+          CONFIG_KEYS.ACTIVE_TOOL_PROFILE,
+          null,
+        );
+      } finally {
+        deactivateSpy.mockRestore();
+        configEl.remove();
+      }
+    });
+
+    it("calls toolsStore.deactivateProfile when defaultToolsProfile is none on an interactive site", async () => {
+      const store = new OrchestratorStore();
+      const { toolsStore } = await import("./tools.js");
+      const deactivateSpy = jest
+        .spyOn(toolsStore, "deactivateProfile")
+        .mockImplementation(async () => {});
+
+      const configEl = document.createElement("script");
+      configEl.id = "shadow-claw-site-config";
+      configEl.type = "application/json";
+      configEl.textContent = JSON.stringify({
+        sidebar: {
+          pagesHidden: false,
+          chatHidden: false,
+          tasksHidden: false,
+          filesHidden: false,
+        },
+        settings: { defaultToolsProfile: "none" },
+      });
+      document.head.appendChild(configEl);
+
+      try {
+        await (store as any).applySiteConfigDefaults({} as any);
+        expect(deactivateSpy).toHaveBeenCalledWith({} as any);
+      } finally {
+        deactivateSpy.mockRestore();
+        configEl.remove();
+      }
+    });
+
     it("applies declarative and built-in tool names from site-config to toolsStore without setting group toolTags", async () => {
       const store = new OrchestratorStore();
       const events = createEvents();

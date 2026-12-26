@@ -21,8 +21,6 @@ import { isPromptApiSupported } from "../../../subsystems/providers/utils/is-pro
 import { fetchTokenizerConfig } from "../../../subsystems/providers/utils/chat-template.js";
 import { TaskScheduler } from "../../../subsystems/tools/task-scheduler.js";
 import { STATIC_ROUTING_SCRIPT_ID } from "../../../storage/static-routing.js";
-import { enqueue } from "./enqueue.js";
-import { handleWorkerMessage } from "./handle-worker-message.js";
 import { loadChannelConfigurations } from "./load-channel-configurations.js";
 import { applyAllChannelRunningStates } from "./operations/channel.js";
 
@@ -100,6 +98,8 @@ export async function initChannelsAndRooms(
   orchestrator: Orchestrator,
   db: ShadowClawDatabase,
 ): Promise<void> {
+  const { enqueue } = await import("./enqueue.js");
+
   orchestrator.initializeChannelRegistry();
 
   orchestrator.channelRegistry.onMessage((msg: InboundMessage) => {
@@ -406,6 +406,8 @@ export async function initWorkerAndScheduler(
   orchestrator: Orchestrator,
   db: ShadowClawDatabase,
 ): Promise<void> {
+  const { handleWorkerMessage } = await import("./handle-worker-message.js");
+
   orchestrator.agentWorker = createModuleWorker(
     new URL("./agent.worker.js", import.meta.url).href,
   );

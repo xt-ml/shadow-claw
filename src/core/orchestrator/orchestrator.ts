@@ -17,9 +17,6 @@ import {
   getModelMaxTokens,
 } from "../../config/config.js";
 
-import { buildDynamicContext } from "../../context/build-dynamic-context.js";
-import { estimateTokens } from "../../context/estimate-tokens.js";
-import { buildConversationMessages } from "../../db/build-conversation-messages.js";
 import { clearGroupMessages } from "../../db/clear-group-messages.js";
 import { getConfig } from "../../db/get-config.js";
 import { listGroups } from "../../db/groups.js";
@@ -37,7 +34,6 @@ import {
   orchestratorStore,
 } from "../../stores/orchestrator.js";
 
-import { toolsStore } from "../../stores/tools.js";
 import { BrowserChatChannel } from "../../subsystems/channels/browser-chat.js";
 import { ChannelRegistry } from "../../subsystems/channels/channel-registry.js";
 import { IMessageChannel } from "../../subsystems/channels/imessage.js";
@@ -46,12 +42,10 @@ import { RoomManager } from "../../subsystems/channels/room-manager.js";
 import { RoomChannel } from "../../subsystems/channels/room.js";
 import { TelegramChannel } from "../../subsystems/channels/telegram.js";
 
-import { unregisterWebMcpTools } from "../../subsystems/mcp/webmcp.js";
 import { isPromptApiSupported } from "../../subsystems/providers/utils/is-prompt-api-supported.js";
 
 import { getContextLimit } from "../../subsystems/providers/providers.js";
 import { TaskScheduler } from "../../subsystems/tools/task-scheduler.js";
-import { formatA2UIActionPrompt } from "../../ui/a2ui/utils/format-a2ui-action-prompt.js";
 import { isTruthyConfigValue } from "../../utils/parse-boolean-config.js";
 import { getSiteConfig } from "../../utils/site-config.js";
 import {
@@ -60,9 +54,7 @@ import {
 } from "../../utils/webvm-config.js";
 import { ulid } from "../../utils/ulid.js";
 import { yieldToMain } from "../../utils/delay.js";
-import { buildSystemPrompt } from "../../worker/utils/system-prompt.js";
 import { Router } from "../router.js";
-import { enqueue } from "./utils/enqueue.js";
 import { EventBus } from "./utils/event-bus.js";
 
 import {
@@ -80,7 +72,6 @@ import {
   stopTransformersProgressPolling,
 } from "./utils/operations/provider.js";
 
-import { syncWebMcpRegistration } from "./utils/sync-web-mcp-registration.js";
 import { DEFAULT_DIRECT_TOOL_COMMAND_POLICY } from "./utils/types.js";
 import { ensureControlPlaneConnected } from "../utils/init-control-plane.js";
 import { applyAllChannelRunningStates } from "./utils/operations/channel.js";
@@ -258,6 +249,10 @@ export class Orchestrator {
         await initWorkerAndScheduler(this, this.db);
       }
       if (this.db) {
+        const [{ toolsStore }, { syncWebMcpRegistration }] = await Promise.all([
+          import("../../stores/tools.js"),
+          import("./utils/sync-web-mcp-registration.js"),
+        ]);
         void toolsStore.load(this.db);
         syncWebMcpRegistration(this, this.db);
       }
@@ -334,7 +329,9 @@ export class Orchestrator {
       this.webMcpEffectCleanup();
     }
 
-    unregisterWebMcpTools();
+    void import("../../subsystems/mcp/webmcp.js").then(
+      ({ unregisterWebMcpTools }) => unregisterWebMcpTools(),
+    );
   }
 
   /**
@@ -575,6 +572,10 @@ export class Orchestrator {
     if (isKioskSite) {
       // Restore persisted (site-config seeded or user-chosen) tool selection
       // before WebMCP registration so reloads don't fall back to defaults.
+      const [{ toolsStore }, { syncWebMcpRegistration }] = await Promise.all([
+        import("../../stores/tools.js"),
+        import("./utils/sync-web-mcp-registration.js"),
+      ]);
       await toolsStore.load(db);
       if (webvmConfig?.kiosk.exposeWebMcp !== false) {
         syncWebMcpRegistration(this, db);
@@ -582,18 +583,32 @@ export class Orchestrator {
     } else if (isStaticSite) {
       if (!areChatAndTasksHidden) {
         setTimeout(() => {
-          void toolsStore.load(db);
-          syncWebMcpRegistration(this, db);
+          void Promise.all([
+            import("../../stores/tools.js"),
+            import("./utils/sync-web-mcp-registration.js"),
+          ]).then(([{ toolsStore }, { syncWebMcpRegistration }]) => {
+            void toolsStore.load(db);
+            syncWebMcpRegistration(this, db);
+          });
         }, 15_000);
       }
     } else if (win && typeof win.requestIdleCallback === "function") {
       if (!areChatAndTasksHidden) {
         win.requestIdleCallback(() => {
-          void toolsStore.load(db);
-          syncWebMcpRegistration(this, db);
+          void Promise.all([
+            import("../../stores/tools.js"),
+            import("./utils/sync-web-mcp-registration.js"),
+          ]).then(([{ toolsStore }, { syncWebMcpRegistration }]) => {
+            void toolsStore.load(db);
+            syncWebMcpRegistration(this, db);
+          });
         });
       }
     } else if (!areChatAndTasksHidden) {
+      const [{ toolsStore }, { syncWebMcpRegistration }] = await Promise.all([
+        import("../../stores/tools.js"),
+        import("./utils/sync-web-mcp-registration.js"),
+      ]);
       await toolsStore.load(db);
       syncWebMcpRegistration(this, db);
     }
@@ -669,6 +684,20 @@ export class Orchestrator {
     } catch {
       // No memory file yet.
     }
+
+    const [
+      { toolsStore },
+      { buildSystemPrompt },
+      { buildDynamicContext },
+      { estimateTokens },
+      { buildConversationMessages },
+    ] = await Promise.all([
+      import("../../stores/tools.js"),
+      import("../../worker/utils/system-prompt.js"),
+      import("../../context/build-dynamic-context.js"),
+      import("../../context/estimate-tokens.js"),
+      import("../../db/build-conversation-messages.js"),
+    ]);
 
     const activeTools = toolsStore.enabledTools;
     const peerState = orchestratorStore.getPeerState(groupId) || undefined;
@@ -804,6 +833,11 @@ export class Orchestrator {
       if (!this.db) {
         return;
       }
+
+      const [{ enqueue }, { formatA2UIActionPrompt }] = await Promise.all([
+        import("./utils/enqueue.js"),
+        import("../../ui/a2ui/utils/format-a2ui-action-prompt.js"),
+      ]);
 
       await enqueue(this, this.db, {
         id: ulid(),

@@ -8,7 +8,7 @@ import {
 } from "./frontmatter.js";
 
 describe("frontmatter utilities", () => {
-  it("parses YAML frontmatter content with gray-matter", () => {
+  it("parses YAML frontmatter content without external dependencies", () => {
     const markdown = [
       "---",
       'title: "On Developing Loops"',
@@ -24,6 +24,149 @@ describe("frontmatter utilities", () => {
       slug: "on-developing-loops",
     });
     expect(parsed.content.trim()).toBe("# Heading");
+  });
+
+  it("parses booleans, nulls, numbers, comments, quotes, lists, nested maps, and block scalars", () => {
+    const markdown = [
+      "---",
+      "# Top comment",
+      'title: "Quoted \\"Title\\"" # inline comment',
+      "subtitle: 'It''s fine'",
+      "published: true",
+      "draft: false",
+      "count: 42",
+      "ratio: 3.14",
+      "nothing: null",
+      "tilde: ~",
+      'tags: [alpha, "beta, two", 3]',
+      "inlineMeta: {author: Karl, active: true}",
+      "items:",
+      "  - first",
+      '  - "second"',
+      "  - name: third",
+      "    order: 1",
+      "sameIndentList:",
+      "- one",
+      "- two",
+      "nested:",
+      "  a: hello",
+      "  b: false",
+      "summary: >-",
+      "  Line one",
+      "  line two",
+      "notes: |",
+      "  First line",
+      "  Second line",
+      "---",
+      "Body text",
+    ].join("\n");
+
+    const parsed = splitFrontmatter(markdown);
+    expect(parsed.data).toEqual({
+      title: 'Quoted "Title"',
+      subtitle: "It's fine",
+      published: true,
+      draft: false,
+      count: 42,
+      ratio: 3.14,
+      nothing: null,
+      tilde: null,
+      tags: ["alpha", "beta, two", 3],
+      inlineMeta: { author: "Karl", active: true },
+      items: ["first", "second", { name: "third", order: 1 }],
+      sameIndentList: ["one", "two"],
+      nested: { a: "hello", b: false },
+      summary: "Line one line two",
+      notes: "First line\nSecond line\n",
+    });
+    expect(parsed.content).toBe("Body text");
+  });
+
+  it("handles CRLF delimiters, trailing spaces, empty frontmatter, and EOF closing", () => {
+    const crlf = "---  \r\ntitle: CRLF Post\r\n---  \r\nContent";
+    expect(splitFrontmatter(crlf)).toEqual({
+      data: { title: "CRLF Post" },
+      content: "Content",
+    });
+
+    const eofClose = "---\ntitle: EOF Only\n---";
+    expect(splitFrontmatter(eofClose)).toEqual({
+      data: { title: "EOF Only" },
+      content: "",
+    });
+
+    const emptyBlock = "---\n---\nAfter";
+    expect(splitFrontmatter(emptyBlock)).toEqual({
+      data: {},
+      content: "After",
+    });
+  });
+
+  it("handles escapes, quoted keys, nested flow collections, all block chomps, URL hashes, and edge scalars", () => {
+    const markdown = [
+      "---",
+      'escaped: "line1\\nline2\\t\\\\\\/\\b\\f\\r\\u0041"',
+      "single: 'don''t stop'",
+      '"foo:bar": 1',
+      "'a-b': true",
+      "emptyArr: []",
+      "emptyObj: {}",
+      'nestedFlow: {a: [1, 2], b: {c: "x,y"}}',
+      "neg: -42",
+      "sci: 1.5e2",
+      "isoDate: 2026-12-05T18:49:00Z",
+      "urlWithHash: https://example.com/a#section # real comment",
+      "litStrip: |-",
+      "  alpha",
+      "  beta",
+      "",
+      "litKeep: |+",
+      "  one",
+      "",
+      "foldClip: >",
+      "  first",
+      "  second",
+      "",
+      "  para2",
+      "foldKeep: >+",
+      "  end",
+      "",
+      "seqWithBlock:",
+      "  - |-",
+      "    inside",
+      "    list",
+      "  -",
+      "    key: val",
+      "...",
+      "After dots",
+    ].join("\n");
+
+    const parsed = splitFrontmatter(markdown);
+    expect(parsed.data).toEqual({
+      escaped: "line1\nline2\t\\/\b\f\rA",
+      single: "don't stop",
+      "foo:bar": 1,
+      "a-b": true,
+      emptyArr: [],
+      emptyObj: {},
+      nestedFlow: { a: [1, 2], b: { c: "x,y" } },
+      neg: -42,
+      sci: 150,
+      isoDate: "2026-12-05T18:49:00Z",
+      urlWithHash: "https://example.com/a#section",
+      litStrip: "alpha\nbeta",
+      litKeep: "one\n\n",
+      foldClip: "first second\npara2\n",
+      foldKeep: "end\n\n",
+      seqWithBlock: ["inside\nlist", { key: "val" }],
+    });
+    expect(parsed.content).toBe("After dots");
+
+    const unclosed = "---\ntitle: Unclosed\nNo closing marker";
+    expect(splitFrontmatter(unclosed)).toEqual({
+      data: {},
+      content: unclosed,
+    });
   });
 
   it("handles markdown with no frontmatter or empty input in splitFrontmatter", () => {

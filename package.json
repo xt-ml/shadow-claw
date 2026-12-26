@@ -1,6 +1,6 @@
 {
   "name": "shadow-claw",
-  "version": "1.83.0",
+  "version": "1.84.0",
   "type": "module",
   "license": "AGPL-3.0",
   "description": "ShadowClaw - multi-runtime AI assistant.",
@@ -149,7 +149,6 @@
     "dompurify": "^3.5.1",
     "express": "^5.2.1",
     "express-urlrewrite": "^2.0.3",
-    "gray-matter": "^4.0.3",
     "imapflow": "^1.7.8",
     "isomorphic-git": "^1.43.1",
     "just-bash": "^3.6.1",

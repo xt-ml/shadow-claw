@@ -1,5 +1,5 @@
 import { escapeJsonForHtmlScript } from "../../../utils/html.js";
-import { insertBeforeClosingHead } from "./insert-before-closing-head.js";
+import { insertBeforeClosingBody } from "./insert-before-closing-head.js";
 
 export function injectStaticRoutingScript(
   html: string,
@@ -14,5 +14,5 @@ export function injectStaticRoutingScript(
     );
   }
 
-  return insertBeforeClosingHead(html, `  ${scriptTag}`);
+  return insertBeforeClosingBody(html, `  ${scriptTag}`);
 }

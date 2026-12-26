@@ -11,7 +11,6 @@ import {
 import type { ProviderConfig } from "../../../../config/config.js";
 import { getConfig } from "../../../../db/get-config.js";
 import { setConfig as _defaultSetConfig } from "../../../../db/set-config.js";
-import { toolsStore } from "../../../../stores/tools.js";
 import { modelRegistry } from "../../../../subsystems/providers/model-registry.js";
 import { isPromptApiSupported } from "../../../../subsystems/providers/utils/is-prompt-api-supported.js";
 
@@ -429,6 +428,8 @@ export async function autoActivateProfile(
   state: Pick<OrchestratorState, "provider" | "model">,
   db: ShadowClawDatabase,
 ): Promise<void> {
+  const { toolsStore } = await import("../../../../stores/tools.js");
+
   // Preserve an explicit manual "no tools" configuration.
   if (!toolsStore.activeProfileId && toolsStore.enabledToolNames.size === 0) {
     return;

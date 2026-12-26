@@ -139,4 +139,74 @@ describe("initializeApp", () => {
 
     expect(mockEnsureAllConnections).toHaveBeenCalledWith({ force: false });
   });
+
+  it("does not load or install E2E bridge when __SHADOWCLAW_E2E_ENABLE__ is unset or false", async () => {
+    const mockInstall = jest.fn();
+    const mockShouldInstall = jest.fn(() => true);
+    jest.unstable_mockModule("./e2e-bridge.js", () => ({
+      shouldInstallE2eBridge: mockShouldInstall,
+      installE2eBridge: mockInstall,
+    }));
+
+    const origFlag = (globalThis as any).__SHADOWCLAW_E2E_ENABLE__;
+    try {
+      delete (globalThis as any).__SHADOWCLAW_E2E_ENABLE__;
+      const doc = {
+        querySelector: jest.fn(() => ({ orchestrator: {} })),
+        body: { appendChild: jest.fn((el) => el) },
+        createElement: jest.fn(() => ({ orchestrator: {} })),
+      } as unknown as Document;
+
+      const { initializeApp } = await import("./initialize-app.js");
+      const promise = initializeApp(doc, false);
+      resolveReady();
+      await promise;
+
+      expect(mockShouldInstall).not.toHaveBeenCalled();
+      expect(mockInstall).not.toHaveBeenCalled();
+    } finally {
+      if (origFlag !== undefined) {
+        (globalThis as any).__SHADOWCLAW_E2E_ENABLE__ = origFlag;
+      } else {
+        delete (globalThis as any).__SHADOWCLAW_E2E_ENABLE__;
+      }
+    }
+  });
+
+  it("dynamically imports and installs E2E bridge when __SHADOWCLAW_E2E_ENABLE__ is true", async () => {
+    const mockInstall = jest.fn();
+    const mockShouldInstall = jest.fn(() => true);
+    jest.unstable_mockModule("./e2e-bridge.js", () => ({
+      shouldInstallE2eBridge: mockShouldInstall,
+      installE2eBridge: mockInstall,
+    }));
+
+    const origFlag = (globalThis as any).__SHADOWCLAW_E2E_ENABLE__;
+    const uiElement = { orchestrator: {} };
+    try {
+      (globalThis as any).__SHADOWCLAW_E2E_ENABLE__ = true;
+      const doc = {
+        querySelector: jest.fn(() => uiElement),
+        body: { appendChild: jest.fn((el) => el) },
+        createElement: jest.fn(() => uiElement),
+      } as unknown as Document;
+
+      const { initializeApp } = await import("./initialize-app.js");
+      const promise = initializeApp(doc, false);
+      resolveReady();
+      await promise;
+
+      expect(mockShouldInstall).toHaveBeenCalled();
+      expect(mockInstall).toHaveBeenCalledWith(
+        expect.objectContaining({ whenReady: mockWhenReady }),
+        uiElement,
+      );
+    } finally {
+      if (origFlag !== undefined) {
+        (globalThis as any).__SHADOWCLAW_E2E_ENABLE__ = origFlag;
+      } else {
+        delete (globalThis as any).__SHADOWCLAW_E2E_ENABLE__;
+      }
+    }
+  });
 });

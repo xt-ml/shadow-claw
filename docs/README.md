@@ -72,7 +72,7 @@ Step-by-step instructions for common dev tasks.
 | [Service Accounts & Credentials](guides/adding-service-accounts.md)            | How to manage encrypted credentials for channels and services                                 |
 | [Configuring Messaging Channels](guides/configuring-messaging-channels.md)     | User guide for Telegram and iMessage setup                                                    |
 | [Server Development Configuration](guides/server-development-configuration.md) | CLI flags, CORS modes, host binding, port configuration, opt-in HTTPS/TLS, CSP report logging |
-| [Publishing to GitHub Pages](guides/publishing-to-github-pages.md)             | Step-by-step setup for static publishing via GitHub Actions, CLI builds, and template repos   |
+| [Publishing to GitHub Pages](../pages/main/~/docs/publishing-to-github-pages.md)             | Step-by-step setup for static publishing via GitHub Actions, CLI builds, and template repos   |
 
 ### Decisions
 

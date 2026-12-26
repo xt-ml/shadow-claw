@@ -13,7 +13,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import { DOMImplementation, XMLSerializer } from "@xmldom/xmldom";
-import matter from "gray-matter";
+import { splitFrontmatter } from "../../../utils/frontmatter.js";
 import { marked } from "marked";
 
 // Configure marked with a custom tokenizer for custom elements
@@ -146,11 +146,11 @@ function buildDefaultPageSource(): PageSource[] {
   ];
 }
 
-export function splitFrontmatterWithGrayMatter(src: string): {
+export function parsePageFrontmatter(src: string): {
   data: Record<string, any>;
   content: string;
 } {
-  const parsed = matter(src);
+  const parsed = splitFrontmatter(src);
   const data =
     parsed.data && typeof parsed.data === "object" ? parsed.data : {};
 
@@ -377,7 +377,7 @@ export async function collectSkillSources(
         };
         if (path.extname(entry.name).toLowerCase() === ".md") {
           try {
-            const parsed = splitFrontmatterWithGrayMatter(
+            const parsed = parsePageFrontmatter(
               await readFile(absolutePath, "utf8"),
             );
             if (parsed.data.slug === "shadow-claw--purge-skills") {
@@ -509,11 +509,11 @@ export async function renderPageHtml(
   let rendered: string;
 
   if (isHtml) {
-    parsed = splitFrontmatterWithGrayMatter(pageContent);
+    parsed = parsePageFrontmatter(pageContent);
     rendered = sanitizeRenderedHtml(parsed.content, approvedScripts);
   } else {
     try {
-      parsed = splitFrontmatterWithGrayMatter(pageContent);
+      parsed = parsePageFrontmatter(pageContent);
       const markdownHtml = await marked.parse(parsed.content);
       rendered = sanitizeRenderedHtml(markdownHtml, approvedScripts);
     } catch {
@@ -1070,6 +1070,136 @@ export async function inlineCriticalAssets(
     console.warn("Failed to inline index.css", err.message);
   }
 
+  // Inline remaining small local same-origin stylesheets (e.g. pages/main/theme.css)
+  // so no tiny render-blocking stylesheet requests delay FCP/LCP.
+  const MAX_INLINED_CSS_BYTES = 24 * 1024;
+  const resolvedPublicDir = path.resolve(publicDir);
+  const stylesheetLinkRegex = /<link\b[^>]*>/giu;
+  const stylesheetMatches = Array.from(nextHtml.matchAll(stylesheetLinkRegex));
+  for (const match of stylesheetMatches) {
+    const tag = match[0];
+    if (!/\brel\s*=\s*["']stylesheet["']/iu.test(tag)) {
+      continue;
+    }
+    if (/\bmedia\s*=\s*["']print["']/iu.test(tag)) {
+      continue;
+    }
+    const hrefMatch = tag.match(/\bhref\s*=\s*["']([^"']+)["']/iu);
+    if (!hrefMatch) {
+      continue;
+    }
+    const rawHref = hrefMatch[1].trim();
+    if (
+      !rawHref ||
+      /^(?:https?:|\/\/|data:|fonts\.googleapis\.com)/iu.test(rawHref) ||
+      rawHref.includes("fonts.googleapis.com")
+    ) {
+      continue;
+    }
+    const cleanHref = rawHref.split(/[?#]/)[0].replace(/^\/+/, "");
+    if (
+      !cleanHref ||
+      cleanHref === "index.css" ||
+      !cleanHref.endsWith(".css")
+    ) {
+      continue;
+    }
+    const candidatePath = path.resolve(resolvedPublicDir, cleanHref);
+    if (!candidatePath.startsWith(resolvedPublicDir + path.sep)) {
+      continue;
+    }
+    try {
+      const fileStat = await stat(candidatePath);
+      if (!fileStat.isFile() || fileStat.size > MAX_INLINED_CSS_BYTES) {
+        continue;
+      }
+      const rawCss = await readFile(candidatePath, "utf8");
+      const minifiedCss = rawCss
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/\r?\n/g, " ")
+        .replace(/\s{2,}/g, " ")
+        .trim();
+      const escapedHref = rawHref.replace(/"/g, "&quot;");
+      nextHtml = nextHtml.replace(
+        tag,
+        () =>
+          `<style data-inlined-stylesheet="${escapedHref}">${minifiedCss}</style>`,
+      );
+    } catch {
+      // Leave stylesheet link intact if missing or unreadable.
+    }
+  }
+
+  // Auto-inject <link rel="preload" as="image" ... fetchpriority="high" />
+  // for the first hero <img fetchpriority="high"> so LCP image discovery starts immediately.
+  if (
+    !/<link\b[^>]*\brel\s*=\s*["']preload["'][^>]*\bas\s*=\s*["']image["']/iu.test(
+      nextHtml,
+    )
+  ) {
+    const scannableHtml = nextHtml.replace(
+      /<!--[\s\S]*?-->|<script\b[\s\S]*?<\/script>|<style\b[\s\S]*?<\/style>/giu,
+      (block) => " ".repeat(block.length),
+    );
+    const heroImgMatch = scannableHtml.match(
+      /<img\b[^>]*\bfetchpriority\s*=\s*["']high["'][^>]*>/iu,
+    );
+    if (heroImgMatch && heroImgMatch.index !== undefined) {
+      const imgTag = heroImgMatch[0];
+      const imgIndex = heroImgMatch.index;
+      const beforeImg = scannableHtml.slice(0, imgIndex);
+      const lastPictureOpen = beforeImg.lastIndexOf("<picture");
+      const lastPictureClose = beforeImg.lastIndexOf("</picture>");
+      let preloadTag: string | null = null;
+
+      if (lastPictureOpen !== -1 && lastPictureOpen > lastPictureClose) {
+        const pictureSlice = scannableHtml.slice(lastPictureOpen, imgIndex);
+        const sourceMatch = pictureSlice.match(
+          /<source\b[^>]*\bsrcset\s*=\s*["']([^"']+)["'][^>]*>/iu,
+        );
+        if (sourceMatch) {
+          const sourceTag = sourceMatch[0];
+          const srcset = sourceMatch[1].replace(/\s+/g, " ").trim();
+          const sizesMatch = sourceTag.match(
+            /\bsizes\s*=\s*["']([^"']+)["']/iu,
+          );
+          const typeMatch = sourceTag.match(/\btype\s*=\s*["']([^"']+)["']/iu);
+          if (srcset && !srcset.startsWith("data:")) {
+            const attrs = [
+              'rel="preload"',
+              'as="image"',
+              `imagesrcset="${srcset.replace(/"/g, "&quot;")}"`,
+            ];
+            if (sizesMatch) {
+              attrs.push(
+                `imagesizes="${sizesMatch[1].replace(/\s+/g, " ").trim().replace(/"/g, "&quot;")}"`,
+              );
+            }
+            if (typeMatch) {
+              attrs.push(
+                `type="${typeMatch[1].trim().replace(/"/g, "&quot;")}"`,
+              );
+            }
+            attrs.push('fetchpriority="high"');
+            preloadTag = `<link ${attrs.join(" ")} />`;
+          }
+        }
+      }
+
+      if (!preloadTag) {
+        const srcMatch = imgTag.match(/\bsrc\s*=\s*["']([^"']+)["']/iu);
+        const src = srcMatch?.[1]?.trim();
+        if (src && !src.startsWith("data:")) {
+          preloadTag = `<link rel="preload" as="image" href="${src.replace(/"/g, "&quot;")}" fetchpriority="high" />`;
+        }
+      }
+
+      if (preloadTag) {
+        nextHtml = insertBeforeClosingHead(nextHtml, `  ${preloadTag}`);
+      }
+    }
+  }
+
   try {
     const jsPath = path.join(publicDir, "theme-init.js");
     const jsContent = await readFile(jsPath, "utf8");
@@ -1103,14 +1233,34 @@ export async function inlineCriticalAssets(
       const criticalChunks = new Set<string>();
       criticalChunks.add("index.js");
 
+      const lazyChunkPrefixes = [
+        "e2e-bridge-",
+        "transformers-",
+        "webllm-",
+        "monaco-",
+        "v86-",
+        "unkernel-",
+        "openai-",
+        "gemini-",
+        "firebase-",
+        "git-",
+        "execute-tool-",
+        "shadow-claw-pdf-viewer-",
+      ];
+      const isLazyChunk = (chunk: string) =>
+        lazyChunkPrefixes.some((prefix) => chunk.startsWith(prefix));
+
       const importRegex =
         /(?:(?:import|export)\b[^;]*?\bfrom\s*|import\s*\(|import\s*)\s*[`"']\.\/([^`"']+?\.js)[`"']/g;
       let match: RegExpExecArray | null;
       while ((match = importRegex.exec(indexContent)) !== null) {
-        criticalChunks.add(match[1]);
+        if (!isLazyChunk(match[1])) {
+          criticalChunks.add(match[1]);
+        }
       }
 
-      // Also scan direct imports of the main app shell chunks if discovered
+      // Also scan static imports/re-exports of the main app shell chunks if discovered
+      // (skip dynamic import(...) so lazy feature chunks are never eagerly preloaded).
       for (const chunk of Array.from(criticalChunks)) {
         if (chunk.startsWith("shadow-claw-") || chunk.startsWith("chunk-")) {
           try {
@@ -1118,9 +1268,11 @@ export async function inlineCriticalAssets(
             const chunkContent = await readFile(chunkPath, "utf8");
             let subMatch: RegExpExecArray | null;
             const subRegex =
-              /(?:(?:import|export)\b[^;]*?\bfrom\s*|import\s*\(|import\s*)\s*[`"']\.\/([^`"']+?\.js)[`"']/g;
+              /(?:(?:import|export)\b[^;]*?\bfrom\s*|import\s*)\s*[`"']\.\/([^`"']+?\.js)[`"']/g;
             while ((subMatch = subRegex.exec(chunkContent)) !== null) {
-              criticalChunks.add(subMatch[1]);
+              if (!isLazyChunk(subMatch[1])) {
+                criticalChunks.add(subMatch[1]);
+              }
             }
           } catch {}
         }
@@ -1376,7 +1528,7 @@ export async function prerenderDsdShell(
         page.displayPath,
       );
       if (!manifestPurgeId) {
-        const parsed = splitFrontmatterWithGrayMatter(page.content!);
+        const parsed = parsePageFrontmatter(page.content!);
         const rawPurgeId = parsed.data["purge-id"];
         if (rawPurgeId !== undefined && rawPurgeId !== null) {
           manifestPurgeId = String(rawPurgeId);
@@ -1545,7 +1697,7 @@ export async function prerenderDsdShell(
     );
   } else {
     const defaultPage = filteredPageSources[0];
-    const parsed = splitFrontmatterWithGrayMatter(defaultPage.content!);
+    const parsed = parsePageFrontmatter(defaultPage.content!);
     const frontmatterTitle =
       parsed.data && parsed.data.title ? parsed.data.title : "";
 
@@ -1607,7 +1759,7 @@ export async function prerenderDsdShell(
 
   const rawScripts = siteConfig?.customElements?.scripts || [];
   const defaultPageParsed = filteredPageSources[0]?.content
-    ? splitFrontmatterWithGrayMatter(filteredPageSources[0].content)
+    ? parsePageFrontmatter(filteredPageSources[0].content)
     : { data: {} };
   const resolvedScripts = resolvePageScriptDependencies(
     rawScripts,

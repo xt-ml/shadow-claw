@@ -115,7 +115,6 @@ import {
 } from "../utils/peer-alias.js";
 import { getSiteConfig } from "../utils/site-config.js";
 import { ulid } from "../utils/ulid.js";
-import { toolsStore } from "./tools.js";
 
 import type { MessageAttachment } from "../content/types.js";
 import type { Orchestrator } from "../core/orchestrator/orchestrator.js";
@@ -3034,6 +3033,64 @@ export class OrchestratorStore {
       }
     };
 
+    const siteConfig = getSiteConfig();
+    const webvmConfig = normalizeSiteConfigWebVM(siteConfig);
+    const searchStr = typeof location !== "undefined" ? location.search : "";
+    const isKioskSite = Boolean(
+      webvmConfig?.enabled &&
+      webvmConfig.mode === "kiosk" &&
+      !isKioskModeBypassedByUrl(searchStr, webvmConfig.kiosk.allowExit),
+    );
+    const allSidebarHidden = Boolean(
+      siteConfig?.sidebar?.pagesHidden === true &&
+      siteConfig?.sidebar?.chatHidden === true &&
+      siteConfig?.sidebar?.tasksHidden === true &&
+      siteConfig?.sidebar?.filesHidden === true,
+    );
+    const hasEnabledTools =
+      Array.isArray(siteConfig?.enabledTools) &&
+      siteConfig.enabledTools.length > 0;
+    const hasStaticMetadataScript =
+      typeof document !== "undefined" &&
+      Boolean(
+        document.getElementById("shadow-claw-static-manifest") ||
+        document.getElementById("shadow-claw-static-routing"),
+      );
+
+    if (
+      !isKioskSite &&
+      allSidebarHidden &&
+      !hasEnabledTools &&
+      hasStaticMetadataScript
+    ) {
+      const interactionEvents = [
+        "pointerdown",
+        "keydown",
+        "touchstart",
+      ] as const;
+      let triggered = false;
+      const cleanup = () => {
+        for (const eventName of interactionEvents) {
+          window.removeEventListener(eventName, onInteraction);
+        }
+      };
+      const onInteraction = () => {
+        if (triggered) {
+          return;
+        }
+        triggered = true;
+        cleanup();
+        void runBackgroundSeed();
+      };
+      for (const eventName of interactionEvents) {
+        window.addEventListener(eventName, onInteraction, {
+          once: true,
+          passive: true,
+        });
+      }
+      return;
+    }
+
     if (typeof (window as any).requestIdleCallback === "function") {
       (window as any).requestIdleCallback(() => void runBackgroundSeed(), {
         timeout: 3000,
@@ -3340,8 +3397,31 @@ export class OrchestratorStore {
         if (!curProfile) {
           const profileValue = defaultToolsProfile.trim();
           if (profileValue.toLowerCase() === "none") {
-            await toolsStore.deactivateProfile(db);
+            const webvmConfig = normalizeSiteConfigWebVM(config);
+            const searchStr =
+              typeof location !== "undefined" ? location.search : "";
+            const isKioskSite = Boolean(
+              webvmConfig?.enabled &&
+              webvmConfig.mode === "kiosk" &&
+              !isKioskModeBypassedByUrl(searchStr, webvmConfig.kiosk.allowExit),
+            );
+            const allSidebarHidden = Boolean(
+              config.sidebar?.pagesHidden === true &&
+              config.sidebar?.chatHidden === true &&
+              config.sidebar?.tasksHidden === true &&
+              config.sidebar?.filesHidden === true,
+            );
+            const hasEnabledTools =
+              Array.isArray(config.enabledTools) &&
+              config.enabledTools.length > 0;
+            if (!isKioskSite && allSidebarHidden && !hasEnabledTools) {
+              await setConfig(db, CONFIG_KEYS.ACTIVE_TOOL_PROFILE, null);
+            } else {
+              const { toolsStore } = await import("./tools.js");
+              await toolsStore.deactivateProfile(db);
+            }
           } else {
+            const { toolsStore } = await import("./tools.js");
             const matchedProfile = toolsStore.profiles.find(
               (p) =>
                 p.id.toLowerCase() === profileValue.toLowerCase() ||
@@ -3438,6 +3518,7 @@ export class OrchestratorStore {
           (name: unknown): name is string =>
             typeof name === "string" && name.trim().length > 0,
         );
+        const { toolsStore } = await import("./tools.js");
         await toolsStore.setAllEnabled(db, enabledTools);
         await toolsStore.setAllDeclarativeEnabled(db, enabledTools);
       }

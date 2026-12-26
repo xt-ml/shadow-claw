@@ -1,4 +1,4 @@
-import matter from "gray-matter";
+import { splitFrontmatter } from "../../utils/frontmatter.js";
 
 import type { TaskToolCall } from "../../db/types.js";
 import type { SkillExecution, SkillRecord } from "./types.js";
@@ -10,119 +10,83 @@ interface FrontmatterParseResult {
   content: string;
 }
 
+function parseFrontmatterFallback(source: string): FrontmatterParseResult {
+  const fmMatch = source.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+  if (!fmMatch) {
+    return { data: {}, content: source };
+  }
+
+  const rawFm = fmMatch[1];
+  const rest = fmMatch[2] || "";
+  const fallbackData: Record<string, unknown> = {};
+
+  const nameMatch = rawFm.match(/^name:\s*["']?([^"'\r\n]+)["']?/m);
+  if (nameMatch) {
+    fallbackData.name = nameMatch[1].trim();
+  }
+
+  const descMatch = rawFm.match(/^description:\s*(.+)$/m);
+  if (descMatch) {
+    let desc = descMatch[1].trim();
+    if (
+      (desc.startsWith('"') && desc.endsWith('"')) ||
+      (desc.startsWith("'") && desc.endsWith("'"))
+    ) {
+      desc = desc.slice(1, -1);
+    }
+    fallbackData.description = desc;
+  }
+
+  const userInvocableMatch = rawFm.match(/^user-invocable:\s*(true|false)/im);
+  if (userInvocableMatch) {
+    fallbackData["user-invocable"] =
+      userInvocableMatch[1].toLowerCase() === "true";
+  }
+
+  const disableModelMatch = rawFm.match(
+    /^disable-model-invocation:\s*(true|false)/im,
+  );
+  if (disableModelMatch) {
+    fallbackData["disable-model-invocation"] =
+      disableModelMatch[1].toLowerCase() === "true";
+  }
+
+  const toolsMatch = rawFm.match(/^allowed-tools:\s*["']?([^"'\r\n]+)["']?/m);
+  if (toolsMatch) {
+    fallbackData["allowed-tools"] = toolsMatch[1].trim();
+  }
+
+  // Check for bullet list allowed-tools
+  const toolListMatch = rawFm.match(
+    /allowed-tools:\s*\n((?:\s*-\s*[^\r\n]+\r?\n?)+)/m,
+  );
+  if (toolListMatch) {
+    const tools = toolListMatch[1]
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^\s*-\s*/, "").trim())
+      .filter(Boolean);
+    if (tools.length > 0) {
+      fallbackData["allowed-tools"] = tools;
+    }
+  }
+
+  return { data: fallbackData, content: rest };
+}
+
 function parseFrontmatterResiliently(source: string): FrontmatterParseResult {
   try {
-    const parsed = matter(source);
-    return {
-      data: parsed.data && typeof parsed.data === "object" ? parsed.data : {},
-      content: parsed.content || "",
-    };
-  } catch {
-    // Attempt 1: Sanitize unquoted scalar lines in the frontmatter block
-    const fmMatch = source.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-    if (fmMatch) {
-      const rawFm = fmMatch[1];
-      const rest = fmMatch[2] || "";
-      const lines = rawFm.split(/\r?\n/);
-      const sanitizedLines = lines.map((line) => {
-        const fieldMatch = line.match(/^([a-zA-Z0-9_-]+):\s*(.+)$/);
-        if (fieldMatch) {
-          const [, key, val] = fieldMatch;
-          const trimmed = val.trim();
-          // If value is not already quoted and not a YAML block indicator/collection opening or boolean/number
-          if (
-            trimmed &&
-            trimmed !== "true" &&
-            trimmed !== "false" &&
-            trimmed !== "null" &&
-            !trimmed.startsWith('"') &&
-            !trimmed.startsWith("'") &&
-            !trimmed.startsWith("[") &&
-            !trimmed.startsWith("{") &&
-            trimmed !== ">" &&
-            trimmed !== "|" &&
-            trimmed !== ">-" &&
-            trimmed !== "|-" &&
-            !/^-?\d+(?:\.\d+)?$/.test(trimmed)
-          ) {
-            return `${key}: ${JSON.stringify(trimmed)}`;
-          }
-        }
-        return line;
-      });
-
-      try {
-        const sanitizedSource = `---\n${sanitizedLines.join("\n")}\n---\n${rest}`;
-        const parsed = matter(sanitizedSource);
-        return {
-          data:
-            parsed.data && typeof parsed.data === "object" ? parsed.data : {},
-          content: parsed.content || "",
-        };
-      } catch {
-        // Continue to fallback
-      }
-
-      // Attempt 2: Line-by-line fallback extraction for essential frontmatter fields
-      const fallbackData: Record<string, unknown> = {};
-      const nameMatch = rawFm.match(/^name:\s*["']?([^"'\r\n]+)["']?/m);
-      if (nameMatch) {
-        fallbackData.name = nameMatch[1].trim();
-      }
-
-      const descMatch = rawFm.match(/^description:\s*(.+)$/m);
-      if (descMatch) {
-        let desc = descMatch[1].trim();
-        if (
-          (desc.startsWith('"') && desc.endsWith('"')) ||
-          (desc.startsWith("'") && desc.endsWith("'"))
-        ) {
-          desc = desc.slice(1, -1);
-        }
-        fallbackData.description = desc;
-      }
-
-      const userInvocableMatch = rawFm.match(
-        /^user-invocable:\s*(true|false)/im,
-      );
-      if (userInvocableMatch) {
-        fallbackData["user-invocable"] =
-          userInvocableMatch[1].toLowerCase() === "true";
-      }
-
-      const disableModelMatch = rawFm.match(
-        /^disable-model-invocation:\s*(true|false)/im,
-      );
-      if (disableModelMatch) {
-        fallbackData["disable-model-invocation"] =
-          disableModelMatch[1].toLowerCase() === "true";
-      }
-
-      const toolsMatch = rawFm.match(
-        /^allowed-tools:\s*["']?([^"'\r\n]+)["']?/m,
-      );
-      if (toolsMatch) {
-        fallbackData["allowed-tools"] = toolsMatch[1].trim();
-      }
-
-      // Check for bullet list allowed-tools
-      const toolListMatch = rawFm.match(
-        /allowed-tools:\s*\n((?:\s*-\s*[^\r\n]+\r?\n?)+)/m,
-      );
-      if (toolListMatch) {
-        const tools = toolListMatch[1]
-          .split(/\r?\n/)
-          .map((l) => l.replace(/^\s*-\s*/, "").trim())
-          .filter(Boolean);
-        if (tools.length > 0) {
-          fallbackData["allowed-tools"] = tools;
-        }
-      }
-
-      return { data: fallbackData, content: rest };
+    const parsed = splitFrontmatter(source);
+    const data =
+      parsed.data && typeof parsed.data === "object" ? parsed.data : {};
+    if (Object.keys(data).length > 0 || !source.trimStart().startsWith("---")) {
+      return {
+        data,
+        content: parsed.content || "",
+      };
     }
-
-    return { data: {}, content: source };
+    return parseFrontmatterFallback(source);
+  } catch {
+    return parseFrontmatterFallback(source);
   }
 }
 

@@ -46,7 +46,6 @@ export default defineConfig({
     "tcp-port-used",
     "web-push",
     "isomorphic-git",
-    "gray-matter",
     "just-bash",
     "electron",
     "@aws-sdk/client-bedrock",

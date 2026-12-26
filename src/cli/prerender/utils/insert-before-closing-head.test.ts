@@ -1,6 +1,8 @@
 import { describe, it, expect } from "@jest/globals";
 import {
+  findClosingBodyIndex,
   findClosingHeadIndex,
+  insertBeforeClosingBody,
   insertBeforeClosingHead,
 } from "./insert-before-closing-head.js";
 
@@ -48,5 +50,31 @@ describe("insertBeforeClosingHead", () => {
     const result = insertBeforeClosingHead(html, tag);
     expect(result).toContain(`${tag}\n</head><body>`);
     expect(findClosingHeadIndex(html)).toBe(html.lastIndexOf("</head>"));
+  });
+});
+
+describe("insertBeforeClosingBody", () => {
+  it("inserts content before </body> when present", () => {
+    const html =
+      "<!doctype html><html><head></head><body><main>Hi</main></body></html>";
+    const tag = '<script id="manifest">{}</script>';
+    const result = insertBeforeClosingBody(html, tag);
+    expect(result).toContain(`<main>Hi</main>${tag}\n</body>`);
+  });
+
+  it("ignores </body> inside script, style, template, and comment blocks", () => {
+    const html =
+      '<!doctype html><html><head></head><body><!-- </body> --><script>var s="</body>";</script><style>/* </body> */</style><template></body></template><main>Ok</main></body></html>';
+    const tag = '<script id="routing">{}</script>';
+    const result = insertBeforeClosingBody(html, tag);
+    expect(findClosingBodyIndex(html)).toBe(html.lastIndexOf("</body>"));
+    expect(result).toContain(`${tag}\n</body></html>`);
+  });
+
+  it("falls back to inserting before </head> when </body> is absent", () => {
+    const html = "<!doctype html><html><head><title>T</title></head></html>";
+    const tag = '<script id="routing">{}</script>';
+    const result = insertBeforeClosingBody(html, tag);
+    expect(result).toContain(`${tag}\n</head>`);
   });
 });

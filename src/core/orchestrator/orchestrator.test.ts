@@ -2118,6 +2118,7 @@ describe("Orchestrator", () => {
 
         const idleCallback = idleMock.mock.calls[0][0];
         idleCallback();
+        await new Promise((r) => setTimeout(r, 0));
         expect(loadSpy).toHaveBeenCalled();
       } finally {
         if (!origWorker) {

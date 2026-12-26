@@ -194,6 +194,12 @@ describe("build without and with pages", () => {
     const tempConsumerRoot = await mkdtemp(
       path.join(os.tmpdir(), "shadow-claw-consumer-"),
     );
+    const staleBr = path.join(tempProjectRoot, "dist/public/index.js.br");
+    const staleGz = path.join(tempProjectRoot, "dist/public/index.js.gz");
+    const hadBr = fs.existsSync(staleBr);
+    const hadGz = fs.existsSync(staleGz);
+    if (!hadBr) await writeFile(staleBr, "stale-br", "utf8");
+    if (!hadGz) await writeFile(staleGz, "stale-gz", "utf8");
     const logSpy = jest.spyOn(console, "log").mockImplementation(() => {});
     try {
       await runConsumerBuild({
@@ -205,6 +211,12 @@ describe("build without and with pages", () => {
       });
 
       const consumerDistPublic = path.join(tempConsumerRoot, "dist/public");
+      expect(fs.existsSync(path.join(consumerDistPublic, "index.js.br"))).toBe(
+        false,
+      );
+      expect(fs.existsSync(path.join(consumerDistPublic, "index.js.gz"))).toBe(
+        false,
+      );
       expect(
         fs.existsSync(
           path.join(consumerDistPublic, ".well-known/agent-skills/index.json"),
@@ -230,6 +242,8 @@ describe("build without and with pages", () => {
         ),
       ).toBe(false);
     } finally {
+      if (!hadBr) await rm(staleBr, { force: true });
+      if (!hadGz) await rm(staleGz, { force: true });
       logSpy.mockRestore();
       await rm(tempConsumerRoot, { recursive: true, force: true });
     }

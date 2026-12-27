@@ -706,4 +706,67 @@ describe("initSidebarResize", () => {
     expect(mockSetSidebarWidth).toHaveBeenCalledWith(mockShadow, 0);
     expect(mockPersistSidebarWidth).not.toHaveBeenCalled();
   });
+
+  it("should respect --shadow-claw-sidebar-width in px on initial load and dblclick reset", async () => {
+    const dummyDb = {} as ShadowClawDatabase;
+    const appBody = document.createElement("div");
+    appBody.style.setProperty("--shadow-claw-sidebar-width", "350px");
+    document.body.appendChild(appBody);
+    mockShadow.querySelector.mockImplementation((selector: string) =>
+      selector === ".sidebar-resize-handle"
+        ? mockHandle
+        : selector === ".app-body"
+          ? appBody
+          : null,
+    );
+    mockGetConfig.mockResolvedValue(undefined);
+    mockClampSidebarWidth.mockImplementation((_s: unknown, px: number) => px);
+
+    try {
+      await initSidebarResize(mockShadow, mockShadowClaw, mockSidebar, dummyDb);
+      expect(mockSetSidebarWidth).toHaveBeenCalledWith(mockShadow, 350);
+
+      mockSetSidebarWidth.mockClear();
+      mockPersistSidebarWidth.mockClear();
+      mockHandle.dispatchEvent(new MouseEvent("dblclick"));
+      expect(mockSetSidebarWidth).toHaveBeenCalledWith(mockShadow, 350);
+      expect(mockPersistSidebarWidth).toHaveBeenCalledWith(dummyDb, 350);
+    } finally {
+      appBody.remove();
+    }
+  });
+
+  it("should respect --shadow-claw-sidebar-width in rem and still prefer persisted DB width", async () => {
+    const dummyDb = {} as ShadowClawDatabase;
+    const appBody = document.createElement("div");
+    appBody.style.setProperty("--shadow-claw-sidebar-width", "20rem");
+    document.body.appendChild(appBody);
+    mockShadow.querySelector.mockImplementation((selector: string) =>
+      selector === ".sidebar-resize-handle"
+        ? mockHandle
+        : selector === ".app-body"
+          ? appBody
+          : null,
+    );
+    mockClampSidebarWidth.mockImplementation((_s: unknown, px: number) => px);
+
+    try {
+      mockGetConfig.mockResolvedValue(undefined);
+      await initSidebarResize(mockShadow, mockShadowClaw, mockSidebar, dummyDb);
+      expect(mockSetSidebarWidth).toHaveBeenCalledWith(mockShadow, 320);
+
+      mockSetSidebarWidth.mockClear();
+      mockGetConfig.mockResolvedValue(410);
+      await initSidebarResize(mockShadow, mockShadowClaw, mockSidebar, dummyDb);
+      expect(mockSetSidebarWidth).toHaveBeenCalledWith(mockShadow, 410);
+
+      mockSetSidebarWidth.mockClear();
+      mockPersistSidebarWidth.mockClear();
+      mockHandle.dispatchEvent(new MouseEvent("dblclick"));
+      expect(mockSetSidebarWidth).toHaveBeenCalledWith(mockShadow, 320);
+      expect(mockPersistSidebarWidth).toHaveBeenCalledWith(dummyDb, 320);
+    } finally {
+      appBody.remove();
+    }
+  });
 });

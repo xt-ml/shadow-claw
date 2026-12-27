@@ -17,6 +17,43 @@ interface SidebarResizeHost {
   addCleanup: (fn: () => void) => void;
 }
 
+function resolveDefaultSidebarWidth(
+  shadow: ShadowRoot,
+  sidebar: HTMLElement,
+): number {
+  const appBody = shadow.querySelector(".app-body");
+  if (
+    appBody instanceof HTMLElement &&
+    typeof getComputedStyle === "function"
+  ) {
+    const raw = getComputedStyle(appBody)
+      .getPropertyValue("--shadow-claw-sidebar-width")
+      .trim();
+
+    if (raw) {
+      let parsed = NaN;
+      if (/^-?\d*\.?\d+px$/i.test(raw)) {
+        parsed = parseFloat(raw);
+      } else if (/^-?\d*\.?\d+rem$/i.test(raw)) {
+        const rootFontSize =
+          parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+        parsed = parseFloat(raw) * rootFontSize;
+      } else {
+        const measured = sidebar.getBoundingClientRect().width;
+        if (Number.isFinite(measured) && measured >= MIN_SIDEBAR_WIDTH_PX) {
+          parsed = measured;
+        }
+      }
+
+      if (Number.isFinite(parsed) && parsed >= MIN_SIDEBAR_WIDTH_PX) {
+        return clampSidebarWidth(shadow, parsed);
+      }
+    }
+  }
+
+  return DEFAULT_SIDEBAR_WIDTH_PX;
+}
+
 export async function initSidebarResize(
   shadow: ShadowRoot | null,
   shadowClaw: SidebarResizeHost,
@@ -42,12 +79,13 @@ export async function initSidebarResize(
   handle.setAttribute("aria-controls", sidebar?.id || "sidebar");
   handle.setAttribute("aria-label", "Resize sidebar width");
 
-  let lastExpandedWidth = DEFAULT_SIDEBAR_WIDTH_PX;
+  const defaultSidebarWidth = resolveDefaultSidebarWidth(shadow, sidebar);
+  let lastExpandedWidth = defaultSidebarWidth;
 
   const getCurrentWidth = () => {
     const appBody = shadow.querySelector(".app-body");
     if (!(appBody instanceof HTMLElement)) {
-      return DEFAULT_SIDEBAR_WIDTH_PX;
+      return defaultSidebarWidth;
     }
 
     const stored = parseFloat(
@@ -57,7 +95,7 @@ export async function initSidebarResize(
       return stored;
     }
 
-    return sidebar.getBoundingClientRect().width || DEFAULT_SIDEBAR_WIDTH_PX;
+    return sidebar.getBoundingClientRect().width || defaultSidebarWidth;
   };
 
   const updateAria = () => {
@@ -99,10 +137,10 @@ export async function initSidebarResize(
       lastExpandedWidth = parsedSaved;
       setSidebarWidth(shadow, parsedSaved);
     } else {
-      setSidebarWidth(shadow, DEFAULT_SIDEBAR_WIDTH_PX);
+      setSidebarWidth(shadow, defaultSidebarWidth);
     }
   } catch {
-    setSidebarWidth(shadow, DEFAULT_SIDEBAR_WIDTH_PX);
+    setSidebarWidth(shadow, defaultSidebarWidth);
   }
 
   let activePointerId: number | null = null;
@@ -202,9 +240,9 @@ export async function initSidebarResize(
   handle.addEventListener("pointerup", onPointerUp);
   handle.addEventListener("pointercancel", stopResize);
   handle.addEventListener("dblclick", () => {
-    setSidebarWidth(shadow, DEFAULT_SIDEBAR_WIDTH_PX);
+    setSidebarWidth(shadow, defaultSidebarWidth);
     if (db) {
-      void persistSidebarWidth(db, DEFAULT_SIDEBAR_WIDTH_PX);
+      void persistSidebarWidth(db, defaultSidebarWidth);
     }
 
     updateAria();
@@ -240,7 +278,7 @@ export async function initSidebarResize(
         next =
           lastExpandedWidth >= MIN_SIDEBAR_WIDTH_PX
             ? lastExpandedWidth
-            : DEFAULT_SIDEBAR_WIDTH_PX;
+            : defaultSidebarWidth;
       }
     }
 

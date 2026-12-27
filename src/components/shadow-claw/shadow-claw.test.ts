@@ -463,6 +463,9 @@ describe("shadow-claw", () => {
     expect(styleText).toContain("container: sidebar / inline-size");
     expect(styleText).toContain("--sidebar-min-width");
     expect(styleText).toContain(
+      "--sidebar-width: var(--shadow-claw-sidebar-width, 15.625rem);",
+    );
+    expect(styleText).toContain(
       ".app-body.sidebar-resizing:not(.sidebar-collapsed) .sidebar",
     );
     expect(styleText).toContain(".sidebar.collapsed");

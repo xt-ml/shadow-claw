@@ -20,7 +20,7 @@ Every non-reserved concept file requires a non-empty `type` string and preserves
   - `okf_list`: filter concepts by `bundle`, `type`, `tag`, `status`, `query`, or `stale_only`.
   - `okf_read`: load a concept by ID (plus reserved `index.md` / `log.md`) with staleness warnings, provenance metadata, and inbound/outbound links.
 - System prompts receive a compact `## Available Knowledge Bundles (OKF)` summary via `formatOkfPromptSection()` rather than inlining full concept bodies.
-- Neither tool is included in static `TOOL_DEFINITIONS`; workspaces without OKF bundles incur zero prompt/tool overhead.
+- `okf_list`, `okf_read` (when at least one OKF bundle exists), and `activate_skill` (when skills exist) are auto-injected into `activeTools` at invocation time rather than listed in static `TOOL_DEFINITIONS`, so they **do not appear in or require enabling in Tool Configuration**; workspaces without OKF bundles incur zero prompt/tool overhead.
 
 ## MCP Resources (`okf://`)
 
@@ -48,6 +48,7 @@ Like `/pwgen`, the bundled `.agents/skills/okf/SKILL.md` skill sets `disable-mod
 
 - Multiline `/okf add <id> ...` messages automatically use trailing lines as the concept Markdown body and update `log.md` and `index.md`.
 - Individual worker tools (`okf`, `okf_init`, `okf_add`, `okf_list`, `okf_read`, `okf_validate`, `okf_index`) are registered in `TOOL_HANDLERS` and kept out of static `TOOL_DEFINITIONS`.
+- Running `/okf ...` dispatches `execute-skill-tools` → `executeToolChain` directly without checking Tool Configuration's `enabledTools` allowlist, so all `/okf` subcommands work immediately even with zero tools enabled in Tool Configuration.
 
 ## CLI (`shadow-claw okf`)
 
@@ -81,18 +82,44 @@ OKF publishing and ARD advertising are opt-in via `shadow-claw.config.json`:
 - **ARD manifest discovery:** When `okf` is enabled and `ardEntry !== false`, `applySiteConfig()` appends a `urn:air:<hostname>:okf:<slug>` (`type: "text/markdown"`) entry pointing at the bundle's `index.md` to `.well-known/ard.json`.
 - **Pages UI badges:** `<shadow-claw-pages>` renders accessible, Trusted-Types-safe `.okf-badges` pills (version, `type`, `status`, `Verified (N)`, `Sources (N)`, and `Stale` / `Fresh until`) for Markdown pages whose frontmatter contains `type` or `okf_version`.
 
-## Bundled Skill
+## Bundled Skills: `/okf` vs. `/okf-author`
 
-- **`.agents/skills/okf/SKILL.md`**: Zero-token `/okf` slash command (`init`, `add`, `list`, `read`, `validate`, `index`).
-- **`.agents/skills/okf-author/SKILL.md`**: LLM-guided authoring and maintenance guide for OKF v0.3 bundles.
+| Aspect                 | `/okf` (`.agents/skills/okf/SKILL.md`)                                                                                          | `/okf-author` (`.agents/skills/okf-author/SKILL.md`)                                                                                                                                                                                                            |
+| :--------------------- | :------------------------------------------------------------------------------------------------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Execution**          | Deterministic tool dispatch (`metadata.execution.type: "tools"` → `okf`) — **0 LLM tokens**                                     | LLM-guided prompt skill using workspace tools (uses LLM tokens)                                                                                                                                                                                                 |
+| **Invocability**       | Human-only (`disable-model-invocation: true`, hidden from model discovery)                                                      | User- and model-invocable                                                                                                                                                                                                                                       |
+| **Scope**              | Mechanical single-shot commands: `init`, `add`, `list`, `read`, `validate`, `index` (you pass flags and Markdown body verbatim) | Synthesizing concepts from workspace files, targeted `patch_file` edits, relative Markdown cross-linking, rich provenance (`generated`, `verified`, `sources`, custom frontmatter), reviewing/fixing stale entries, and authoring opt-in workspace-root bundles |
+| **Tool Configuration** | None required (`enabledTools` is bypassed)                                                                                      | No `okf*` toggles required (`activate_skill`, `okf_list`, and `okf_read` auto-inject), **but** standard filesystem tools (`read_file`, `write_file`, `patch_file`, `create_directory`) must be enabled in Tool Configuration (or pinned on the conversation)    |
+
+None of the `okf*` tools are included in `TOOL_DEFINITIONS` or need to be toggled on in Tool Configuration. Enable standard filesystem tools only when you want the LLM agent to create or edit concept files via `/okf-author`.
+
+### Consumer-Site Inclusion Matrix
+
+| Build Scenario                                                                                                | Published in `dist/public/.agents/skills/` & `.well-known/agent-skills/index.json` | Seeded into OPFS & available in Chat                                                                                                                                                                          |
+| :------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Standalone `shadow-claw`**                                                                                  | **Yes**                                                                            | **Yes**                                                                                                                                                                                                       |
+| **Consumer site with `.agents/skills/`** (e.g. `shadow-claw-daw`, `shadow-claw-draw`, `shadow-claw-template`) | **Yes**                                                                            | **Yes** — `generateSkillsIndex(contentRoot, { includeBundled: true })` materializes `okf` and `okf-author` into `contentRoot/.agents/skills/` before `prerenderDsdShell()` builds `static-main-manifest.json` |
+| **Consumer site without `.agents/skills/`** (e.g. `karlherrick.com`, `xeyes`)                                 | **Yes**                                                                            | **No** — `contentRoot/.agents/skills/` sync is skipped, so `static-main-manifest.json` omits `skills` (still importable via the Skills Importer or CLI)                                                       |
+
+**OKF knowledge bundles** (`.agents/knowledge/`) are governed separately by `shadow-claw.config.json` `"okf"` (`enabled`, `publish`, `seedWorkspace`), whereas **bundled OKF skills** (`/okf`, `/okf-author`) follow the skill-seeding rules above (see [Agent Skills — Static publishing](skills.md#static-publishing)).
+
+### Consumer-Site Inclusion Matrix
+
+| Build Scenario                                                                                                | Published in `dist/public/.agents/skills/` & `.well-known/agent-skills/index.json` | Seeded into OPFS & available in Chat                                                                                                                                                                          |
+| :------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Standalone `shadow-claw`**                                                                                  | **Yes**                                                                            | **Yes**                                                                                                                                                                                                       |
+| **Consumer site with `.agents/skills/`** (e.g. `shadow-claw-daw`, `shadow-claw-draw`, `shadow-claw-template`) | **Yes**                                                                            | **Yes** — `generateSkillsIndex(contentRoot, { includeBundled: true })` materializes `okf` and `okf-author` into `contentRoot/.agents/skills/` before `prerenderDsdShell()` builds `static-main-manifest.json` |
+| **Consumer site without `.agents/skills/`** (e.g. `karlherrick.com`, `xeyes`)                                 | **Yes**                                                                            | **No** — `contentRoot/.agents/skills/` sync is skipped, so `static-main-manifest.json` omits `skills` (still importable via the Skills Importer or CLI)                                                       |
+
+**OKF knowledge bundles** (`.agents/knowledge/`) are governed separately by `shadow-claw.config.json` `"okf"` (`enabled`, `publish`, `seedWorkspace`), whereas **bundled OKF skills** (`/okf`, `/okf-author`) follow the skill-seeding rules above (see [Agent Skills — Static publishing](skills.md#static-publishing)).
 
 ## Source Locations
 
 - `src/subsystems/okf/types.ts` — DOM-free OKF v0.3 types
 - `src/subsystems/okf/parse-okf.ts` — parser, link resolver, validator, and `index.md` generator
 - `src/subsystems/okf/discover-okf.ts` — OPFS / Node FS handle bundle discovery and concept loader
-- `src/subsystems/okf/tools.ts` — `okf_list` and `okf_read` tool definitions
-- `src/subsystems/okf/execute-okf-tools.ts` — read-only tool executors
+- `src/subsystems/okf/tools.ts` — `okf`, `okf_init`, `okf_add`, `okf_list`, `okf_read`, `okf_validate`, and `okf_index` tool definitions
+- `src/subsystems/okf/execute-okf-tools.ts` — zero-token `okf` dispatcher and OKF tool executors (`init`, `add`, `list`, `read`, `validate`, `index`)
 - `src/server/mcp/okf-resources.ts` — `okf://` MCP `McpResourceProvider` implementation
 - `src/utils/okf-config.ts` — `shadow-claw.config.json` `okf` config normalizer
 - `src/components/shadow-claw-pages/utils/render-okf-badges.ts` — Trusted-Types-safe OKF trust & freshness badge renderer

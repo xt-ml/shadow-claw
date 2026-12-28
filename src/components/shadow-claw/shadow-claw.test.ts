@@ -1054,4 +1054,82 @@ describe("shadow-claw", () => {
     expect(cssText).toContain("boot-hint-reveal");
     expect(cssText).toContain("data-boot-stalled");
   });
+
+  it("navigates to a page route even when Pages is hidden in sidebar after visiting Files", async () => {
+    window.history.replaceState({}, "", "/");
+
+    const originalMatchMedia = globalThis.matchMedia;
+    const originalScrollTo = HTMLElement.prototype.scrollTo;
+    const prevActivePage = orchestratorStore.activePage;
+    const prevSidebarDefaultPage = orchestratorStore.sidebarDefaultPage;
+    const prevEffectiveDefaultPage = orchestratorStore.effectiveDefaultPage;
+
+    globalThis.matchMedia =
+      originalMatchMedia ||
+      (() => ({
+        matches: false,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }));
+    HTMLElement.prototype.scrollTo = jest.fn();
+
+    mockGetConfigByKey.set("sidebar_pages_hidden", "true");
+    orchestratorStore.activePage = "files";
+    orchestratorStore.sidebarDefaultPage = "files";
+    orchestratorStore.effectiveDefaultPage = null;
+
+    const component = new ShadowClaw();
+    component.orchestrator = createOrchestratorStub();
+    document.body.appendChild(component);
+
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+
+      const pagesNavItem = component.shadowRoot?.querySelector(
+        '.nav-item[data-page="pages"]',
+      );
+      const filesNavItem = component.shadowRoot?.querySelector(
+        '.nav-item[data-page="files"]',
+      );
+      const filesPage = component.shadowRoot?.querySelector(
+        '[data-page-id="files"]',
+      );
+      const pagesPage = component.shadowRoot?.querySelector(
+        '[data-page-id="pages"]',
+      );
+
+      expect(pagesNavItem?.hasAttribute("hidden")).toBe(true);
+      expect(filesPage?.classList.contains("active")).toBe(true);
+      expect(filesNavItem?.classList.contains("active")).toBe(true);
+
+      const { applyRoute } = await import("./utils/apply-route.js");
+      await applyRoute(
+        component.shadowRoot,
+        component,
+        component.db,
+        fileViewerStore,
+        orchestratorStore,
+        {
+          page: "pages",
+          groupId: "main",
+          path: "posts/example.md",
+        },
+      );
+
+      expect(pagesPage?.classList.contains("active")).toBe(true);
+      expect(filesPage?.classList.contains("active")).toBe(false);
+      expect(filesNavItem?.classList.contains("active")).toBe(false);
+      expect(component.currentPage).toBe("pages");
+    } finally {
+      if (component.parentNode) {
+        document.body.removeChild(component);
+      }
+      orchestratorStore.activePage = prevActivePage;
+      orchestratorStore.sidebarDefaultPage = prevSidebarDefaultPage;
+      orchestratorStore.effectiveDefaultPage = prevEffectiveDefaultPage;
+      mockGetConfigByKey.clear();
+      HTMLElement.prototype.scrollTo = originalScrollTo;
+      globalThis.matchMedia = originalMatchMedia;
+    }
+  });
 });

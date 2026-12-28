@@ -1347,17 +1347,13 @@ https://example.com/about`;
       );
       expect(distAgents).toBe("# Root Agents Content");
 
-      const distReadmeUpper = await readFile(
-        path.join(distPublicDir, "README.MD"),
-        "utf8",
-      );
-      expect(distReadmeUpper).toBe("# Root Readme Content");
+      await expect(
+        readFile(path.join(distPublicDir, "README.MD"), "utf8"),
+      ).rejects.toThrow();
 
-      const distAgentsUpper = await readFile(
-        path.join(distPublicDir, "AGENTS.MD"),
-        "utf8",
-      );
-      expect(distAgentsUpper).toBe("# Root Agents Content");
+      await expect(
+        readFile(path.join(distPublicDir, "AGENTS.MD"), "utf8"),
+      ).rejects.toThrow();
     });
 
     it("prefers the content repo's pages/resources branding asset over a same-path ShadowClaw default at the repo root", async () => {

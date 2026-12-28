@@ -1,4 +1,3 @@
-import { resolvePageForVisibility } from "./resolve-page-for-visibility.js";
 import { scheduleTerminalPlacement } from "./schedule-terminal-placement.js";
 import { syncPageHeaderMainVisibilityOverride } from "./sync-page-header-main-visibility-override.js";
 import { updateActivityLogToggleVisibility } from "./update-activity-log-toggle-visibility.js";
@@ -44,7 +43,7 @@ function ensurePageElementStamped(shadow: ShadowRoot, pageId: string): void {
 }
 
 export interface ShowPageContext {
-  pagesSidebarHidden: boolean;
+  pagesSidebarHidden?: boolean;
   chatSplitViewEnabled?: boolean;
   currentPage: string;
   terminalElement: any;
@@ -71,12 +70,7 @@ export function showPage(
     return;
   }
 
-  const resolvedPage = resolvePageForVisibility(
-    oStore,
-    page,
-    shadowClaw.pagesSidebarHidden,
-    shadowClaw as any,
-  );
+  const resolvedPage = page;
 
   // Handle chat horizontal split view
   const isSplitActive =

@@ -7,7 +7,6 @@ describe("showPage", () => {
   let oStore: any;
 
   let showPage: any;
-  let mockResolvePageForVisibility: any;
   let mockScheduleTerminalPlacement: any;
   let mockSyncPageHeaderMainVisibilityOverride: any;
   let mockUpdateActivityLogToggleVisibility: any;
@@ -56,7 +55,6 @@ describe("showPage", () => {
       activityLog: [1, 2],
     };
 
-    mockResolvePageForVisibility = jest.fn().mockReturnValue("chat");
     mockScheduleTerminalPlacement = jest.fn();
     mockSyncPageHeaderMainVisibilityOverride = jest.fn();
     mockUpdateActivityLogToggleVisibility = jest.fn();
@@ -68,9 +66,6 @@ describe("showPage", () => {
       ensureComponentLoaded: mockEnsureComponentLoaded,
     }));
 
-    jest.unstable_mockModule("./resolve-page-for-visibility.js", () => ({
-      resolvePageForVisibility: mockResolvePageForVisibility,
-    }));
     jest.unstable_mockModule("./schedule-terminal-placement.js", () => ({
       scheduleTerminalPlacement: mockScheduleTerminalPlacement,
     }));
@@ -105,7 +100,7 @@ describe("showPage", () => {
 
   it("should return early if shadowRoot is null", () => {
     showPage(null, shadowClaw, db, oStore, "chat");
-    expect(mockResolvePageForVisibility).not.toHaveBeenCalled();
+    expect(shadowClaw.currentPage).toBe("old");
   });
 
   it("should update classes, update states, and call side-effect functions", () => {
@@ -115,13 +110,6 @@ describe("showPage", () => {
     chatPage.scrollTo = jest.fn();
 
     showPage(shadowRoot, shadowClaw, db, oStore, "chat", true);
-
-    expect(mockResolvePageForVisibility).toHaveBeenCalledWith(
-      oStore,
-      "chat",
-      false,
-      shadowClaw,
-    );
 
     // Check classes
     expect(
@@ -166,7 +154,6 @@ describe("showPage", () => {
   });
 
   it("should call oStore.loadFiles if resolved page is 'files' and db is present", () => {
-    mockResolvePageForVisibility.mockReturnValue("files");
     showPage(shadowRoot, shadowClaw, db, oStore, "files", true);
     expect(oStore.loadFiles).toHaveBeenCalledWith(db);
   });
@@ -187,7 +174,6 @@ describe("showPage", () => {
         <div class="chat-split-resize-handle" hidden></div>
       </div>
     `;
-    mockResolvePageForVisibility.mockReturnValue("pages");
     shadowClaw.chatSplitViewEnabled = true;
 
     showPage(shadowRoot, shadowClaw, db, oStore, "pages", false);
@@ -207,7 +193,6 @@ describe("showPage", () => {
         <div class="chat-split-resize-handle"></div>
       </div>
     `;
-    mockResolvePageForVisibility.mockReturnValue("chat");
     shadowClaw.chatSplitViewEnabled = true;
 
     showPage(shadowRoot, shadowClaw, db, oStore, "chat", false);
@@ -225,7 +210,6 @@ describe("showPage", () => {
         <div class="page" data-page-id="pages"></div>
       </div>
     `;
-    mockResolvePageForVisibility.mockReturnValue("pages");
     const activePage = shadowRoot.querySelector(
       '[data-page-id="pages"]',
     ) as HTMLElement;
@@ -237,7 +221,6 @@ describe("showPage", () => {
   });
 
   it("should dynamically load chat, conversations, and boot worker when navigating to chat", () => {
-    mockResolvePageForVisibility.mockReturnValue("chat");
     showPage(shadowRoot, shadowClaw, db, oStore, "chat");
 
     expect(mockEnsureComponentLoaded).toHaveBeenCalledWith("chat");
@@ -247,7 +230,6 @@ describe("showPage", () => {
   });
 
   it("should dynamically load tasks and invoke oStore.loadTasks and ensureWorkerReady when navigating to tasks", () => {
-    mockResolvePageForVisibility.mockReturnValue("tasks");
     showPage(shadowRoot, shadowClaw, db, oStore, "tasks");
 
     expect(mockEnsureComponentLoaded).toHaveBeenCalledWith("tasks");
@@ -256,7 +238,6 @@ describe("showPage", () => {
   });
 
   it("should dynamically load files and invoke oStore.loadFiles when navigating to files", () => {
-    mockResolvePageForVisibility.mockReturnValue("files");
     showPage(shadowRoot, shadowClaw, db, oStore, "files");
 
     expect(mockEnsureComponentLoaded).toHaveBeenCalledWith("files");
@@ -264,7 +245,6 @@ describe("showPage", () => {
   });
 
   it("should dynamically load pages and stamp shadow-claw-pages when navigating to pages", () => {
-    mockResolvePageForVisibility.mockReturnValue("pages");
     if (!customElements.get("shadow-claw-pages")) {
       customElements.define("shadow-claw-pages", class extends HTMLElement {});
     }
@@ -277,11 +257,33 @@ describe("showPage", () => {
   });
 
   it("should not call ensureComponentLoaded for hidden inactive pages", () => {
-    mockResolvePageForVisibility.mockReturnValue("pages");
     showPage(shadowRoot, shadowClaw, db, oStore, "pages");
 
     expect(mockEnsureComponentLoaded).not.toHaveBeenCalledWith("chat");
     expect(mockEnsureComponentLoaded).not.toHaveBeenCalledWith("tasks");
     expect(mockEnsureComponentLoaded).not.toHaveBeenCalledWith("files");
+  });
+
+  it("should show 'pages' even when pagesSidebarHidden is true and sidebarDefaultPage is 'files'", () => {
+    shadowClaw.pagesSidebarHidden = true;
+    shadowClaw.currentPage = "files";
+    oStore.sidebarDefaultPage = "files";
+
+    const filesPage = shadowRoot.querySelector('[data-page-id="files"]');
+    const filesNav = shadowRoot.querySelector('.nav-item[data-page="files"]');
+    filesPage?.classList.add("active");
+    filesNav?.classList.add("active");
+
+    showPage(shadowRoot, shadowClaw, db, oStore, "pages", true);
+
+    expect(
+      shadowRoot
+        .querySelector('[data-page-id="pages"]')
+        ?.classList.contains("active"),
+    ).toBe(true);
+    expect(filesPage?.classList.contains("active")).toBe(false);
+    expect(filesNav?.classList.contains("active")).toBe(false);
+    expect(shadowClaw.currentPage).toBe("pages");
+    expect(oStore.setActivePage).toHaveBeenCalledWith(db, "pages");
   });
 });

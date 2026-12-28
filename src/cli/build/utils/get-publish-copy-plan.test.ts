@@ -4,18 +4,23 @@ describe("getPublishCopyPlan", () => {
   it("returns publish copy plan entries for docs and core metadata", () => {
     const plan = getPublishCopyPlan();
 
-    expect(
-      plan.find((entry) => entry.dest === "dist/public/README.md"),
-    ).toBeTruthy();
+    const readmeEntry = plan.find(
+      (entry) => entry.dest === "dist/public/README.md",
+    );
+    expect(readmeEntry).toBeTruthy();
+    expect(readmeEntry!.sources).toContain("README.MD");
     expect(
       plan.find((entry) => entry.dest === "dist/public/README.MD"),
-    ).toBeTruthy();
-    expect(
-      plan.find((entry) => entry.dest === "dist/public/AGENTS.md"),
-    ).toBeTruthy();
+    ).toBeUndefined();
+
+    const agentsEntry = plan.find(
+      (entry) => entry.dest === "dist/public/AGENTS.md",
+    );
+    expect(agentsEntry).toBeTruthy();
+    expect(agentsEntry!.sources).toContain("AGENTS.MD");
     expect(
       plan.find((entry) => entry.dest === "dist/public/AGENTS.MD"),
-    ).toBeTruthy();
+    ).toBeUndefined();
     expect(plan.find((entry) => entry.dest === "dist/public/docs")).toEqual(
       expect.objectContaining({
         opts: { recursive: true },

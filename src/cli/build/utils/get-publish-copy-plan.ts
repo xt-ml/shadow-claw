@@ -41,23 +41,6 @@ export function getPublishCopyPlan({
     },
     {
       sources: [
-        "README.MD",
-        "README.md",
-        "pages/README.MD",
-        "pages/README.md",
-        "pages/resources/README.MD",
-        "pages/resources/README.md",
-        "pages/deps/README.MD",
-        "pages/deps/README.md",
-        "resources/README.MD",
-        "resources/README.md",
-        "deps/README.MD",
-        "deps/README.md",
-      ],
-      dest: "dist/public/README.MD",
-    },
-    {
-      sources: [
         "pages/resources/docs",
         "pages/deps/docs",
         "resources/docs",
@@ -84,23 +67,6 @@ export function getPublishCopyPlan({
         "deps/AGENTS.MD",
       ],
       dest: "dist/public/AGENTS.md",
-    },
-    {
-      sources: [
-        "AGENTS.MD",
-        "AGENTS.md",
-        "pages/AGENTS.MD",
-        "pages/AGENTS.md",
-        "pages/resources/AGENTS.MD",
-        "pages/resources/AGENTS.md",
-        "pages/deps/AGENTS.MD",
-        "pages/deps/AGENTS.md",
-        "resources/AGENTS.MD",
-        "resources/AGENTS.md",
-        "deps/AGENTS.MD",
-        "deps/AGENTS.md",
-      ],
-      dest: "dist/public/AGENTS.MD",
     },
     {
       sources: [

@@ -174,12 +174,22 @@ slug: "shadow-claw-pages"
     <li>
       Store curated, Git-native knowledge bundles under
       <code>.agents/knowledge/</code> (or opt in the workspace root by declaring
-      <code>okf_version</code> in <code>index.md</code>). Manage bundles
-      directly in Chat with zero LLM tokens using <code>/okf init</code>,
-      <code>/okf add</code>, <code>/okf list</code>, <code>/okf read</code>,
-      <code>/okf validate</code>, and <code>/okf index</code>, or ask the agent
-      using the bundled <code>okf-author</code> skill and dynamic
-      <code>okf_list</code> / <code>okf_read</code> tools.
+      <code>okf_version</code> in <code>index.md</code>). Use
+      <code>/okf init</code>, <code>/okf add</code>, <code>/okf list</code>,
+      <code>/okf read</code>, <code>/okf validate</code>, and
+      <code>/okf index</code> for instant, zero-token commands, or use
+      <code>/okf-author</code> when you want the agent to draft, patch,
+      cross-link, or maintain provenance across concepts.
+    </li>
+    <li>
+      No <code>okf*</code> tools need to be enabled under
+      <strong>Settings</strong> &rarr; <strong>AI</strong> &rarr;
+      <strong>Tools</strong> (<code>/okf</code> runs directly and
+      <code>okf_list</code> / <code>okf_read</code> attach automatically),
+      though letting the agent create or edit files via
+      <code>/okf-author</code> requires standard file tools
+      (<code>read_file</code>, <code>write_file</code>, <code>patch_file</code>,
+      <code>create_directory</code>) to be enabled.
     </li>
     <li>
       Browse and edit concept files anytime in

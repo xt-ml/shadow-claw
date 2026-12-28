@@ -1575,7 +1575,6 @@ export async function copyCustomSiteFiles(
   if (foundReadme) {
     try {
       await copyFile(foundReadme, path.join(distPublicDir, "README.md"));
-      await copyFile(foundReadme, path.join(distPublicDir, "README.MD"));
     } catch {}
   }
 
@@ -1583,7 +1582,6 @@ export async function copyCustomSiteFiles(
   if (foundAgents) {
     try {
       await copyFile(foundAgents, path.join(distPublicDir, "AGENTS.md"));
-      await copyFile(foundAgents, path.join(distPublicDir, "AGENTS.MD"));
     } catch {}
   }
 

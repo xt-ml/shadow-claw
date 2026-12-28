@@ -467,4 +467,99 @@ describe("applyRouteFromCurrentLocation", () => {
 
     window.history.replaceState(null, "", "/");
   });
+
+  it("keeps page as 'pages' for explicit non-root page URLs even when pagesSidebarHidden is true", async () => {
+    (shadowClaw as any).pagesSidebarHidden = true;
+    (oStore as any).sidebarDefaultPage = "files";
+    const articleUrl = new URL("http://localhost:8888/posts/article/");
+    mockParseRouteFromUrlAsync.mockResolvedValue({
+      page: "pages",
+      groupId: "group1",
+      path: "posts/article.md",
+    });
+
+    await applyRouteFromCurrentLocation(
+      shadow,
+      shadowClaw,
+      db,
+      fStore,
+      oStore,
+      articleUrl,
+    );
+
+    expect(mockApplyRoute).toHaveBeenCalledWith(
+      shadow,
+      shadowClaw,
+      db,
+      fStore,
+      oStore,
+      {
+        page: "pages",
+        groupId: "group1",
+        path: "posts/article.md",
+      },
+    );
+  });
+
+  it("keeps root route on 'pages' when defaultPinnedPage is set even if pagesSidebarHidden is true", async () => {
+    (shadowClaw as any).pagesSidebarHidden = true;
+    (oStore as any).sidebarDefaultPage = "files";
+    (oStore as any).defaultPinnedPage = {
+      groupId: "br:main",
+      path: "index.html",
+    };
+    const rootUrl = new URL("http://localhost:8888/");
+
+    await applyRouteFromCurrentLocation(
+      shadow,
+      shadowClaw,
+      db,
+      fStore,
+      oStore,
+      rootUrl,
+    );
+
+    expect(mockApplyRoute).toHaveBeenCalledWith(
+      shadow,
+      shadowClaw,
+      db,
+      fStore,
+      oStore,
+      {
+        page: "pages",
+        groupId: "br:main",
+        path: "index.html",
+      },
+    );
+  });
+
+  it("falls back via resolvePageForVisibility on root URL when pagesSidebarHidden is true and no page is configured", async () => {
+    (shadowClaw as any).pagesSidebarHidden = true;
+    (oStore as any).sidebarDefaultPage = "files";
+    (oStore as any).defaultPinnedPage = null;
+    (oStore as any).effectiveDefaultPage = null;
+    const rootUrl = new URL("http://localhost:8888/");
+
+    await applyRouteFromCurrentLocation(
+      shadow,
+      shadowClaw,
+      db,
+      fStore,
+      oStore,
+      rootUrl,
+    );
+
+    expect(mockApplyRoute).toHaveBeenCalledWith(
+      shadow,
+      shadowClaw,
+      db,
+      fStore,
+      oStore,
+      {
+        page: "files",
+        groupId: "group1",
+        path: undefined,
+      },
+    );
+  });
 });

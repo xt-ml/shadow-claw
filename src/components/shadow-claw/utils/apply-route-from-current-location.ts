@@ -6,10 +6,12 @@ import {
   resolveDefaultPinnedPageRef,
   resolveRouteToPrettyPathAsync,
   type ShadowClawAppRoute,
+  type ShadowClawPageRoute,
 } from "../../../core/app-routes.js";
 import { getSiteConfigDefaultPinnedPage } from "../../../storage/static-main-site.js";
 import { applyFileUrlParam } from "./apply-file-url-param.js";
 import { applyRoute } from "./apply-route.js";
+import { resolvePageForVisibility } from "./resolve-page-for-visibility.js";
 
 import type { ShadowClawDatabase } from "../../../db/types.js";
 import type { FileViewerStore } from "../../../stores/file-viewer.js";
@@ -71,10 +73,20 @@ export async function applyRouteFromCurrentLocation(
   if (isRoot) {
     const targetGroup =
       defaultPinned?.groupId || oStore.activeGroupId || DEFAULT_GROUP_ID;
+    const rootPage = (
+      defaultPinned?.path
+        ? "pages"
+        : resolvePageForVisibility(
+            oStore,
+            "pages",
+            Boolean(shadowClaw.pagesSidebarHidden),
+            shadowClaw,
+          )
+    ) as ShadowClawPageRoute;
     const defaultRoute: ShadowClawAppRoute = {
-      page: "pages",
+      page: rootPage,
       groupId: targetGroup,
-      path: defaultPinned?.path,
+      path: rootPage === "pages" ? defaultPinned?.path : undefined,
     };
 
     if (explicitDefaultPinned) {

@@ -89,6 +89,14 @@ export interface McpResourceContent {
   blob?: string;
 }
 
+export interface McpResourceProvider {
+  listResources: () =>
+    Promise<McpResourceDescriptor[]> | McpResourceDescriptor[];
+  readResource: (
+    uri: string,
+  ) => Promise<McpResourceContent | null> | McpResourceContent | null;
+}
+
 export interface McpMeta {
   "io.modelcontextprotocol/protocolVersion"?: string;
   "io.modelcontextprotocol/clientInfo"?: McpClientInfo;

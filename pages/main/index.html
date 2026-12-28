@@ -169,6 +169,27 @@ slug: "shadow-claw-pages"
       <strong>Tools</strong>.
     </li>
   </ul>
+  <h3 id="how-to-use-okf">How to use Open Knowledge Format (OKF)</h3>
+  <ul>
+    <li>
+      Store curated, Git-native knowledge bundles under
+      <code>.agents/knowledge/</code> (or opt in the workspace root by declaring
+      <code>okf_version</code> in <code>index.md</code>). Manage bundles
+      directly in Chat with zero LLM tokens using <code>/okf init</code>,
+      <code>/okf add</code>, <code>/okf list</code>, <code>/okf read</code>,
+      <code>/okf validate</code>, and <code>/okf index</code>, or ask the agent
+      using the bundled <code>okf-author</code> skill and dynamic
+      <code>okf_list</code> / <code>okf_read</code> tools.
+    </li>
+    <li>
+      Browse and edit concept files anytime in
+      <a href="/files/main">Files</a>, view trust &amp; freshness badges in
+      <a href="/pages">Pages</a>, expose bundles to external MCP clients as
+      <code>okf://</code> resources, and opt into <code>"okf": true</code> in
+      <code>shadow-claw.config.json</code> for automatic
+      <code>.well-known/ard.json</code> advertising.
+    </li>
+  </ul>
   <h2 id="further-information">Further information</h2>
   <ul>
     <li>

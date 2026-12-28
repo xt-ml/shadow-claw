@@ -1260,6 +1260,53 @@ program
   });
 
 program
+  .command("okf <action> [target]")
+  .description(
+    "Initialize, add concepts to, validate, index, or list Open Knowledge Format (OKF v0.3) bundles (default: .agents/knowledge)",
+  )
+  .option(
+    "--dir <dir>",
+    "Bundle directory override (required for non-default add)",
+  )
+  .option("--id <id>", "Concept ID (for add)")
+  .option("--title <title>", "Bundle or concept title (for init/add/index)")
+  .option(
+    "--description <desc>",
+    "Bundle or concept description (for init/add/index)",
+  )
+  .option("--type <type>", "Concept type (for add/list)")
+  .option("--tag <tag>", "Filter concepts by tag (for list)")
+  .option("--tags <tags>", "Comma-separated tags (for add)")
+  .option("--status <status>", "Lifecycle status (for add/list)")
+  .option("--resource <uri>", "Described asset URI (for add)")
+  .option(
+    "--stale-after <iso>",
+    "RFC 3339 expiration timestamp with UTC offset (for add)",
+  )
+  .option("--body <text>", "Markdown body content (for add)")
+  .option("--no-index", "Skip regenerating index.md (for add)")
+  .option("--no-log", "Skip appending to log.md (for add)")
+  .option("--stale", "Show only stale concepts (for list)", false)
+  .option("--strict", "Treat warnings as errors (for validate)", false)
+  .option("--force", "Overwrite existing files (for init/add)", false)
+  .option("--json", "Output structured JSON", false)
+  .option("--stdout", "Print generated index.md to stdout", false)
+  .option("--no-write", "Skip writing index.md to disk")
+  .option("-q, --quiet", "Suppress informational output", false)
+  .action(async (action, target, options) => {
+    try {
+      const { runOkfCommand } = await import("./commands/okf.js");
+      const code = await runOkfCommand(action, target, options);
+      if (code !== 0) {
+        process.exit(code);
+      }
+    } catch (err) {
+      console.error("OKF command failed:", err);
+      process.exit(1);
+    }
+  });
+
+program
   .command("icons [dir]")
   .description(
     "Generate or refresh template-specific favicon.svg, favicon.ico, apple-touch-icon.png, and PWA PNG icons (48..1024)",

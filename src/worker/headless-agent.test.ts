@@ -23,6 +23,11 @@ describe("headless-agent", () => {
     expect(typeof headlessAgent.setStorageRootFromPath).toBe("function");
     expect(typeof headlessAgent.discoverSkills).toBe("function");
     expect(typeof headlessAgent.loadSkill).toBe("function");
+    expect(typeof headlessAgent.discoverOkfBundles).toBe("function");
+    expect(typeof headlessAgent.loadOkfConcept).toBe("function");
+    expect(typeof headlessAgent.formatOkfPromptSection).toBe("function");
+    expect(headlessAgent.okf_list.name).toBe("okf_list");
+    expect(headlessAgent.okf_read.name).toBe("okf_read");
     expect(Array.isArray(headlessAgent.TOOL_DEFINITIONS)).toBe(true);
   });
 });

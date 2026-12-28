@@ -1141,5 +1141,61 @@ describe("seedStaticMainSite – localStorage-gated purge", () => {
         container.remove();
       }
     });
+
+    it("discovers inline data-shadow-claw-knowledge scripts and seeds manifest.knowledge into .agents/knowledge/", async () => {
+      const kbScript = document.createElement("script");
+      kbScript.type = "text/markdown";
+      kbScript.setAttribute("data-shadow-claw-knowledge", "overview.md");
+      kbScript.textContent = "\n  ---\n  type: concept\n  ---\n  # Overview\n";
+      document.body.appendChild(kbScript);
+
+      try {
+        const manifest = await getStaticMainManifest();
+        expect((manifest as any).knowledge).toEqual([
+          {
+            displayPath: "overview.md",
+            content: "---\ntype: concept\n---\n# Overview\n",
+          },
+        ]);
+
+        mockGroupFileExists.mockImplementation(
+          async (_db: any, _gid: string, p: string) =>
+            p === ".agents/knowledge/existing.md",
+        );
+        mockWriteGroupFile.mockResolvedValue(undefined);
+        mockGetConfig.mockResolvedValue(undefined);
+        const manifestScript = document.createElement("script");
+        manifestScript.id = "shadow-claw-static-manifest";
+        manifestScript.type = "application/json";
+        manifestScript.textContent = JSON.stringify({
+          pages: [],
+          knowledge: [
+            { displayPath: "overview.md", content: "# Overview" },
+            { displayPath: "existing.md", content: "# New" },
+          ],
+        });
+        document.head.appendChild(manifestScript);
+        try {
+          await seedStaticMainSite({} as any, DEFAULT_GROUP_ID);
+        } finally {
+          manifestScript.remove();
+        }
+
+        expect(mockWriteGroupFile).toHaveBeenCalledWith(
+          {} as any,
+          DEFAULT_GROUP_ID,
+          ".agents/knowledge/overview.md",
+          "---\ntype: concept\n---\n# Overview\n",
+        );
+        expect(mockWriteGroupFile).not.toHaveBeenCalledWith(
+          {} as any,
+          DEFAULT_GROUP_ID,
+          ".agents/knowledge/existing.md",
+          expect.anything(),
+        );
+      } finally {
+        kbScript.remove();
+      }
+    });
   });
 });

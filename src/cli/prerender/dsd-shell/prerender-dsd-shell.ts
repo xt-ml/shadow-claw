@@ -95,11 +95,17 @@ export interface ToolSource {
   displayPath: string;
 }
 
+export interface KnowledgeSource {
+  absolutePath: string;
+  displayPath: string;
+}
+
 export interface PrerenderDsdShellOptions {
   indexPath?: string;
   sourcePath?: string;
   skillsSourcePath?: string;
   toolsSourcePath?: string;
+  knowledgeSourcePath?: string;
   publicDir?: string;
   noSeed?: boolean;
   prerenderPages?: string | number | boolean | null;
@@ -443,6 +449,42 @@ export async function collectSkillSources(
   return files.sort((left, right) =>
     left.displayPath.localeCompare(right.displayPath),
   );
+}
+
+export async function collectKnowledgeSources(
+  sourcePath: string,
+): Promise<KnowledgeSource[]> {
+  try {
+    const sourceStats = await stat(sourcePath);
+    if (!sourceStats.isDirectory()) {
+      return [];
+    }
+  } catch (error: any) {
+    if (error?.code === "ENOENT") {
+      return [];
+    }
+    throw error;
+  }
+
+  const files: KnowledgeSource[] = [];
+  async function visit(currentDir: string): Promise<void> {
+    const entries = await readdir(currentDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) {
+        continue;
+      }
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        await visit(fullPath);
+      } else if (entry.isFile()) {
+        const displayPath = toPosixPath(path.relative(sourcePath, fullPath));
+        files.push({ absolutePath: fullPath, displayPath });
+      }
+    }
+  }
+
+  await visit(sourcePath);
+  return files.sort((a, b) => a.displayPath.localeCompare(b.displayPath));
 }
 
 export async function collectToolSources(
@@ -1401,6 +1443,10 @@ export async function prerenderDsdShell(
     options.toolsSourcePath ||
       path.join(path.dirname(sourcePath), "..", ".agents", "tools", "main"),
   );
+  const knowledgeSourcePath = path.resolve(
+    options.knowledgeSourcePath ||
+      path.join(path.dirname(sourcePath), "..", ".agents", "knowledge"),
+  );
   const publicDir = path.resolve(options.publicDir || path.dirname(indexPath));
   const isProduction =
     options.isProduction !== undefined
@@ -1503,6 +1549,17 @@ export async function prerenderDsdShell(
     readFile(pageHeaderCssPath, "utf8").catch(() => ""),
   ]);
 
+  const shouldSeedKnowledge = !(
+    siteConfig?.okf === false ||
+    (typeof siteConfig?.okf === "object" &&
+      siteConfig?.okf !== null &&
+      (siteConfig.okf.enabled === false ||
+        siteConfig.okf.seedWorkspace === false))
+  );
+  const knowledgeSources = shouldSeedKnowledge
+    ? await collectKnowledgeSources(knowledgeSourcePath)
+    : [];
+
   const pageSourcesWithContent = await Promise.all(
     pageSources.map(async (page) => {
       const content =
@@ -1563,6 +1620,15 @@ export async function prerenderDsdShell(
   );
   if (fullManifestTools.length > 0) {
     fullManifest.tools = fullManifestTools;
+  }
+  const fullManifestKnowledge = await Promise.all(
+    knowledgeSources.map(async (entry) => ({
+      displayPath: entry.displayPath,
+      content: await readFile(entry.absolutePath, "utf8"),
+    })),
+  );
+  if (fullManifestKnowledge.length > 0) {
+    fullManifest.knowledge = fullManifestKnowledge;
   }
   const skillPurgeMarker = skillSources.find((skill) => skill.isPurgeMarker);
   if (skillPurgeMarker?.purgeId) {

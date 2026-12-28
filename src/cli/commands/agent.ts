@@ -2347,6 +2347,40 @@ export async function runAgentRun(
     }
   }
 
+  // Dynamically expose OKF knowledge tools & compact bundle summary when bundles exist
+  const toolsDisabled =
+    options.tools === false ||
+    options.tools === "none" ||
+    options.noTools === true;
+  if (!toolsDisabled && typeof core.discoverOkfBundles === "function") {
+    try {
+      const okfDiscovery = await core.discoverOkfBundles(db, groupId);
+      if (okfDiscovery?.bundles?.length > 0) {
+        if (
+          core.okf_list &&
+          !enabledTools.some((t: any) => t.name === core.okf_list.name)
+        ) {
+          enabledTools.push(core.okf_list);
+        }
+        if (
+          core.okf_read &&
+          !enabledTools.some((t: any) => t.name === core.okf_read.name)
+        ) {
+          enabledTools.push(core.okf_read);
+        }
+        if (
+          !isExplicitlyDisabled &&
+          systemPrompt &&
+          typeof core.formatOkfPromptSection === "function"
+        ) {
+          systemPrompt = `${systemPrompt}\n\n${core.formatOkfPromptSection(okfDiscovery.bundles)}`;
+        }
+      }
+    } catch {
+      // Ignore OKF discovery errors in headless runs
+    }
+  }
+
   const invokePayload = {
     apiKey: apiKey || "",
     assistantName: "ShadowClaw",

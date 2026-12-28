@@ -84,6 +84,8 @@ metadata:
 ShadowClaw includes standard default skills under `.agents/skills/`:
 
 - **`skill-creator`**: Guide for creating, editing, reviewing, and validating declarative skills and supporting resources. (Example skills such as **`toast-random-number`** are included in the `shadow-claw-template` repository).
+- **`okf`**: Zero-token `/okf` slash command (`disable-model-invocation: true`, `metadata.execution.type: "tools"`) supporting `init`, `add`, `list`, `read`, `validate`, and `index` directly against `.agents/knowledge/` in OPFS or Node.
+- **`okf-author`**: LLM-guided authoring, linking, provenance, and maintenance guide for Open Knowledge Format (OKF v0.3) knowledge bundles.
 - **`webvm-alpine`**: Guidance for running Linux commands and installing `apk` packages on Alpine `aarch64` inside Unkernel WebVM (with fallback notes for v86, `just-bash`, and headless mode), syncing host↔VM workspace files, inspecting/automating X11 GUI windows (`x11_*`), reading/sending interactive terminal I/O (`terminal_read`, `terminal_send`), and previewing guest localhost HTTP ports (`vm_preview_port`).
 
 ## Agent Skills Discovery Index (RFC v0.2.0)

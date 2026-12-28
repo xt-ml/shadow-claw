@@ -15,10 +15,13 @@ import { handleWorkerMessage } from "./handle-worker-message.js";
 import type { ShadowClawDatabase } from "../../../db/db.js";
 import type { DeclarativeToolDefinition } from "../../../subsystems/tools/declarative.js";
 import type { SkillRecord } from "../../../subsystems/skills/types.js";
+import type { OkfBundleRecord } from "../../../subsystems/okf/types.js";
 import type { Orchestrator } from "../orchestrator.js";
 
 import { discoverSkills } from "../../../subsystems/skills/discover-skills.js";
 import { activate_skill } from "../../../subsystems/skills/tool.js";
+import { discoverOkfBundles } from "../../../subsystems/okf/discover-okf.js";
+import { okf_list, okf_read } from "../../../subsystems/okf/tools.js";
 
 export function syncWebMcpRegistration(
   orchestrator: Orchestrator,
@@ -102,6 +105,22 @@ export function syncWebMcpRegistration(
           !tools.some((t) => t.name === activate_skill.name)
         ) {
           tools = [...tools, activate_skill];
+        }
+
+        let okfDiscovery: { bundles: OkfBundleRecord[] } = { bundles: [] };
+        try {
+          okfDiscovery = await discoverOkfBundles(db, activeGroupId);
+        } catch {
+          // Ignore OPFS load errors
+        }
+
+        if (okfDiscovery.bundles.length > 0) {
+          if (!tools.some((t) => t.name === okf_list.name)) {
+            tools = [...tools, okf_list];
+          }
+          if (!tools.some((t) => t.name === okf_read.name)) {
+            tools = [...tools, okf_read];
+          }
         }
 
         await registerWebMcpTools(

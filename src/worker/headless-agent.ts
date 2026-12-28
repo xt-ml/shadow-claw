@@ -61,6 +61,20 @@ export {
   discoverSkills,
   loadSkill,
 } from "../subsystems/skills/discover-skills.js";
+export {
+  discoverOkfBundles,
+  loadOkfConcept,
+} from "../subsystems/okf/discover-okf.js";
+export {
+  okf,
+  okf_add,
+  okf_index,
+  okf_init,
+  okf_list,
+  okf_read,
+  okf_validate,
+} from "../subsystems/okf/tools.js";
+export { formatOkfPromptSection } from "./utils/system-prompt.js";
 export { TOOL_DEFINITIONS } from "../subsystems/tools/index.js";
 export { DEFAULT_BUILTIN_PROFILE } from "../subsystems/tools/builtin-profiles.js";
 export { loadDeclarativeTools } from "../subsystems/tools/declarative.js";

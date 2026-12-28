@@ -117,6 +117,15 @@ import { list_peers, prompt_peer } from "./peer.js";
 
 export { list_peers, prompt_peer };
 export { activate_skill } from "../skills/tool.js";
+export {
+  okf,
+  okf_add,
+  okf_index,
+  okf_init,
+  okf_list,
+  okf_read,
+  okf_validate,
+} from "../okf/tools.js";
 
 export const TOOL_DEFINITIONS: ToolDefinition[] = [
   ask_user,

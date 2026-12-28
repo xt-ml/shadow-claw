@@ -91,6 +91,12 @@ jest.unstable_mockModule(
   }),
 );
 
+const mockDiscoverOkfBundles =
+  jest.fn<(...args: unknown[]) => Promise<unknown>>();
+jest.unstable_mockModule("../../../subsystems/okf/discover-okf.js", () => ({
+  discoverOkfBundles: mockDiscoverOkfBundles,
+}));
+
 jest.unstable_mockModule(
   "../../../subsystems/providers/builtin-ai-tasks.js",
   () => ({
@@ -312,6 +318,7 @@ describe("invokeAgent", () => {
     mockDispatchSubagentInvoke.mockResolvedValue(undefined);
     mockHandleWorkerMessage.mockResolvedValue(undefined);
     mockDiscoverSkills.mockResolvedValue({ skills: [] });
+    mockDiscoverOkfBundles.mockResolvedValue({ bundles: [], diagnostics: [] });
     mockEnsureBuiltinAiPolyfills.mockResolvedValue(undefined);
     mockStartTransformersProgressPolling.mockReturnValue(undefined);
 
@@ -478,6 +485,46 @@ describe("invokeAgent", () => {
       { peerId: "node-1" },
       [],
       { groupId: "group1" },
+      [],
+    );
+  });
+
+  it("should append okf_list and okf_read when OKF bundles are discovered", async () => {
+    const sampleBundles = [
+      {
+        id: "default",
+        rootPath: ".agents/knowledge",
+        hasIndex: true,
+        hasLog: false,
+        concepts: [],
+      },
+    ];
+    mockDiscoverOkfBundles.mockResolvedValue({
+      bundles: sampleBundles,
+      diagnostics: [],
+    });
+
+    await invokeAgent(mockOrchestrator, mockDb, "group1", "hello");
+
+    expect(mockOrchestrator.agentWorker?.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          enabledTools: expect.arrayContaining([
+            expect.objectContaining({ name: "okf_list" }),
+            expect.objectContaining({ name: "okf_read" }),
+          ]),
+        }),
+      }),
+    );
+    expect(mockBuildSystemPrompt).toHaveBeenCalledWith(
+      "Assistant",
+      "memory content",
+      expect.any(Array),
+      undefined,
+      undefined,
+      [],
+      { groupId: "group1" },
+      sampleBundles,
     );
   });
 

@@ -1154,4 +1154,111 @@ describe("prerenderDsdShell purge flag pages", () => {
       ).not.toContain('href="/fake.webp"');
     });
   });
+
+  describe("OKF knowledge manifest collection", () => {
+    it("includes .agents/knowledge files in static-main-manifest.json and skips hidden entries", async () => {
+      const publicDir = path.join(tmpDir, "dist/public");
+      const indexPath = path.join(publicDir, "index.html");
+      const sourcePath = path.join(tmpDir, "pages/main");
+      const knowledgeDir = path.join(tmpDir, ".agents/knowledge");
+
+      await mkdir(path.join(publicDir, "components/shadow-claw"), {
+        recursive: true,
+      });
+      await mkdir(path.join(publicDir, "components/shadow-claw-pages"), {
+        recursive: true,
+      });
+      await mkdir(path.join(publicDir, "components/shadow-claw-page-header"), {
+        recursive: true,
+      });
+      await mkdir(sourcePath, { recursive: true });
+      await mkdir(path.join(knowledgeDir, ".hidden"), { recursive: true });
+      await mkdir(path.join(knowledgeDir, "concepts"), { recursive: true });
+
+      await writeFile(
+        indexPath,
+        '<!doctype html><html><head><base href="/"><title>ShadowClaw</title></head><body><shadow-claw></shadow-claw></body></html>',
+        "utf8",
+      );
+      await writeFile(
+        path.join(publicDir, "components/shadow-claw/shadow-claw.html"),
+        '<template><div class="app"><shadow-claw-pages></shadow-claw-pages></div></template>',
+        "utf8",
+      );
+      await writeFile(
+        path.join(
+          publicDir,
+          "components/shadow-claw-pages/shadow-claw-pages.html",
+        ),
+        '<template><div class="pages__list" data-pages-list role="list"></div><div class="pages__rendered" data-pages-rendered hidden></div><div class="pages__empty" data-pages-empty></div><shadow-claw-page-header title="Pages"></shadow-claw-page-header></template>',
+        "utf8",
+      );
+      await writeFile(
+        path.join(
+          publicDir,
+          "components/shadow-claw-page-header/shadow-claw-page-header.html",
+        ),
+        '<template><header class="header"><h2 class="header__title"></h2><details class="header__actions-disclosure"></details><div class="header__actions" id="header-actions-panel"></div></header></template>',
+        "utf8",
+      );
+      await writeFile(path.join(sourcePath, "post.md"), "# Hello", "utf8");
+      await writeFile(
+        path.join(knowledgeDir, "index.md"),
+        '---\nokf_version: "0.3"\n---\n# KB\n',
+        "utf8",
+      );
+      await writeFile(
+        path.join(knowledgeDir, "concepts/arch.md"),
+        "---\ntype: architecture\n---\n# Arch\n",
+        "utf8",
+      );
+      await writeFile(
+        path.join(knowledgeDir, ".hidden/secret.md"),
+        "secret",
+        "utf8",
+      );
+
+      await prerenderDsdShell({
+        indexPath,
+        sourcePath,
+        publicDir,
+        prerenderPages: "all",
+        silent: true,
+      });
+
+      const manifest = JSON.parse(
+        await readFile(
+          path.join(publicDir, "static-main-manifest.json"),
+          "utf8",
+        ),
+      );
+      expect(manifest.knowledge).toEqual([
+        {
+          displayPath: "concepts/arch.md",
+          content: expect.stringContaining("type: architecture"),
+        },
+        {
+          displayPath: "index.md",
+          content: expect.stringContaining('okf_version: "0.3"'),
+        },
+      ]);
+
+      // Respects okf.seedWorkspace: false
+      await prerenderDsdShell({
+        indexPath,
+        sourcePath,
+        publicDir,
+        prerenderPages: "all",
+        silent: true,
+        siteConfig: { okf: { seedWorkspace: false } },
+      } as any);
+      const suppressedManifest = JSON.parse(
+        await readFile(
+          path.join(publicDir, "static-main-manifest.json"),
+          "utf8",
+        ),
+      );
+      expect(suppressedManifest.knowledge).toBeUndefined();
+    });
+  });
 });

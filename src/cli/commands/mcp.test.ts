@@ -1,6 +1,6 @@
 import { getProjectRoot } from "../utils/resolve-project-root.js";
 import fs from "node:fs";
-import { mkdtemp, rm, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -1344,6 +1344,91 @@ describe("CLI MCP Engine (createCliMcpEngine)", () => {
 
       writeSpy.mockRestore();
       jest.spyOn(readline, "createInterface").mockRestore();
+    });
+  });
+
+  describe("OKF MCP resources", () => {
+    it("advertises resources capability and serves okf:// resources from workspaceDir", async () => {
+      const tmpDir = await mkdtemp(path.join(tmpdir(), "sc-cli-mcp-okf-"));
+      const knowledgeDir = path.join(tmpDir, ".agents", "knowledge");
+      await mkdir(knowledgeDir, { recursive: true });
+      const overviewMd =
+        "---\ntype: concept\ntitle: Overview\ndescription: CLI MCP test.\n---\n# Overview\n";
+      await writeFile(
+        path.join(knowledgeDir, "index.md"),
+        '---\nokf_version: "0.3"\ntitle: CLI KB\n---\n# CLI KB\n',
+        "utf8",
+      );
+      await writeFile(
+        path.join(knowledgeDir, "overview.md"),
+        overviewMd,
+        "utf8",
+      );
+
+      try {
+        const engine = createCliMcpEngine({
+          workspaceDir: tmpDir,
+          localTools: false,
+          relayClientTools: false,
+        });
+
+        const discoverRes = await engine.handleMessage({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "server/discover",
+        });
+        expect(discoverRes.result.capabilities.resources).toEqual({
+          listChanged: false,
+        });
+
+        const listRes = await engine.handleMessage({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "resources/list",
+        });
+        expect(listRes.result.resources.map((r: any) => r.uri)).toEqual([
+          "okf://default/index.md",
+          "okf://default/overview",
+        ]);
+
+        const readRes = await engine.handleMessage({
+          jsonrpc: "2.0",
+          id: 3,
+          method: "resources/read",
+          params: { uri: "okf://default/overview" },
+        });
+        expect(readRes.result.contents[0]).toEqual({
+          uri: "okf://default/overview",
+          mimeType: "text/markdown",
+          text: overviewMd,
+        });
+
+        const missingUriRes = await engine.handleMessage({
+          jsonrpc: "2.0",
+          id: 4,
+          method: "resources/read",
+          params: {},
+        });
+        expect(missingUriRes.error.code).toBe(-32602);
+
+        const unknownRes = await engine.handleMessage({
+          jsonrpc: "2.0",
+          id: 5,
+          method: "resources/read",
+          params: { uri: "okf://default/nope" },
+        });
+        expect(unknownRes.error.code).toBe(-32602);
+
+        const traversalRes = await engine.handleMessage({
+          jsonrpc: "2.0",
+          id: 6,
+          method: "resources/read",
+          params: { uri: "okf://default/../secret" },
+        });
+        expect(traversalRes.error.code).toBe(-32602);
+      } finally {
+        await rm(tmpDir, { recursive: true, force: true });
+      }
     });
   });
 });

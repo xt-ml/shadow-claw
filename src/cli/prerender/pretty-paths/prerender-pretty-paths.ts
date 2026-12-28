@@ -396,6 +396,9 @@ export async function prerenderPrettyPaths(
     ...(Array.isArray(existingManifest.tools)
       ? { tools: existingManifest.tools }
       : {}),
+    ...(Array.isArray(existingManifest.knowledge)
+      ? { knowledge: existingManifest.knowledge }
+      : {}),
     ...(existingManifest.skillsPurgeId
       ? { skillsPurgeId: existingManifest.skillsPurgeId }
       : {}),

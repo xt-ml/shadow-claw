@@ -13,6 +13,7 @@ export interface EmitArdManifestOptions {
   origin?: string;
   preserveExistingCustomArdPath?: string;
   singleFile?: boolean;
+  okfBundleIndexUrl?: string;
   logger?: (message: string) => void;
 }
 
@@ -74,6 +75,7 @@ export async function emitArdManifest(
     siteTitle: config?.site?.title || config?.branding?.titleText,
     siteDescription: config?.site?.description,
     config: config?.ard,
+    okfBundleIndexUrl: options.okfBundleIndexUrl,
   });
 
   await mkdir(path.dirname(filePath), { recursive: true });

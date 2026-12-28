@@ -2374,6 +2374,58 @@ https://example.com/about`;
       }
     });
 
+    it("adds OKF bundle entry to .well-known/ard.json when okf is enabled and index.md exists", async () => {
+      const tempDir = await mkdtemp(
+        path.join(os.tmpdir(), "sc-apply-ard-okf-"),
+      );
+      try {
+        const distPublicDir = path.join(tempDir, "dist/public");
+        const knowledgeDir = path.join(distPublicDir, ".agents/knowledge");
+        await mkdir(knowledgeDir, { recursive: true });
+        await writeFile(
+          path.join(knowledgeDir, "index.md"),
+          '---\nokf_version: "0.3"\ntitle: Demo KB\n---\n# Demo KB\n',
+          "utf8",
+        );
+
+        const siteConfigPath = path.join(tempDir, "shadow-claw.config.json");
+        const indexPath = path.join(distPublicDir, "index.html");
+        await writeFile(
+          siteConfigPath,
+          JSON.stringify({
+            site: { title: "Demo Portal", description: "Demo ARD + OKF." },
+            branding: { siteUrl: "https://demo.example.com" },
+            okf: true,
+          }),
+          "utf8",
+        );
+        await writeFile(
+          indexPath,
+          "<!doctype html><html><head><title>Demo</title></head><body><shadow-claw></shadow-claw></body></html>",
+          "utf8",
+        );
+
+        await applySiteConfig(distPublicDir, siteConfigPath, {
+          isProduction: true,
+        });
+
+        const ard = JSON.parse(
+          await readFile(
+            path.join(distPublicDir, ".well-known/ard.json"),
+            "utf8",
+          ),
+        );
+        expect(ard.entries).toHaveLength(2);
+        expect(ard.entries[1]).toMatchObject({
+          identifier: "urn:air:demo.example.com:okf:shadow-claw",
+          type: "text/markdown",
+          url: "https://demo.example.com/.agents/knowledge/index.md",
+        });
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
     it("uses basePath for link rel=ard and skips when ard is false", async () => {
       const tempDir = await mkdtemp(
         path.join(os.tmpdir(), "sc-apply-ard-off-"),

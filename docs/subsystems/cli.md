@@ -191,6 +191,29 @@ npx shadow-claw recipe import ./xeyes.recipe.json
 
 When exporting Alpine recipes with custom/tagged `repositories` (such as pinned `v3.25`, `@testing https://dl-cdn.alpinelinux.org/alpine/edge/testing`, or `@personal` mirrors) or `/etc/apk/keys/*` files, `dockerfile`, `cloud-init`, and `shell` exports stage signing keys and `/etc/apk/repositories` before running `apk add`.
 
+### `shadow-claw okf <init|add|validate|index|list> [target]`
+
+Initializes, authors, validates, indexes, and lists Open Knowledge Format (OKF v0.3) knowledge bundles (default path: `.agents/knowledge/`):
+
+```bash
+# Scaffold index.md, log.md, and starter overview.md
+npx shadow-claw okf init [dir] [--title "..."] [--description "..."] [--force]
+
+# Add a concept and automatically update log.md and index.md
+npx shadow-claw okf add metrics/mau --type Metric --title "MAU" --tags growth,kpi --status stable --body "Count distinct active users."
+
+# Validate frontmatter, RFC 3339 timestamps, staleness, case collisions, and relative links
+npx shadow-claw okf validate [dir] [--strict] [--json]
+
+# Regenerate index.md grouped alphabetically by concept type
+npx shadow-claw okf index [dir] [--stdout] [--no-write]
+
+# List and filter concepts
+npx shadow-claw okf list [dir] [--type <type>] [--tag <tag>] [--status <status>] [--stale] [--json]
+```
+
+See [docs/subsystems/okf.md](okf.md) for the zero-token `/okf` slash command, `okf://` MCP resources, and site publishing options.
+
 ### `shadow-claw agent [action] [args...] [options]`
 
 Runs the headless CLI agent participant—executing the same tool-use loop, prompt assembly, and declarative skill pipelines as the browser, backed by Node.js, `node:sqlite`, native filesystem handles (`NodeFsDirectoryHandle`), and direct OS shell execution.

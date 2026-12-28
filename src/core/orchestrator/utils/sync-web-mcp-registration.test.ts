@@ -92,6 +92,19 @@ jest.unstable_mockModule(
   }),
 );
 
+const mockDiscoverOkfBundles = jest
+  .fn<
+    (
+      db: ShadowClawDatabase,
+      groupId: string,
+    ) => Promise<{ bundles: any[]; diagnostics: any[] }>
+  >()
+  .mockResolvedValue({ bundles: [], diagnostics: [] });
+
+jest.unstable_mockModule("../../../subsystems/okf/discover-okf.js", () => ({
+  discoverOkfBundles: mockDiscoverOkfBundles,
+}));
+
 const mockLoadDeclarativeTools = jest
   .fn<
     (
@@ -200,6 +213,7 @@ describe("syncWebMcpRegistration", () => {
       events: { emit: jest.fn() },
     };
     mockDiscoverSkills.mockResolvedValue({ skills: [] });
+    mockDiscoverOkfBundles.mockResolvedValue({ bundles: [], diagnostics: [] });
     mockLoadDeclarativeTools.mockResolvedValue({
       tools: [
         {
@@ -421,6 +435,34 @@ describe("syncWebMcpRegistration", () => {
       (t) => t.name === "activate_skill",
     ).length;
     expect(activateSkillCount).toBe(1);
+  });
+
+  it("should append okf_list and okf_read when OKF bundles are discovered", async () => {
+    mockDiscoverOkfBundles.mockResolvedValueOnce({
+      bundles: [
+        {
+          id: "default",
+          rootPath: ".agents/knowledge",
+          hasIndex: true,
+          hasLog: false,
+          concepts: [],
+        },
+      ],
+      diagnostics: [],
+    });
+
+    syncWebMcpRegistration(mockOrchestrator as unknown as Orchestrator, mockDb);
+    await mockOrchestrator.webMcpRegistrationLock;
+
+    expect(mockRegisterWebMcpTools).toHaveBeenCalledWith(
+      mockOrchestrator.agentWorker,
+      expect.any(Function),
+      "group1",
+      expect.arrayContaining([
+        expect.objectContaining({ name: "okf_list" }),
+        expect.objectContaining({ name: "okf_read" }),
+      ]),
+    );
   });
 
   it("should catch and log errors in registration lock promise", async () => {

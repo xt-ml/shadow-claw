@@ -199,6 +199,47 @@ async function embedSingleFileBundle(
       }
     } catch {}
 
+    // 2b. Embed OKF knowledge bundle files for single-file distribution
+    try {
+      const okfCfg = options.siteConfig?.okf;
+      const shouldEmbedOkf = !(
+        okfCfg === false ||
+        (typeof okfCfg === "object" &&
+          okfCfg !== null &&
+          (okfCfg.enabled === false || okfCfg.seedWorkspace === false))
+      );
+      if (shouldEmbedOkf) {
+        const kbRoot = join(contentRoot, ".agents/knowledge");
+        if (await pathExists(kbRoot)) {
+          const kbScripts: string[] = [];
+          const walkKb = async (dir: string): Promise<void> => {
+            const entries = await readdir(dir, { withFileTypes: true });
+            for (const entry of entries) {
+              if (entry.name.startsWith(".")) continue;
+              const abs = join(dir, entry.name);
+              if (entry.isDirectory()) {
+                await walkKb(abs);
+              } else if (entry.isFile()) {
+                const rel = relative(kbRoot, abs).replace(/\\/g, "/");
+                const raw = await readFile(abs, "utf8");
+                const safeContent = raw.replace(/<\/script/gi, "<\\/script");
+                kbScripts.push(
+                  `<!-- prettier-ignore -->\n  <script type="text/markdown" data-shadow-claw-knowledge="${rel}">${safeContent}</script>`,
+                );
+              }
+            }
+          };
+          await walkKb(kbRoot);
+          if (kbScripts.length > 0) {
+            idxHtml = insertBeforeClosingHead(
+              idxHtml,
+              `  ${kbScripts.join("\n  ")}`,
+            );
+          }
+        }
+      }
+    } catch {}
+
     // 3. Resolve CDN base and runtime asset base
     let cdnBase = explicitCdnBase || env.SHADOWCLAW_CDN;
     if (!cdnBase) {
@@ -644,6 +685,19 @@ export async function runBuild(options: RunBuildOptions = {}): Promise<void> {
         await cp(".agents/scripts", "dist/public/.agents/scripts", {
           recursive: true,
           ...(noTestFilter ? { filter: noTestFilter } : {}),
+        });
+      } catch {}
+
+      try {
+        await cp(".agents/knowledge", "dist/public/.agents/knowledge", {
+          recursive: true,
+          filter: (src) => {
+            const rel = relative(".agents/knowledge", src).replace(/\\/g, "/");
+            if (rel && rel.split("/").some((s) => s.startsWith("."))) {
+              return false;
+            }
+            return noTestFilter ? noTestFilter(src) : true;
+          },
         });
       } catch {}
 
@@ -1160,6 +1214,39 @@ export async function runBuild(options: RunBuildOptions = {}): Promise<void> {
         await cp(toolchainScripts, join(distPublicDir, ".agents/scripts"), {
           recursive: true,
           force: true,
+        });
+      }
+    }
+
+    const contentKnowledge = join(contentRoot, ".agents/knowledge");
+    if (await pathExists(contentKnowledge)) {
+      let okfPublishEnabled = true;
+      try {
+        const cfgCandidate = await findFirstExistingPath(
+          getSiteConfigCandidates(contentRoot),
+        );
+        if (cfgCandidate) {
+          const parsedCfg = JSON.parse(await readFile(cfgCandidate, "utf8"));
+          if (
+            parsedCfg?.okf === false ||
+            (typeof parsedCfg?.okf === "object" &&
+              parsedCfg?.okf !== null &&
+              (parsedCfg.okf.enabled === false ||
+                parsedCfg.okf.publish === false))
+          ) {
+            okfPublishEnabled = false;
+          }
+        }
+      } catch {}
+
+      if (okfPublishEnabled) {
+        await cp(contentKnowledge, join(distPublicDir, ".agents/knowledge"), {
+          recursive: true,
+          force: true,
+          filter: (src) => {
+            const rel = relative(contentKnowledge, src).replace(/\\/g, "/");
+            return !rel || !rel.split("/").some((s) => s.startsWith("."));
+          },
         });
       }
     }

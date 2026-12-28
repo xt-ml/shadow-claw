@@ -43,6 +43,7 @@ import {
   resolveTargetClientId,
 } from "../../server/mcp/tools/built-in-tool-definitions.js";
 import type { McpTool } from "../../server/mcp/types.js";
+import { createOkfResourceProvider } from "../../server/mcp/okf-resources.js";
 import { getAgentCore } from "../utils/agent-core.js";
 import { bootstrapHeadlessAgent } from "./agent-bootstrap.js";
 import { BROWSER_ONLY_TOOLS } from "../../config/headless.js";
@@ -210,8 +211,23 @@ export function createCliMcpEngine(
 
   const capabilities = {
     tools: { listChanged: true },
+    resources: { listChanged: false },
     extensions: { "io.modelcontextprotocol/tasks": {} },
   };
+
+  async function getOkfResourceProvider() {
+    const explicitDir = options.workspaceDir || options.workspace;
+    if (explicitDir) {
+      return createOkfResourceProvider(explicitDir);
+    }
+    if (headlessContextPromise) {
+      const ctx = await headlessContextPromise;
+      if (ctx?.workspaceDir) {
+        return createOkfResourceProvider(ctx.workspaceDir);
+      }
+    }
+    return null;
+  }
 
   async function resolveTargetId(requestedId?: string): Promise<string> {
     const candidate = requestedId || activeClientId || targetClientId;
@@ -1433,6 +1449,62 @@ export function createCliMcpEngine(
             },
           };
         }
+      }
+
+      case "resources/list": {
+        const provider = await getOkfResourceProvider();
+        let resources: any[] = [];
+        if (provider) {
+          try {
+            resources = await provider.listResources();
+          } catch (err: any) {
+            console.error(
+              `[ShadowClaw MCP] Error listing OKF resources: ${err?.message || String(err)}`,
+            );
+          }
+        }
+        return {
+          jsonrpc: "2.0",
+          id: reqId,
+          result: {
+            resources,
+            _meta: { "io.modelcontextprotocol/serverInfo": serverInfo },
+          },
+        };
+      }
+
+      case "resources/read": {
+        const uri = request.params?.uri;
+        if (!uri || typeof uri !== "string") {
+          return {
+            jsonrpc: "2.0",
+            id: reqId,
+            error: {
+              code: -32602,
+              message: "Missing required parameter 'uri'",
+            },
+          };
+        }
+        const provider = await getOkfResourceProvider();
+        const content = provider ? await provider.readResource(uri) : null;
+        if (!content) {
+          return {
+            jsonrpc: "2.0",
+            id: reqId,
+            error: {
+              code: -32602,
+              message: `Resource not found: '${uri}'`,
+            },
+          };
+        }
+        return {
+          jsonrpc: "2.0",
+          id: reqId,
+          result: {
+            contents: [content],
+            _meta: { "io.modelcontextprotocol/serverInfo": serverInfo },
+          },
+        };
       }
 
       case "tasks/get": {

@@ -19,6 +19,7 @@ import {
   type McpInputRequiredResult,
   type McpResourceContent,
   type McpResourceDescriptor,
+  type McpResourceProvider,
   type McpServerCapabilities,
   type McpServerInfo,
   type McpTool,
@@ -49,6 +50,8 @@ export interface McpServerOptions {
   version?: string;
   tools?: McpTool[];
   toolProvider?: () => Promise<McpTool[]> | McpTool[];
+  resourceProvider?: McpResourceProvider;
+  resourceProviders?: McpResourceProvider[];
 }
 
 export class McpServer {
@@ -60,12 +63,19 @@ export class McpServer {
     string,
     { descriptor: McpResourceDescriptor; content: McpResourceContent }
   > = new Map();
+  private _resourceProviders: McpResourceProvider[] = [];
   private _toolProvider?: () => Promise<McpTool[]> | McpTool[];
 
   constructor(options: McpServerOptions = {}) {
     this._name = options.name || "shadow-claw";
     this._version = options.version || getPackageVersion();
     this._toolProvider = options.toolProvider;
+    if (options.resourceProvider) {
+      this._resourceProviders.push(options.resourceProvider);
+    }
+    if (Array.isArray(options.resourceProviders)) {
+      this._resourceProviders.push(...options.resourceProviders);
+    }
 
     if (options.tools) {
       for (const tool of options.tools) {
@@ -97,6 +107,67 @@ export class McpServer {
         },
       },
     };
+  }
+
+  public registerResource(
+    descriptor: McpResourceDescriptor,
+    content: McpResourceContent,
+  ): void {
+    this._resources.set(descriptor.uri, { descriptor, content });
+  }
+
+  public setResourceProvider(provider: McpResourceProvider | undefined): void {
+    this._resourceProviders = provider ? [provider] : [];
+  }
+
+  public addResourceProvider(provider: McpResourceProvider): void {
+    this._resourceProviders.push(provider);
+  }
+
+  public async getResources(): Promise<McpResourceDescriptor[]> {
+    const resourceMap = new Map<string, McpResourceDescriptor>();
+    for (const [uri, entry] of this._resources.entries()) {
+      resourceMap.set(uri, entry.descriptor);
+    }
+
+    for (const provider of this._resourceProviders) {
+      try {
+        const dynamicResources = await provider.listResources();
+        if (Array.isArray(dynamicResources)) {
+          for (const descriptor of dynamicResources) {
+            if (descriptor?.uri && !resourceMap.has(descriptor.uri)) {
+              resourceMap.set(descriptor.uri, descriptor);
+            }
+          }
+        }
+      } catch (err) {
+        console.warn("[McpServer] Error listing dynamic resources:", err);
+      }
+    }
+
+    return Array.from(resourceMap.values()).sort((a, b) =>
+      a.uri.localeCompare(b.uri),
+    );
+  }
+
+  public async readResource(uri: string): Promise<McpResourceContent | null> {
+    const staticEntry = this._resources.get(uri);
+    if (staticEntry) {
+      return staticEntry.content;
+    }
+
+    for (const provider of this._resourceProviders) {
+      try {
+        const content = await provider.readResource(uri);
+        if (content) {
+          return content;
+        }
+      } catch (err) {
+        console.warn("[McpServer] Error reading dynamic resource:", err);
+      }
+    }
+
+    return null;
   }
 
   public registerA2UIResource(
@@ -398,10 +469,9 @@ export class McpServer {
       }
 
       case "resources/list": {
+        const resources = await this.getResources();
         return this._makeSuccess(reqId, {
-          resources: Array.from(this._resources.values()).map(
-            (r) => r.descriptor,
-          ),
+          resources,
           _meta: {
             "io.modelcontextprotocol/serverInfo": this.serverInfo,
           },
@@ -417,8 +487,8 @@ export class McpServer {
             "Missing required parameter 'uri'",
           );
         }
-        const entry = this._resources.get(uri);
-        if (!entry) {
+        const content = await this.readResource(uri);
+        if (!content) {
           return this._makeError(
             reqId,
             MCP_ERROR_CODES.InvalidParams,
@@ -426,7 +496,7 @@ export class McpServer {
           );
         }
         return this._makeSuccess(reqId, {
-          contents: [entry.content],
+          contents: [content],
           _meta: {
             "io.modelcontextprotocol/serverInfo": this.serverInfo,
           },

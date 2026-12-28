@@ -36,6 +36,7 @@ export interface BuildArdManifestOptions {
   siteTitle?: string;
   siteDescription?: string;
   config?: boolean | SiteConfigArd;
+  okfBundleIndexUrl?: string;
 }
 
 export function isArdEnabled(config?: boolean | SiteConfigArd): boolean {
@@ -156,17 +157,34 @@ export function buildArdManifest(
           `inspect the ${displayName} configuration`,
         ];
 
+  const entries: ArdEntry[] = [
+    {
+      identifier,
+      displayName,
+      type: "application/mcp-server-card+json",
+      url: `${normalizedOrigin}/.well-known/mcp.json`,
+      description,
+      representativeQueries,
+    },
+  ];
+
+  const okfUrl = (options.okfBundleIndexUrl || "").trim();
+  if (okfUrl) {
+    entries.push({
+      identifier: `urn:air:${hostname}:okf:${slug}`,
+      displayName: `${siteLabel} Knowledge Bundle (OKF)`,
+      type: "text/markdown",
+      url: okfUrl,
+      description: `Open Knowledge Format (OKF v0.3) index for ${siteLabel}.`,
+      representativeQueries: [
+        `browse OKF knowledge concepts on ${siteLabel}`,
+        `read the ${siteLabel} knowledge bundle index`,
+      ],
+    });
+  }
+
   return {
     specVersion,
-    entries: [
-      {
-        identifier,
-        displayName,
-        type: "application/mcp-server-card+json",
-        url: `${normalizedOrigin}/.well-known/mcp.json`,
-        description,
-        representativeQueries,
-      },
-    ],
+    entries,
   };
 }

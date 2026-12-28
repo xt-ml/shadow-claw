@@ -1,9 +1,13 @@
 import { describe, it, expect, jest } from "@jest/globals";
 import express from "express";
 import http from "node:http";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { registerMcpRoutes } from "./mcp.js";
 import { McpServer } from "../mcp/mcp-server.js";
+import { MCP_ERROR_CODES } from "../mcp/types.js";
 import { getPackageVersion } from "../utils/package-version.js";
 
 function makeHttpRequest(options: {
@@ -411,5 +415,104 @@ describe("MCP Streamable HTTP Route (POST /mcp)", () => {
     expect(res.data.resource).toContain("/mcp");
     expect(Array.isArray(res.data.authorization_servers)).toBe(true);
     expect(res.data.scopes_supported).toBeUndefined();
+  });
+
+  describe("OKF MCP resources over HTTP", () => {
+    it("lists and reads okf:// resources and advertises resources capability in servers.json", async () => {
+      const tmpDir = await mkdtemp(path.join(os.tmpdir(), "sc-mcp-route-okf-"));
+      const knowledgeDir = path.join(tmpDir, ".agents", "knowledge");
+      await mkdir(knowledgeDir, { recursive: true });
+      const indexMd =
+        '---\nokf_version: "0.3"\ntitle: Route KB\n---\n# Route KB\n';
+      const logMd = "# Log\n";
+      const overviewMd =
+        "---\ntype: concept\ntitle: Overview\ndescription: HTTP test concept.\n---\n# Overview\n";
+      await writeFile(path.join(knowledgeDir, "index.md"), indexMd, "utf8");
+      await writeFile(path.join(knowledgeDir, "log.md"), logMd, "utf8");
+      await writeFile(
+        path.join(knowledgeDir, "overview.md"),
+        overviewMd,
+        "utf8",
+      );
+
+      const okfApp = express();
+      okfApp.use(express.json());
+      registerMcpRoutes(okfApp, {
+        controlPlane: {
+          getConnectedClients: () => [],
+          sendCommand: jest.fn(),
+        },
+        token: "okf-test-token",
+        workspaceDir: tmpDir,
+      } as any);
+
+      const okfServer = http.createServer(okfApp);
+      await new Promise<void>((resolve) =>
+        okfServer.listen(0, "127.0.0.1", resolve),
+      );
+      const okfPort = (okfServer.address() as AddressInfo).port;
+
+      try {
+        const serversRes = await makeHttpRequest({
+          port: okfPort,
+          path: "/.well-known/mcp/servers.json",
+          method: "GET",
+        });
+        expect(serversRes.data.servers[0].capabilities).toContain("resources");
+
+        const listRes = await makeHttpRequest({
+          port: okfPort,
+          path: "/mcp",
+          method: "POST",
+          headers: { "x-control-token": "okf-test-token" },
+          body: { jsonrpc: "2.0", id: "l1", method: "resources/list" },
+        });
+        expect(listRes.status).toBe(200);
+        expect(listRes.data.result.resources.map((r: any) => r.uri)).toEqual([
+          "okf://default/index.md",
+          "okf://default/log.md",
+          "okf://default/overview",
+        ]);
+        expect(
+          listRes.data.result.resources.every(
+            (r: any) => r.mimeType === "text/markdown",
+          ),
+        ).toBe(true);
+
+        const readRes = await makeHttpRequest({
+          port: okfPort,
+          path: "/mcp",
+          method: "POST",
+          headers: { "x-control-token": "okf-test-token" },
+          body: {
+            jsonrpc: "2.0",
+            id: "r1",
+            method: "resources/read",
+            params: { uri: "okf://default/overview" },
+          },
+        });
+        expect(readRes.status).toBe(200);
+        expect(readRes.data.result.contents[0].text).toBe(overviewMd);
+
+        const traversalRes = await makeHttpRequest({
+          port: okfPort,
+          path: "/mcp",
+          method: "POST",
+          headers: { "x-control-token": "okf-test-token" },
+          body: {
+            jsonrpc: "2.0",
+            id: "r2",
+            method: "resources/read",
+            params: { uri: "okf://default/../../etc/passwd" },
+          },
+        });
+        expect(traversalRes.data.error.code).toBe(
+          MCP_ERROR_CODES.InvalidParams,
+        );
+      } finally {
+        await new Promise<void>((resolve) => okfServer.close(() => resolve()));
+        await rm(tmpDir, { recursive: true, force: true });
+      }
+    });
   });
 });

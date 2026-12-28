@@ -32,6 +32,10 @@ import {
 import { emitArdManifest } from "./ard/emit-ard-manifest.js";
 import { isArdEnabled, type SiteConfigArd } from "../../utils/ard-manifest.js";
 import {
+  normalizeOkfSiteConfig,
+  type SiteConfigOkf,
+} from "../../utils/okf-config.js";
+import {
   isBlueskySiteEnabled,
   normalizeBlueskySiteConfig,
   type SiteConfigBluesky,
@@ -176,6 +180,7 @@ export interface SiteConfig {
   webvm?: SiteConfigWebVM;
   bluesky?: boolean | SiteConfigBluesky;
   ard?: boolean | SiteConfigArd;
+  okf?: boolean | SiteConfigOkf;
 }
 
 export function escapeHtml(str: string): string {
@@ -2268,10 +2273,41 @@ export async function applySiteConfig(
       ? path.join(repoRootDir, ".well-known", "ard.json")
       : undefined;
 
+  const origin = pagesOrigin || config.branding?.siteUrl || "";
+  let okfBundleIndexUrl: string | undefined;
+  const normalizedOkf = normalizeOkfSiteConfig(config.okf);
+  if (
+    normalizedOkf.enabled &&
+    normalizedOkf.ardEntry &&
+    normalizedOkf.bundles.length > 0
+  ) {
+    const firstBundle = normalizedOkf.bundles[0];
+    const indexRel = firstBundle.path
+      ? `${firstBundle.path}/index.md`
+      : "index.md";
+    const candidates = [
+      path.join(distPublicDir, indexRel),
+      path.join(repoRootDir, indexRel),
+    ];
+    for (const candidate of candidates) {
+      try {
+        const st = await stat(candidate);
+        if (st.isFile()) {
+          const normalizedOrigin = origin.replace(/\/+$/, "");
+          if (normalizedOrigin) {
+            okfBundleIndexUrl = `${normalizedOrigin}/${indexRel}`;
+          }
+          break;
+        }
+      } catch {}
+    }
+  }
+
   await emitArdManifest(config, distPublicDir, {
-    origin: pagesOrigin || config.branding?.siteUrl || "",
+    origin,
     preserveExistingCustomArdPath,
     singleFile: Boolean(options?.singleFile),
+    okfBundleIndexUrl,
   });
 
   console.log("Site configuration applied successfully.");

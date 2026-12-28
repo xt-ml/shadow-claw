@@ -132,4 +132,38 @@ describe("ard-manifest", () => {
     expect(isArdEnabled({ enabled: false })).toBe(false);
     expect(isArdEnabled({ enabled: true })).toBe(true);
   });
+
+  it("appends a valid OKF knowledge bundle entry when okfBundleIndexUrl is provided", () => {
+    const manifest = buildArdManifest({
+      origin: "https://xt-ml.github.io/shadow-claw/",
+      siteTitle: "ShadowClaw",
+      okfBundleIndexUrl:
+        "https://xt-ml.github.io/shadow-claw/.agents/knowledge/index.md",
+    } as any);
+
+    expect(isValidArdManifest(manifest)).toBe(true);
+    expect(manifest.entries).toHaveLength(2);
+    expect(manifest.entries[1]).toMatchObject({
+      identifier: "urn:air:xt-ml.github.io:okf:shadow-claw",
+      type: "text/markdown",
+      url: "https://xt-ml.github.io/shadow-claw/.agents/knowledge/index.md",
+    });
+
+    // Does not append when custom ard.entries overrides defaults
+    const custom = buildArdManifest({
+      origin: "https://example.com",
+      okfBundleIndexUrl: "https://example.com/.agents/knowledge/index.md",
+      config: {
+        entries: [
+          {
+            identifier: "urn:air:example.com:mcp:custom",
+            displayName: "Custom",
+            type: "application/mcp-server-card+json",
+            url: "https://example.com/.well-known/mcp.json",
+          },
+        ],
+      },
+    } as any);
+    expect(custom.entries).toHaveLength(1);
+  });
 });

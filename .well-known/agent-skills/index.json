@@ -4,6 +4,20 @@
   "description": "ShadowClaw - multi-runtime AI assistant.",
   "skills": [
     {
+      "name": "okf-author",
+      "type": "skill-md",
+      "description": "Author, maintain, link, and validate Open Knowledge Format (OKF v0.3) knowledge bundles under .agents/knowledge/.",
+      "url": "../../.agents/skills/okf-author/SKILL.md",
+      "digest": "sha256:70978468ca4082ac883d2f0042092bb2154fb66e8661d32285725e7f8df6e2b8"
+    },
+    {
+      "name": "okf",
+      "type": "skill-md",
+      "description": "Run zero-token OKF knowledge bundle commands directly in chat: /okf init, add, list, read, validate, index.",
+      "url": "../../.agents/skills/okf/SKILL.md",
+      "digest": "sha256:4db3b15eed99c0888eb0af485b836d0fd45ff029ff23582b93346cd376137d4d"
+    },
+    {
       "name": "skill-creator",
       "type": "skill-md",
       "description": "Create, edit, review, and validate ShadowClaw declarative skills and their supporting resources.",

@@ -480,6 +480,17 @@ Static deployments can opt into Bluesky custom-domain handle verification and cl
 
 ---
 
+## Open Knowledge Format (OKF v0.3) Bundles (Optional)
+
+Static deployments can publish and pre-seed curated OKF v0.3 knowledge bundles stored under `.agents/knowledge/`:
+
+- `shadow-claw build` publishes `.agents/knowledge/` (skipping hidden inner dot-entries) to `dist/public/.agents/knowledge/` and records files under `manifest.knowledge` in `static-main-manifest.json` (or inline `<script type="text/markdown" data-shadow-claw-knowledge="...">` tags under `--single-file`) for first-boot OPFS seeding without overwriting user edits.
+- Set `"okf": true` (or `{ "enabled": true, "publish": true, "seedWorkspace": true, "ardEntry": true }`) in `shadow-claw.config.json` to advertise a `urn:air:<hostname>:okf:<slug>` entry pointing to the bundle's `index.md` inside `.well-known/ard.json`.
+- To treat `pages/main/` itself as an opt-in OKF bundle (`workspace`), declare `okf_version` in `pages/main/index.md` frontmatter. Existing non-OKF Markdown pages are unaffected.
+- See [docs/subsystems/okf.md](https://github.com/xt-ml/shadow-claw/blob/main/docs/subsystems/okf.md) for full CLI, zero-token `/okf`, and `okf://` MCP resource details.
+
+---
+
 ## Template repository
 
 A ready-to-fork starter template is available in the [`shadow-claw-template`](https://github.com/xt-ml/shadow-claw-template) repository. It contains the workflow, sample `pages/main/index.html`, `pages/main/~/content/about.md`, root-level `shadow-claw.config.json`, sample `.well-known/recipes/xeyes.recipe.json`, and `pages/routes.json`.

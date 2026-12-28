@@ -13,11 +13,13 @@ import {
   type McpHttpHeaders,
 } from "../mcp/types.js";
 import { McpServer } from "../mcp/mcp-server.js";
+import { createOkfResourceProvider } from "../mcp/okf-resources.js";
 import { registerBuiltInTools } from "../mcp/tools/built-in-tools.js";
 import { createClientToolRelay } from "../mcp/tools/client-tool-relay.js";
 import { getOrCreateControlToken } from "../client-registry.js";
 import { getPackageVersion } from "../utils/package-version.js";
 import { buildArdManifest } from "../../utils/ard-manifest.js";
+import type { OkfBundleConfigEntry } from "../../subsystems/okf/types.js";
 
 export interface McpRouteOptions {
   mcpServer?: McpServer;
@@ -25,6 +27,8 @@ export interface McpRouteOptions {
   token?: string;
   allowedOrigins?: Set<string>;
   corsMode?: "localhost" | "private" | "all";
+  workspaceDir?: string;
+  okfBundles?: OkfBundleConfigEntry[];
 }
 
 export function registerMcpRoutes(
@@ -45,6 +49,15 @@ export function registerMcpRoutes(
     registerBuiltInTools(mcpServer, controlPlane);
     const relay = createClientToolRelay(controlPlane);
     relay.attachToServer(mcpServer);
+  }
+
+  // Expose workspace OKF knowledge bundles as okf:// MCP resources
+  if (options.workspaceDir) {
+    mcpServer.addResourceProvider(
+      createOkfResourceProvider(options.workspaceDir, {
+        extraBundles: options.okfBundles,
+      }),
+    );
   }
 
   function validateToken(providedToken?: string | null): boolean {
@@ -350,7 +363,7 @@ export function registerMcpRoutes(
             name: "shadow-claw",
             description: "ShadowClaw Multi-Runtime AI Assistant MCP Server",
             endpoint: `${origin}/mcp`,
-            capabilities: ["tools", "extensions"],
+            capabilities: ["tools", "resources", "extensions"],
             card: `${origin}/.well-known/mcp.json`,
           },
         ],

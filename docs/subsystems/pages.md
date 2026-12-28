@@ -10,7 +10,7 @@ ShadowClaw includes a Pages sidebar for organizing and viewing workspace content
 
 Links and images in pages resolve relative to the workspace. The page state persists across sessions, and the top item in the page list serves as the default page when selecting root Pages.
 
-Markdown pages can optionally surface YAML frontmatter as a visible metadata block before the rendered content. HTML previews use a configurable iframe host allowlist so embedded content stays constrained to trusted hosts.
+Markdown pages can optionally surface YAML frontmatter as a visible metadata block before the rendered content. Pages carrying OKF v0.3 frontmatter (`type` or `okf_version`) also display compact trust and freshness badges (`.okf-badges`: version, type, status, verification/source counts, and staleness indicators) rendered via DOM APIs (`src/components/shadow-claw-pages/utils/render-okf-badges.ts`). HTML previews use a configurable iframe host allowlist so embedded content stays constrained to trusted hosts.
 
 ---
 

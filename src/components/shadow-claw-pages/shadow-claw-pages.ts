@@ -88,6 +88,7 @@ import { readImageAsDataUrl } from "./utils/read-image-as-data-url.js";
 import { removePreviewIframe } from "./utils/remove-preview-iframe.js";
 import { requestConfirmation } from "./utils/request-confirmation.js";
 import { resolveFrontmatterToggle } from "./utils/resolve-frontmatter-toggle.js";
+import { renderOkfBadgesElement } from "./utils/render-okf-badges.js";
 import { resolveMarkdownImages } from "./utils/resolve-markdown-images.js";
 import { resolveWorkspaceLinkPath } from "./utils/resolve-workspace-link-path.js";
 import { rewriteWorkspacePreviewHtml } from "./utils/rewrite-workspace-preview-html.js";
@@ -2286,6 +2287,11 @@ export class ShadowClawPages extends ShadowClawElement {
         }
 
         setSanitizedHtml(rendered, resolvedHtml, previewSanitizeOptions);
+        rendered.querySelector(".okf-badges")?.remove();
+        const okfBadges = renderOkfBadgesElement(parsedFrontmatter?.data);
+        if (okfBadges) {
+          rendered.prepend(okfBadges);
+        }
         await this.resolveMarkdownImages(
           rendered,
           selectedPage.groupId,

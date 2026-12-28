@@ -193,6 +193,11 @@ The host client fulfills the request by calling `tools/call` with `inputResponse
 - **Tool Result Linkage:** `tools/call` preserves custom `_meta["org.a2ui/ui"]` entries and `EmbeddedResource` blocks (`{ type: "resource", resource: { uri, mimeType: "application/a2ui+json", text } }`).
 - **Renderer Event Tools:** `registerA2UIActionTools(handler)` registers `a2ui_action` and `a2ui_error` tools that validate incoming A2UI v1.0 renderer-to-agent payloads and forward them to the host handler.
 
+### OKF Workspace Knowledge Resources (`okf://`)
+
+- **Dynamic Resource Providers:** `McpServer` supports `registerResource()`, `setResourceProvider()`, and `addResourceProvider()` (plus `resourceProvider` / `resourceProviders` constructor options) so dynamic resources merge with static entries in URI-sorted order during `resources/list` and resolve cleanly during `resources/read`.
+- **Workspace OKF Bundles:** Both the Express HTTP server (`registerMcpRoutes` with `workspaceDir`) and the CLI MCP engine (`shadow-claw mcp`) expose `.agents/knowledge/` (and opt-in root bundles whose `index.md` declares `okf_version`) via `createOkfResourceProvider()` (`src/server/mcp/okf-resources.ts`) under `okf://<bundleId>/<conceptId>` plus `index.md` / `log.md` (`mimeType: "text/markdown"`). See [docs/subsystems/okf.md](okf.md).
+
 ---
 
 ## Built-in Tools Reference

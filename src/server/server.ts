@@ -102,6 +102,7 @@ export async function startServer(
     token: config.controlToken,
     allowedOrigins: config.allowedOrigins,
     corsMode: config.corsMode,
+    workspaceDir: config.rootPath,
   });
 
   if (config.a2aEnabled) {

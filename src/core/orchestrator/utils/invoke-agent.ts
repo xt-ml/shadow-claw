@@ -34,6 +34,8 @@ import { ulid } from "../../../utils/ulid.js";
 import { buildSystemPrompt } from "../../../worker/utils/system-prompt.js";
 import { discoverSkills } from "../../../subsystems/skills/discover-skills.js";
 import { activate_skill } from "../../../subsystems/skills/tool.js";
+import { discoverOkfBundles } from "../../../subsystems/okf/discover-okf.js";
+import { okf_list, okf_read } from "../../../subsystems/okf/tools.js";
 import { loadDeclarativeTools } from "../../../subsystems/tools/declarative.js";
 
 import { compactContext } from "./compact-context.js";
@@ -164,11 +166,22 @@ export async function invokeAgent(
       );
   const toolsWithDeclarative = [...configuredTools, ...declarativeTools];
   const skillDiscovery = await discoverSkills(db, executionGroupId);
-  const activeTools =
+  let activeTools =
     skillDiscovery.skills.length > 0 &&
     !toolsWithDeclarative.some((tool) => tool.name === activate_skill.name)
       ? [...toolsWithDeclarative, activate_skill]
       : toolsWithDeclarative;
+  const okfDiscovery = await discoverOkfBundles(db, executionGroupId).catch(
+    () => ({ bundles: [], diagnostics: [] }),
+  );
+  if (okfDiscovery.bundles.length > 0) {
+    if (!activeTools.some((tool) => tool.name === okf_list.name)) {
+      activeTools = [...activeTools, okf_list];
+    }
+    if (!activeTools.some((tool) => tool.name === okf_read.name)) {
+      activeTools = [...activeTools, okf_read];
+    }
+  }
 
   const subagentModelSelectionMode =
     group?.subagentModelSelectionMode === "manual" ? "manual" : "automatic";
@@ -192,6 +205,7 @@ export async function invokeAgent(
     peerState,
     skillDiscovery.skills,
     { groupId },
+    okfDiscovery.bundles,
   );
 
   // Build conversation context with dynamic token-aware windowing

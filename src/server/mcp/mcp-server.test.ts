@@ -576,4 +576,212 @@ describe("McpServer", () => {
       expect(receivedEvents).toHaveLength(2);
     });
   });
+
+  describe("dynamic resource providers", () => {
+    it("registers generic static resources via registerResource()", async () => {
+      const server = createServer();
+      (server as any).registerResource(
+        {
+          uri: "okf://static/guide",
+          name: "Static Guide",
+          description: "A static resource",
+          mimeType: "text/markdown",
+        },
+        {
+          uri: "okf://static/guide",
+          mimeType: "text/markdown",
+          text: "# Guide",
+        },
+      );
+
+      const listRes = await server.handleRequest({
+        jsonrpc: "2.0",
+        id: "r1",
+        method: "resources/list",
+      });
+      expect((listRes as any).result.resources).toEqual([
+        expect.objectContaining({
+          uri: "okf://static/guide",
+          name: "Static Guide",
+          mimeType: "text/markdown",
+        }),
+      ]);
+
+      const readRes = await server.handleRequest({
+        jsonrpc: "2.0",
+        id: "r2",
+        method: "resources/read",
+        params: { uri: "okf://static/guide" },
+      });
+      expect((readRes as any).result.contents[0].text).toBe("# Guide");
+    });
+
+    it("merges dynamic providers in sorted URI order and deduplicates with static winning", async () => {
+      const providerA = {
+        listResources: async () => [
+          {
+            uri: "okf://default/zeta",
+            name: "Zeta",
+            mimeType: "text/markdown",
+          },
+          {
+            uri: "okf://default/shared",
+            name: "Dynamic Shared",
+            mimeType: "text/markdown",
+          },
+        ],
+        readResource: async (uri: string) =>
+          uri === "okf://default/zeta"
+            ? { uri, mimeType: "text/markdown", text: "zeta content" }
+            : uri === "okf://default/shared"
+              ? { uri, mimeType: "text/markdown", text: "dynamic shared" }
+              : null,
+      };
+      const providerB = {
+        listResources: async () => [
+          {
+            uri: "okf://default/alpha",
+            name: "Alpha",
+            mimeType: "text/markdown",
+          },
+        ],
+        readResource: async (uri: string) =>
+          uri === "okf://default/alpha"
+            ? { uri, mimeType: "text/markdown", text: "alpha content" }
+            : null,
+      };
+
+      const server = new McpServer({
+        name: "dyn-res-server",
+        resourceProvider: providerA,
+      } as any);
+      (server as any).addResourceProvider(providerB);
+      (server as any).registerResource(
+        {
+          uri: "okf://default/shared",
+          name: "Static Shared",
+          mimeType: "text/markdown",
+        },
+        {
+          uri: "okf://default/shared",
+          mimeType: "text/markdown",
+          text: "static shared",
+        },
+      );
+
+      const listRes = await server.handleRequest({
+        jsonrpc: "2.0",
+        id: "r3",
+        method: "resources/list",
+      });
+      const resources = (listRes as any).result.resources;
+      expect(resources.map((r: any) => r.uri)).toEqual([
+        "okf://default/alpha",
+        "okf://default/shared",
+        "okf://default/zeta",
+      ]);
+      expect(resources[1].name).toBe("Static Shared");
+
+      // Static wins on read
+      const sharedRead = await server.handleRequest({
+        jsonrpc: "2.0",
+        id: "r4",
+        method: "resources/read",
+        params: { uri: "okf://default/shared" },
+      });
+      expect((sharedRead as any).result.contents[0].text).toBe("static shared");
+
+      // Falls back to dynamic provider
+      const alphaRead = await server.handleRequest({
+        jsonrpc: "2.0",
+        id: "r5",
+        method: "resources/read",
+        params: { uri: "okf://default/alpha" },
+      });
+      expect((alphaRead as any).result.contents[0].text).toBe("alpha content");
+
+      // setResourceProvider replaces dynamic providers
+      (server as any).setResourceProvider(providerB);
+      const replacedList = await server.handleRequest({
+        jsonrpc: "2.0",
+        id: "r6",
+        method: "resources/list",
+      });
+      expect(
+        (replacedList as any).result.resources.map((r: any) => r.uri),
+      ).toEqual(["okf://default/alpha", "okf://default/shared"]);
+    });
+
+    it("returns InvalidParams when uri is missing or not found", async () => {
+      const server = createServer();
+      const missingRes = await server.handleRequest({
+        jsonrpc: "2.0",
+        id: "r7",
+        method: "resources/read",
+        params: {},
+      });
+      expect((missingRes as any).error.code).toBe(
+        MCP_ERROR_CODES.InvalidParams,
+      );
+
+      const unknownRes = await server.handleRequest({
+        jsonrpc: "2.0",
+        id: "r8",
+        method: "resources/read",
+        params: { uri: "okf://default/missing" },
+      });
+      expect((unknownRes as any).error.code).toBe(
+        MCP_ERROR_CODES.InvalidParams,
+      );
+    });
+
+    it("warns and continues when a dynamic resource provider throws", async () => {
+      const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+      const failingProvider = {
+        listResources: async () => {
+          throw new Error("list boom");
+        },
+        readResource: async () => {
+          throw new Error("read boom");
+        },
+      };
+      const healthyProvider = {
+        listResources: async () => [
+          {
+            uri: "okf://default/ok",
+            name: "OK",
+            mimeType: "text/markdown",
+          },
+        ],
+        readResource: async (uri: string) =>
+          uri === "okf://default/ok"
+            ? { uri, mimeType: "text/markdown", text: "healthy" }
+            : null,
+      };
+
+      const server = new McpServer({
+        name: "resilient-server",
+        resourceProviders: [failingProvider, healthyProvider],
+      } as any);
+
+      const listRes = await server.handleRequest({
+        jsonrpc: "2.0",
+        id: "r9",
+        method: "resources/list",
+      });
+      expect((listRes as any).result.resources.map((r: any) => r.uri)).toEqual([
+        "okf://default/ok",
+      ]);
+
+      const readRes = await server.handleRequest({
+        jsonrpc: "2.0",
+        id: "r10",
+        method: "resources/read",
+        params: { uri: "okf://default/ok" },
+      });
+      expect((readRes as any).result.contents[0].text).toBe("healthy");
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+      warnSpy.mockRestore();
+    });
+  });
 });

@@ -291,4 +291,61 @@ describe("buildSystemPrompt", () => {
       expect(prompt).not.toContain("- **create_room**:");
     });
   });
+
+  describe("OKF knowledge bundles", () => {
+    it("includes OKF strategy line when okf_list or okf_read is enabled", () => {
+      const prompt = buildSystemPrompt("TestBot", "", [
+        {
+          name: "okf_list",
+          description: "List OKF concepts.",
+          input_schema: { type: "object", properties: {} },
+        },
+      ]);
+      expect(prompt).toContain("okf_list to search/filter workspace OKF");
+    });
+
+    it("appends compact OKF bundle summary when bundles are provided", () => {
+      const prompt = buildSystemPrompt(
+        "TestBot",
+        "",
+        [],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        [
+          {
+            id: "default",
+            rootPath: ".agents/knowledge",
+            okfVersion: "0.3",
+            title: "Project KB",
+            description: "Architecture & policies",
+            hasIndex: true,
+            hasLog: true,
+            concepts: [
+              {
+                id: "overview",
+                bundleId: "default",
+                path: ".agents/knowledge/overview.md",
+                relativePath: "overview.md",
+                type: "concept",
+                title: "Overview",
+                tags: [],
+                isStale: true,
+                frontmatter: { type: "concept" },
+                body: "# Overview",
+                links: [],
+              },
+            ],
+          },
+        ],
+      );
+      expect(prompt).toContain("## Available Knowledge Bundles (OKF)");
+      expect(prompt).toContain("**default**");
+      expect(prompt).toContain("1 concept(s)");
+      expect(prompt).toContain("1 stale");
+      expect(prompt).toContain("types: concept");
+      expect(prompt).toContain("Architecture & policies");
+    });
+  });
 });

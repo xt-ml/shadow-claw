@@ -44,11 +44,17 @@ export interface StaticToolSource {
   content: string;
 }
 
+export interface StaticKnowledgeSource {
+  displayPath: string;
+  content: string;
+}
+
 export interface StaticMainManifest {
   pages: StaticPageSource[];
   skills?: StaticSkillSource[];
   skillsPurgeId?: string;
   tools?: StaticToolSource[];
+  knowledge?: StaticKnowledgeSource[];
   preRenderedStaticPages?: Record<string, any>;
   /** One-shot purge guard. Runtime stores this in localStorage after purging;
    *  subsequent boots skip the purge until the value changes. */
@@ -408,6 +414,32 @@ export async function getStaticMainManifest(
         } catch {}
       }
 
+      // Discover inline OKF knowledge files: <script type="text/markdown" data-shadow-claw-knowledge="...">
+      const inlineKnowledgeEls = document.querySelectorAll<HTMLScriptElement>(
+        'script[type="text/markdown"][data-shadow-claw-knowledge]',
+      );
+      if (inlineKnowledgeEls.length > 0) {
+        if (!manifest) {
+          manifest = { pages: [] };
+        }
+        if (!Array.isArray(manifest.knowledge)) {
+          manifest.knowledge = [];
+        }
+        for (const el of Array.from(inlineKnowledgeEls)) {
+          const kbPath = el.getAttribute("data-shadow-claw-knowledge")?.trim();
+          if (!kbPath) continue;
+          const content = dedentLeadingWhitespace(el.textContent || "");
+          const existingIdx = manifest.knowledge.findIndex(
+            (k) => k.displayPath === kbPath,
+          );
+          if (existingIdx >= 0) {
+            manifest.knowledge[existingIdx].content = content;
+          } else {
+            manifest.knowledge.push({ displayPath: kbPath, content });
+          }
+        }
+      }
+
       // If no manifest or inline script existed, auto-discover pre-rendered DSD page
       const prerenderedEl = findPrerenderedElement();
       if (prerenderedEl) {
@@ -440,7 +472,11 @@ export async function getStaticMainManifest(
   };
   if (options.preferEmbedded !== false) {
     const embedded = parseEmbedded();
-    if (embedded && embedded.pages.length > 0) {
+    if (
+      embedded &&
+      (embedded.pages.length > 0 ||
+        (Array.isArray(embedded.knowledge) && embedded.knowledge.length > 0))
+    ) {
       return embedded;
     }
   }
@@ -963,6 +999,17 @@ export async function seedStaticMainSite(
         }
       } catch (error) {
         console.warn(`Failed to seed tool file ${toolPath}:`, error);
+      }
+    }
+
+    for (const kb of manifest.knowledge || []) {
+      const kbPath = `.agents/knowledge/${kb.displayPath}`;
+      try {
+        if (!(await groupFileExists(db, groupId, kbPath))) {
+          await writeGroupFile(db, groupId, kbPath, kb.content);
+        }
+      } catch (error) {
+        console.warn(`Failed to seed knowledge file ${kbPath}:`, error);
       }
     }
   }

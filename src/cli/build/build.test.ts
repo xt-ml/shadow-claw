@@ -125,6 +125,14 @@ describe("build without and with pages", () => {
           content: expect.stringContaining("name: skill-creator"),
         },
         {
+          displayPath: "okf/SKILL.md",
+          content: expect.stringContaining("name: okf"),
+        },
+        {
+          displayPath: "okf-author/SKILL.md",
+          content: expect.stringContaining("name: okf-author"),
+        },
+        {
           displayPath: "webvm-alpine/SKILL.md",
           content: expect.stringContaining("name: webvm-alpine"),
         },
@@ -132,7 +140,7 @@ describe("build without and with pages", () => {
     );
     expect(
       manifest.skills.filter((s: any) => s.displayPath.endsWith("SKILL.md")),
-    ).toHaveLength(3);
+    ).toHaveLength(5);
     expect(manifest.skillsPurgeId).toBe("skills-build-001");
 
     const wellKnownIndexPath = path.join(
@@ -147,7 +155,13 @@ describe("build without and with pages", () => {
       "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
     );
     expect(wellKnownIndex.skills.map((s: any) => s.name)).toEqual(
-      expect.arrayContaining(["skill-creator", "webvm-alpine", "example"]),
+      expect.arrayContaining([
+        "okf",
+        "okf-author",
+        "skill-creator",
+        "webvm-alpine",
+        "example",
+      ]),
     );
     expect(wellKnownIndex.tools.map((t: any) => t.name)).toContain("echo");
 
@@ -157,6 +171,42 @@ describe("build without and with pages", () => {
     );
     expect(builtIndexHtml).toMatch(
       /<meta\s+name="version"\s+content="\d+\.\d+\.\d+"/,
+    );
+  });
+
+  it("publishes .agents/knowledge to dist/public and seeds manifest.knowledge", async () => {
+    const knowledgeDir = path.join(tempProjectRoot, ".agents", "knowledge");
+    await mkdir(knowledgeDir, { recursive: true });
+    await writeFile(
+      path.join(knowledgeDir, "index.md"),
+      '---\nokf_version: "0.3"\ntitle: Build KB\n---\n# Build KB\n',
+      "utf8",
+    );
+    await writeFile(
+      path.join(knowledgeDir, "overview.md"),
+      "---\ntype: concept\ntitle: Overview\n---\n# Overview\n",
+      "utf8",
+    );
+
+    await runBuild();
+
+    const publishedIndex = path.join(
+      tempProjectRoot,
+      "dist/public/.agents/knowledge/index.md",
+    );
+    expect(fs.existsSync(publishedIndex)).toBe(true);
+
+    const manifest = JSON.parse(
+      await readFile(
+        path.join(tempProjectRoot, "dist/public/static-main-manifest.json"),
+        "utf8",
+      ),
+    );
+    expect(manifest.knowledge).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ displayPath: "index.md" }),
+        expect.objectContaining({ displayPath: "overview.md" }),
+      ]),
     );
   });
 

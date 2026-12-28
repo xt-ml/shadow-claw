@@ -95,6 +95,15 @@ import { executeUpdateMemory } from "../tools/workspace/update-memory.js";
 import { executeWriteFile } from "../tools/workspace/write-file.js";
 import { executeActivateSkill } from "../../subsystems/skills/activate-skill.js";
 import {
+  executeOkfAdd,
+  executeOkfCommand,
+  executeOkfIndex,
+  executeOkfInit,
+  executeOkfList,
+  executeOkfRead,
+  executeOkfValidate,
+} from "../../subsystems/okf/execute-okf-tools.js";
+import {
   executeDetectLanguage,
   executeEmbedText,
   executeProofreadText,
@@ -293,6 +302,27 @@ TOOL_HANDLERS.set("create_task", (_db, input, groupId) =>
 TOOL_HANDLERS.set("javascript", (db, input) => executeJavascript(db, input));
 TOOL_HANDLERS.set("activate_skill", (db, input, groupId) =>
   executeActivateSkill(db, input, groupId),
+);
+TOOL_HANDLERS.set("okf", (db, input, groupId) =>
+  executeOkfCommand(db, input, groupId),
+);
+TOOL_HANDLERS.set("okf_init", (db, input, groupId) =>
+  executeOkfInit(db, input, groupId),
+);
+TOOL_HANDLERS.set("okf_add", (db, input, groupId) =>
+  executeOkfAdd(db, input, groupId),
+);
+TOOL_HANDLERS.set("okf_validate", (db, input, groupId) =>
+  executeOkfValidate(db, input, groupId),
+);
+TOOL_HANDLERS.set("okf_index", (db, input, groupId) =>
+  executeOkfIndex(db, input, groupId),
+);
+TOOL_HANDLERS.set("okf_list", (db, input, groupId) =>
+  executeOkfList(db, input, groupId),
+);
+TOOL_HANDLERS.set("okf_read", (db, input, groupId) =>
+  executeOkfRead(db, input, groupId),
 );
 TOOL_HANDLERS.set("list_tasks", (db, _input, groupId) =>
   executeListTasks(db, groupId),

@@ -414,22 +414,6 @@ A localized news aggregation, automatic deduplication, and topic-centric summari
 
 All kiosk appliances run native X11 applications inside an enforced, frameless Linux WebVM kiosk with package-only provisioning, persistent VM disks, disabled runtime networking, and exposed VM/X11 WebMCP tools. Press `Ctrl+Shift+Alt+K` or visit `?kiosk=0` to exit kiosk mode.
 
-#### [xeyes](https://xt-ml.github.io/xeyes/)
-
-[![Agent Skills](https://img.shields.io/badge/Agent_Skills-Discovery-8b5cf6?style=flat)](https://xt-ml.github.io/xeyes/.well-known/agent-skills/index.json)
-
-Classic X11 `xeyes` application packaged as an enforced, frameless ShadowClaw WebVM kiosk with package-only provisioning, persistent disk storage, disabled runtime networking, and `vm_status` / `x11_*` WebMCP tools.
-
-[![xeyes kiosk screenshot](https://xt-ml.github.io/assets/screenshots/xeyes-screenshot.png)](https://xt-ml.github.io/xeyes/)
-
-#### [xcalc](https://xt-ml.github.io/xcalc/)
-
-[![Agent Skills](https://img.shields.io/badge/Agent_Skills-Discovery-8b5cf6?style=flat)](https://xt-ml.github.io/xcalc/.well-known/agent-skills/index.json)
-
-Classic X11 `xcalc` calculator packaged as an enforced, frameless ShadowClaw WebVM kiosk with package-only provisioning, persistent disk storage, disabled runtime networking, and `vm_status` / `x11_*` WebMCP tools.
-
-[![xcalc kiosk screenshot](https://xt-ml.github.io/assets/screenshots/xcalc-screenshot.png)](https://xt-ml.github.io/xcalc/)
-
 #### [LibreOffice](https://xt-ml.github.io/libreoffice/)
 
 [![Agent Skills](https://img.shields.io/badge/Agent_Skills-Discovery-8b5cf6?style=flat)](https://xt-ml.github.io/libreoffice/.well-known/agent-skills/index.json)
@@ -461,6 +445,22 @@ Native GIMP 3 raster image editor running as an X11 application in a frameless S
 Native Inkscape vector graphics editor running as an X11 application in a frameless ShadowClaw WebVM kiosk with a persistent `inkscape` disk, package-only provisioning (first start may take several minutes), disabled runtime networking, `vm_status` / `x11_*` / `terminal_*` WebMCP tools, and headless `inkscape` CLI automation (`--export-type`, `--query-*`, `--actions`, `--shell`).
 
 [![Inkscape kiosk screenshot](https://xt-ml.github.io/assets/screenshots/inkscape-screenshot.png)](https://xt-ml.github.io/inkscape/)
+
+#### [xcalc](https://xt-ml.github.io/xcalc/)
+
+[![Agent Skills](https://img.shields.io/badge/Agent_Skills-Discovery-8b5cf6?style=flat)](https://xt-ml.github.io/xcalc/.well-known/agent-skills/index.json)
+
+Classic X11 `xcalc` calculator packaged as an enforced, frameless ShadowClaw WebVM kiosk with package-only provisioning, persistent disk storage, disabled runtime networking, and `vm_status` / `x11_*` WebMCP tools.
+
+[![xcalc kiosk screenshot](https://xt-ml.github.io/assets/screenshots/xcalc-screenshot.png)](https://xt-ml.github.io/xcalc/)
+
+#### [xeyes](https://xt-ml.github.io/xeyes/)
+
+[![Agent Skills](https://img.shields.io/badge/Agent_Skills-Discovery-8b5cf6?style=flat)](https://xt-ml.github.io/xeyes/.well-known/agent-skills/index.json)
+
+Classic X11 `xeyes` application packaged as an enforced, frameless ShadowClaw WebVM kiosk with package-only provisioning, persistent disk storage, disabled runtime networking, and `vm_status` / `x11_*` WebMCP tools.
+
+[![xeyes kiosk screenshot](https://xt-ml.github.io/assets/screenshots/xeyes-screenshot.png)](https://xt-ml.github.io/xeyes/)
 
 ### Single File Mode
 

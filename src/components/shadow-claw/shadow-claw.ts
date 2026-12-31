@@ -1,6 +1,7 @@
 import type { Orchestrator } from "../../core/orchestrator/orchestrator.js";
 
 import { CONFIG_KEYS } from "../../config/config.js";
+import { effect } from "../../core/effect.js";
 import { ShadowClawDatabase, setDB } from "../../db/db.js";
 import { getConfig } from "../../db/get-config.js";
 import { parseBooleanConfig } from "../../utils/parse-boolean-config.js";
@@ -83,6 +84,13 @@ import type {
 } from "../../subsystems/worker/types.js";
 import type { AppDialogOptions } from "../../ui/types.js";
 import type { ShadowClawTerminal } from "../shadow-claw-terminal/shadow-claw-terminal.js";
+import "../shadow-claw-call-stage/shadow-claw-call-stage.js";
+import type { ShadowClawCallStage } from "../shadow-claw-call-stage/shadow-claw-call-stage.js";
+import {
+  getPeerMediaManager,
+  type PeerMediaManager,
+} from "../../subsystems/channels/peer-media.js";
+import { CallAlertController } from "../../subsystems/notifications/call-alerts.js";
 import type { ProviderHelpType } from "../types.js";
 
 import ShadowClawElement, { defineElement } from "../shadow-claw-element.js";
@@ -130,6 +138,9 @@ export class ShadowClaw extends ShadowClawElement {
   };
 
   vmStatusCleanup: (() => void) | null = null;
+  private _callManager: PeerMediaManager | null = null;
+  private _callAlerts: CallAlertController | null = null;
+  private _callStageEffectCleanup: (() => void) | null = null;
   vmAudioCleanup: (() => void) | null = null;
   vmUsbCleanup: (() => void) | null = null;
   vmBluetoothCleanup: (() => void) | null = null;
@@ -190,6 +201,7 @@ export class ShadowClaw extends ShadowClawElement {
       await yieldToMain();
 
       await this.render();
+      this.bindCallStageEvents();
       await yieldToMain();
 
       // Ensure initial route state matches persisted store state even when prerender
@@ -253,6 +265,19 @@ export class ShadowClaw extends ShadowClawElement {
         (typeof window !== "undefined" && window.location?.href
           ? new URL(window.location.href)
           : null);
+
+      if (currentUrl?.searchParams?.has("join")) {
+        const { processJoinQueryParam } =
+          await import("./utils/process-join-query-param.js");
+        await processJoinQueryParam(
+          window,
+          this.shadowRoot,
+          this,
+          this.db,
+          this.orchestrator,
+          orchestratorStore,
+        );
+      }
 
       if (currentUrl?.searchParams?.has("peer")) {
         const { processPeerQueryParam } =
@@ -386,6 +411,11 @@ export class ShadowClaw extends ShadowClawElement {
       this.kioskCleanup = null;
     }
 
+    if (this._callAlerts) {
+      this._callAlerts.dispose();
+      this._callAlerts = null;
+    }
+
     if (this.vmAudioCleanup) {
       this.vmAudioCleanup();
       this.vmAudioCleanup = null;
@@ -417,6 +447,14 @@ export class ShadowClaw extends ShadowClawElement {
     }
 
     document.removeEventListener("shadow-claw-navigate", this.shadowClawNav);
+    document.removeEventListener(
+      "shadow-claw-call-start",
+      this.handleCallStartEvent,
+    );
+    if (this._callStageEffectCleanup) {
+      this._callStageEffectCleanup();
+      this._callStageEffectCleanup = null;
+    }
 
     if (this.popstateListener) {
       window.removeEventListener("popstate", this.popstateListener);
@@ -928,6 +966,169 @@ export class ShadowClaw extends ShadowClawElement {
 
   async requestDialog(options: AppDialogOptions): Promise<boolean> {
     return requestDialog(document, this.shadowRoot, options);
+  }
+
+  private ensureCallManager(): PeerMediaManager | null {
+    const peerChannel = this.orchestrator?.peerjs;
+    if (!peerChannel) {
+      return null;
+    }
+    if (
+      this._callManager &&
+      (this._callManager as any)._boundPeerChannel === peerChannel
+    ) {
+      return this._callManager;
+    }
+
+    const mgr = getPeerMediaManager({
+      transport: {
+        get localPeerId() {
+          return peerChannel.myPeerId || "";
+        },
+        sendNotification: (peerId, method, params) =>
+          peerChannel.sendCallNotification(peerId, method, params),
+        callPeer: (peerId, stream, metadata) =>
+          peerChannel.callPeerMedia(peerId, stream, metadata),
+      },
+    });
+    if (!mgr) {
+      return null;
+    }
+    (mgr as any)._boundPeerChannel = peerChannel;
+    this._callManager = mgr;
+    this._callAlerts ??= new CallAlertController();
+    (this.orchestrator as any).peerMedia = mgr;
+
+    peerChannel.setCallNotificationHandler?.((from, method, params) => {
+      mgr.handleCallNotification(from, method, params);
+      this.syncCallStageSnapshot(mgr.getSnapshot());
+    });
+    peerChannel.setIncomingMediaCallHandler?.((call) => {
+      mgr.handleIncomingMediaConnection(call);
+      this.syncCallStageSnapshot(mgr.getSnapshot());
+    });
+
+    this._callStageEffectCleanup?.();
+    this._callStageEffectCleanup = effect(() => {
+      this.syncCallStageSnapshot(mgr.stateSignal.get());
+    });
+
+    return mgr;
+  }
+
+  private handleCallStartEvent = async (event: Event) => {
+    const detail = (event as CustomEvent).detail as {
+      groupId?: string;
+      kind?: "audio" | "video" | "screen";
+    };
+    const groupId = detail?.groupId || orchestratorStore.activeGroupId;
+    const kind = detail?.kind || "audio";
+    const peerChannel = this.orchestrator?.peerjs;
+    if (!peerChannel || !groupId) {
+      return;
+    }
+
+    const mgr = this.ensureCallManager();
+    if (!mgr) {
+      return;
+    }
+
+    let targetPeerIds: string[] = [];
+    if (groupId.startsWith("peer:")) {
+      targetPeerIds = [groupId.slice("peer:".length)];
+    } else if (groupId.startsWith("room:")) {
+      const roomId = groupId.slice("room:".length);
+      const members =
+        this.orchestrator.roomManager
+          ?.get?.(roomId)
+          ?.members?.map((m) => m.peerId)
+          .filter((id) => id && id !== peerChannel.myPeerId) ?? [];
+      targetPeerIds =
+        members.length > 0
+          ? members
+          : (peerChannel.connectedPeersSignal?.get?.() ?? []);
+    } else {
+      targetPeerIds = peerChannel.connectedPeersSignal?.get?.() ?? [];
+    }
+    if (targetPeerIds.length === 0) {
+      return;
+    }
+
+    await mgr.initiateCall({ scope: groupId, targetPeerIds, kind });
+  };
+
+  private bindCallStageEvents(): void {
+    document.addEventListener(
+      "shadow-claw-call-start",
+      this.handleCallStartEvent,
+    );
+    this.ensureCallManager();
+    const stage = this.shadowRoot?.querySelector(
+      "shadow-claw-call-stage",
+    ) as ShadowClawCallStage | null;
+    if (!stage || (stage as any)._callStageBound) {
+      return;
+    }
+    (stage as any)._callStageBound = true;
+
+    const getMgr = () => this.ensureCallManager() ?? getPeerMediaManager();
+
+    stage.addEventListener("call-accept", async (e) => {
+      const { callId, kind } = (e as CustomEvent).detail;
+      const mgr = getMgr();
+      if (!mgr || mgr.getSnapshot().status === "idle") return;
+      await mgr.acceptCall(callId, kind);
+    });
+    stage.addEventListener("call-decline", (e) => {
+      const { callId } = (e as CustomEvent).detail;
+      const mgr = getMgr();
+      if (!mgr || mgr.getSnapshot().status === "idle") return;
+      mgr.declineCall(callId);
+    });
+    stage.addEventListener("call-toggle-audio", () => {
+      const mgr = getMgr();
+      if (!mgr || mgr.getSnapshot().status === "idle") return;
+      mgr.toggleAudioMute();
+    });
+    stage.addEventListener("call-toggle-video", () => {
+      const mgr = getMgr();
+      if (!mgr || mgr.getSnapshot().status === "idle") return;
+      mgr.toggleVideoMute();
+    });
+    stage.addEventListener("call-toggle-screen", async () => {
+      const mgr = getMgr();
+      if (!mgr || mgr.getSnapshot().status === "idle") return;
+      if (mgr.getSnapshot().screenSharing) {
+        mgr.stopScreenShare();
+      } else {
+        await mgr.startScreenShare();
+      }
+    });
+    stage.addEventListener("call-toggle-remote-audio", () => {
+      const mgr = getMgr();
+      if (!mgr || mgr.getSnapshot().status === "idle") return;
+      mgr.setRemoteAudioMuted(!mgr.getSnapshot().remoteAudioMuted);
+    });
+    stage.addEventListener("call-hangup", () => {
+      const mgr = getMgr();
+      if (!mgr || mgr.getSnapshot().status === "idle") return;
+      mgr.hangup();
+    });
+  }
+
+  private syncCallStageSnapshot(
+    snapshot: ReturnType<
+      NonNullable<ReturnType<typeof getPeerMediaManager>>["getSnapshot"]
+    >,
+  ): void {
+    this._callAlerts ??= new CallAlertController();
+    this._callAlerts.handleSnapshot(snapshot);
+    const stage = this.shadowRoot?.querySelector(
+      "shadow-claw-call-stage",
+    ) as ShadowClawCallStage | null;
+    if (stage) {
+      stage.snapshot = snapshot;
+    }
   }
 }
 

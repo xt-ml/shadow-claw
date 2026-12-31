@@ -1,0 +1,127 @@
+<template>
+  <dialog
+    class="call-stage"
+    popover="manual"
+    data-mode="normal"
+    aria-label="Voice and video call"
+  >
+    <div class="call-stage__chrome">
+      <div class="call-stage__title-group">
+        <span class="call-stage__title">Call</span>
+        <span class="call-stage__agent-badge" hidden>Agent in call</span>
+      </div>
+      <div class="call-stage__window-controls">
+        <button
+          type="button"
+          class="call-stage__icon-btn"
+          data-action="minimize"
+          title="Minimize call"
+          aria-label="Minimize call"
+        ></button>
+        <button
+          type="button"
+          class="call-stage__icon-btn"
+          data-action="maximize"
+          title="Maximize call"
+          aria-label="Maximize call"
+        ></button>
+        <button
+          type="button"
+          class="call-stage__icon-btn"
+          data-action="fullscreen"
+          title="Toggle fullscreen"
+          aria-label="Toggle fullscreen"
+        ></button>
+        <button
+          type="button"
+          class="call-stage__icon-btn call-stage__icon-btn--close"
+          data-action="close"
+          title="End call"
+          aria-label="End call"
+        ></button>
+      </div>
+    </div>
+
+    <div class="call-stage__status" role="status" aria-live="polite"></div>
+
+    <div class="call-stage__incoming" role="alert" hidden>
+      <p class="call-stage__incoming-text"></p>
+      <div class="call-stage__incoming-actions">
+        <button
+          type="button"
+          class="call-stage__btn call-stage__btn--primary"
+          data-action="accept-audio"
+        >
+          Accept (Audio)
+        </button>
+        <button
+          type="button"
+          class="call-stage__btn call-stage__btn--primary"
+          data-action="accept-video"
+        >
+          Accept (Video)
+        </button>
+        <button
+          type="button"
+          class="call-stage__btn call-stage__btn--danger"
+          data-action="decline"
+        >
+          Decline
+        </button>
+      </div>
+    </div>
+
+    <div class="call-stage__body">
+      <div class="call-stage__grid"></div>
+      <video
+        class="call-stage__local-pip"
+        autoplay
+        muted
+        playsinline
+        hidden
+      ></video>
+    </div>
+
+    <div class="call-stage__controls">
+      <button
+        type="button"
+        class="call-stage__btn"
+        data-action="toggle-audio"
+        aria-pressed="false"
+      >
+        Mic
+      </button>
+      <button
+        type="button"
+        class="call-stage__btn"
+        data-action="toggle-video"
+        aria-pressed="true"
+      >
+        Camera
+      </button>
+      <button
+        type="button"
+        class="call-stage__btn"
+        data-action="toggle-screen"
+        aria-pressed="false"
+      >
+        Share Screen
+      </button>
+      <button
+        type="button"
+        class="call-stage__btn"
+        data-action="toggle-remote-audio"
+        aria-pressed="false"
+      >
+        Speaker
+      </button>
+      <button
+        type="button"
+        class="call-stage__btn call-stage__btn--danger"
+        data-action="hangup"
+      >
+        End Call
+      </button>
+    </div>
+  </dialog>
+</template>

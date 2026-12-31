@@ -1,8 +1,33 @@
-import { CONFIG_KEYS } from "../../config/config.js";
+import { CONFIG_KEYS, DEFAULT_GROUP_ID } from "../../config/config.js";
 import { effect } from "../../core/effect.js";
+import { configurePeerJs } from "../../core/orchestrator/utils/configure-peer-js.js";
+import {
+  getPeerJsConfig,
+  setChannelEnabled,
+} from "../../core/orchestrator/utils/operations/channel.js";
 import { getDb } from "../../db/db.js";
 import { getConfig } from "../../db/get-config.js";
+import {
+  createSharedFolderRecord,
+  deleteSharedFolder,
+  getSharedFolder,
+  getSharedFolders,
+  setSharedFolderConnected,
+  upsertSharedFolder,
+  type SharedFolderConflictPolicy,
+} from "../../db/shared-folders.js";
+import { getOrCreateBrowserPeerIdentity } from "../../security/peer-identity.js";
+import {
+  computePeerInviteKeyId,
+  derivePeerSessionKey,
+  roomKeyToSecretString,
+} from "../../security/room-crypto.js";
 import { isTruthyConfigValue } from "../../utils/parse-boolean-config.js";
+import {
+  buildPeerInviteUrl,
+  generateInviteSecret,
+  type PeerInviteBundle,
+} from "../../utils/peer-invite.js";
 
 import { setSanitizedHtml } from "../../security/trusted-types.js";
 import { copyGroupEntry } from "../../storage/copy-group-entry.js";
@@ -32,6 +57,8 @@ import "../common/shadow-claw-empty-state/shadow-claw-empty-state.js";
 import "../common/shadow-claw-page-header-action-button/shadow-claw-page-header-action-button.js";
 import "../shadow-claw-dialog/shadow-claw-dialog.js";
 import "../shadow-claw-page-header/shadow-claw-page-header.js";
+import "./shadow-claw-shared-folders-panel.js";
+import type { ShadowClawSharedFoldersPanel } from "./shadow-claw-shared-folders-panel.js";
 
 import type { ShadowClawDatabase } from "../../db/types.js";
 
@@ -128,6 +155,22 @@ export class ShadowClawFiles extends ShadowClawElement {
     );
 
     this.updateSyncButtonsVisibility();
+    this.setupSharedFoldersPanel(db);
+    void this.refreshSharedFoldersPanel(db);
+
+    const sharedFoldersChangedListener = () => {
+      void this.refreshSharedFoldersPanel(db);
+    };
+    document.addEventListener(
+      "shadow-claw-shared-folders-changed",
+      sharedFoldersChangedListener,
+    );
+    this.addCleanup(() =>
+      document.removeEventListener(
+        "shadow-claw-shared-folders-changed",
+        sharedFoldersChangedListener,
+      ),
+    );
 
     // Refresh button
     const refreshBtn = root.querySelector(".files__refresh-btn");
@@ -773,6 +816,9 @@ export class ShadowClawFiles extends ShadowClawElement {
         !isDir && isPeerOrRoom
           ? `<button type="button" class="files__action-btn files__send-peer" title="${escapeHtml(peerActionTitle)}" aria-label="${escapeHtml(peerActionTitle)} ${escapeHtml(name)}">📡</button>`
           : "";
+      const shareFolderActionHtml = isDir
+        ? `<button type="button" class="files__action-btn files__share-folder" title="Share synced folder" aria-label="Share synced folder ${escapeHtml(name)}">🔗</button>`
+        : "";
 
       const actionsContainer = document.createElement("div");
       actionsContainer.className = "files__actions";
@@ -787,6 +833,7 @@ export class ShadowClawFiles extends ShadowClawElement {
         ${pageActionHtml}
         <button type="button" class="files__action-btn files__download" title="${escapeHtml(downloadTitle)}" aria-label="${escapeHtml(downloadTitle)} ${escapeHtml(name)}">📥</button>
         ${peerActionHtml}
+        ${shareFolderActionHtml}
         <button type="button" class="files__action-btn files__rename" title="Rename" aria-label="Rename ${escapeHtml(name)}">✏️</button>
         <button type="button" class="files__action-btn files__action-btn--delete files__delete" title="Delete" aria-label="Delete ${escapeHtml(name)}">🗑️</button>`,
       );
@@ -959,6 +1006,18 @@ export class ShadowClawFiles extends ShadowClawElement {
         });
       }
 
+      // Share synced folder button (directories only)
+      const shareFolderBtn = item.querySelector(".files__share-folder");
+      if (shareFolderBtn) {
+        shareFolderBtn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          item.classList.remove("show-actions");
+          const itemPath =
+            currentPath === "." ? name : `${currentPath}/${name}`;
+          await this.handleShareFolder(db, itemPath, name);
+        });
+      }
+
       const renameBtn = item.querySelector(".files__rename");
       if (renameBtn) {
         renameBtn.addEventListener("click", (e) => {
@@ -1013,6 +1072,12 @@ export class ShadowClawFiles extends ShadowClawElement {
 
             orchestratorStore.syncHostWorkspaceToVM?.(
               orchestratorStore.activeGroupId,
+            );
+            (
+              orchestratorStore.orchestrator as any
+            )?.folderSync?.notifyLocalChange?.(
+              orchestratorStore.activeGroupId,
+              itemPath,
             );
             await orchestratorStore.loadFiles(db);
 
@@ -1249,6 +1314,10 @@ export class ShadowClawFiles extends ShadowClawElement {
       orchestratorStore.syncHostWorkspaceToVM?.(
         orchestratorStore.activeGroupId,
       );
+      (orchestratorStore.orchestrator as any)?.folderSync?.notifyLocalChange?.(
+        orchestratorStore.activeGroupId,
+        filePath,
+      );
       await orchestratorStore.loadFiles(db);
 
       showSuccess(`Created ${itemType}: ${fileName}`, 3000);
@@ -1403,8 +1472,15 @@ export class ShadowClawFiles extends ShadowClawElement {
       }
 
       orchestratorStore.syncHostWorkspaceToVM?.(targetGroupId);
+      (orchestratorStore.orchestrator as any)?.folderSync?.notifyLocalChange?.(
+        targetGroupId,
+        targetPath,
+      );
       if (clipboard.type === "cut" && sourceGroupId !== targetGroupId) {
         orchestratorStore.syncHostWorkspaceToVM?.(sourceGroupId);
+        (
+          orchestratorStore.orchestrator as any
+        )?.folderSync?.notifyLocalChange?.(sourceGroupId, sourcePath);
       }
       await orchestratorStore.loadFiles(db);
 
@@ -1472,6 +1548,10 @@ export class ShadowClawFiles extends ShadowClawElement {
 
       orchestratorStore.syncHostWorkspaceToVM?.(
         orchestratorStore.activeGroupId,
+      );
+      (orchestratorStore.orchestrator as any)?.folderSync?.notifyLocalChange?.(
+        orchestratorStore.activeGroupId,
+        this._pendingRenamePath,
       );
       await orchestratorStore.loadFiles(db);
 
@@ -1809,6 +1889,12 @@ export class ShadowClawFiles extends ShadowClawElement {
       // Reload files
       if (uploadedCount > 0) {
         orchestratorStore.syncHostWorkspaceToVM?.(groupId);
+        (
+          orchestratorStore.orchestrator as any
+        )?.folderSync?.notifyLocalChange?.(
+          groupId,
+          currentPath === "." ? "" : currentPath,
+        );
       }
       await orchestratorStore.loadFiles(db);
 
@@ -1826,6 +1912,422 @@ export class ShadowClawFiles extends ShadowClawElement {
       console.error("Upload error:", err);
     } finally {
       filesUiStore.resetUpload();
+    }
+  }
+
+  private setupSharedFoldersPanel(db: ShadowClawDatabase): void {
+    const panel = this.shadowRoot?.querySelector(
+      ".files__shared-folders",
+    ) as ShadowClawSharedFoldersPanel | null;
+    if (!panel) {
+      return;
+    }
+
+    panel.addEventListener("shared-folder-toggle-connect", async (event) => {
+      const { folderId, connected } = (event as CustomEvent).detail as {
+        folderId: string;
+        connected: boolean;
+      };
+      const folderSync = (orchestratorStore.orchestrator as any)?.folderSync;
+      const existing = await getSharedFolder(db, folderId);
+      let updated = existing;
+      if (folderSync && existing) {
+        folderSync.registerFolder?.(existing);
+        if (connected) {
+          updated = (await folderSync.connect?.(folderId)) ?? existing;
+          void folderSync.syncFolder?.(folderId);
+        } else {
+          updated = (await folderSync.disconnect?.(folderId)) ?? existing;
+        }
+      } else {
+        updated = await setSharedFolderConnected(db, folderId, connected);
+      }
+      await this.refreshSharedFoldersPanel(db);
+      if (updated) {
+        showSuccess(
+          `${connected ? "Connected" : "Disconnected"} "${updated.name}"`,
+          2500,
+        );
+      }
+    });
+
+    panel.addEventListener("shared-folder-sync", async (event) => {
+      const { folderId } = (event as CustomEvent).detail as {
+        folderId: string;
+      };
+      const folder = await getSharedFolder(db, folderId);
+      if (!folder || !folder.connected) {
+        return;
+      }
+      const folderSync = (orchestratorStore.orchestrator as any)?.folderSync;
+      if (folderSync) {
+        folderSync.registerFolder?.(folder);
+        await folderSync.syncFolder?.(folderId);
+      } else {
+        await upsertSharedFolder(db, {
+          ...folder,
+          syncState: "syncing",
+          lastSyncAt: Date.now(),
+        });
+      }
+      await this.refreshSharedFoldersPanel(db);
+      showSuccess(`Sync requested for "${folder.name}"`, 2500);
+    });
+
+    panel.addEventListener("shared-folder-share", async (event) => {
+      const { folderId } = (event as CustomEvent).detail as {
+        folderId: string;
+      };
+      const folder = await getSharedFolder(db, folderId);
+      if (!folder) {
+        return;
+      }
+      await this.handleShareFolder(db, folder.localPath, folder.name, folderId);
+    });
+
+    panel.addEventListener("shared-folder-resolve-conflict", async (event) => {
+      const { folderId, path, resolution } = (event as CustomEvent).detail as {
+        folderId: string;
+        path: string;
+        resolution: "keep-local" | "keep-remote" | "keep-both";
+      };
+      const folder = await getSharedFolder(db, folderId);
+      if (!folder) {
+        return;
+      }
+      const folderSync = (orchestratorStore.orchestrator as any)?.folderSync;
+      if (folderSync) {
+        folderSync.registerFolder?.(folder);
+        await folderSync.resolveConflict?.(folderId, path, resolution);
+      } else {
+        const remaining = folder.conflicts.filter((c) => c.path !== path);
+        await upsertSharedFolder(db, {
+          ...folder,
+          conflicts: remaining,
+          syncState: remaining.length > 0 ? "conflict" : "idle",
+        });
+      }
+      await this.refreshSharedFoldersPanel(db);
+      await orchestratorStore.loadFiles(db);
+      showSuccess(`Resolved conflict on ${path} (${resolution})`, 2500);
+    });
+
+    panel.addEventListener("shared-folder-set-policy", async (event) => {
+      const { folderId, conflictPolicy } = (event as CustomEvent).detail as {
+        folderId: string;
+        conflictPolicy: SharedFolderConflictPolicy;
+      };
+      const folder = await getSharedFolder(db, folderId);
+      if (!folder) {
+        return;
+      }
+      const folderSync = (orchestratorStore.orchestrator as any)?.folderSync;
+      if (folderSync) {
+        folderSync.registerFolder?.(folder);
+        await folderSync.setConflictPolicy?.(folderId, conflictPolicy);
+      } else {
+        await upsertSharedFolder(db, {
+          ...folder,
+          conflictPolicy,
+        });
+      }
+      await this.refreshSharedFoldersPanel(db);
+      showSuccess(`Updated conflict policy for "${folder.name}"`, 2500);
+    });
+
+    panel.addEventListener(
+      "shared-folder-load-conflict-diffs",
+      async (event) => {
+        const { folderId } = (event as CustomEvent).detail as {
+          folderId: string;
+        };
+        const folder = await getSharedFolder(db, folderId);
+        if (!folder || !folder.conflicts.length) {
+          return;
+        }
+        const folderSync = (orchestratorStore.orchestrator as any)?.folderSync;
+        const nextDiffs: Record<string, any> = { ...panel.conflictDiffs };
+        for (const conflict of folder.conflicts) {
+          const key = `${folderId}:${conflict.path}`;
+          if (folderSync?.getConflictDiff) {
+            folderSync.registerFolder?.(folder);
+            const snap = await folderSync.getConflictDiff(
+              folderId,
+              conflict.path,
+            );
+            if (snap) {
+              nextDiffs[key] = snap;
+              continue;
+            }
+          }
+          nextDiffs[key] = {
+            path: conflict.path,
+            conflictCopyPath: conflict.conflictCopyPath,
+            localSha256: conflict.localSha256,
+            remoteSha256: conflict.remoteSha256,
+            status: "unavailable",
+          };
+        }
+        panel.conflictDiffs = nextDiffs;
+      },
+    );
+
+    panel.addEventListener("shared-folder-open", async (event) => {
+      const { localPath } = (event as CustomEvent).detail as {
+        localPath: string;
+      };
+      if (localPath) {
+        if (typeof orchestratorStore.setCurrentPath === "function") {
+          await orchestratorStore.setCurrentPath(db, localPath);
+        } else {
+          await orchestratorStore.navigateIntoFolder(db, localPath);
+        }
+      }
+    });
+
+    panel.addEventListener("shared-folder-unshare", async (event) => {
+      const { folderId } = (event as CustomEvent).detail as {
+        folderId: string;
+      };
+      const folder = await getSharedFolder(db, folderId);
+      if (!folder) {
+        return;
+      }
+
+      const confirmed = await this.requestConfirmation({
+        title: "Unshare Folder",
+        message: `Stop sharing "${folder.name}" (${folder.localPath})? Syncing will stop and it will be removed from Shared Folders. Your local files will not be deleted.`,
+        confirmLabel: "Unshare",
+        cancelLabel: "Cancel",
+      });
+      if (!confirmed) {
+        return;
+      }
+
+      const folderSync = (orchestratorStore.orchestrator as any)?.folderSync;
+      if (folderSync) {
+        folderSync.registerFolder?.(folder);
+        await folderSync.unshare?.(folderId);
+      }
+      const removed = await deleteSharedFolder(db, folderId);
+      if (!removed && !folderSync) {
+        return;
+      }
+
+      await this.refreshSharedFoldersPanel(db);
+      panel.announce(`Unshared ${folder.name}. Local files were kept.`);
+      document.dispatchEvent(
+        new CustomEvent("shadow-claw-shared-folders-changed", {
+          detail: { folderId, removed: true },
+          bubbles: true,
+          composed: true,
+        }),
+      );
+      showSuccess(`Unshared "${folder.name}" — local files kept`, 3000);
+    });
+  }
+
+  private async refreshSharedFoldersPanel(
+    db: ShadowClawDatabase,
+  ): Promise<void> {
+    const panel = this.shadowRoot?.querySelector(
+      ".files__shared-folders",
+    ) as ShadowClawSharedFoldersPanel | null;
+    if (!panel) {
+      return;
+    }
+    try {
+      const folders = await getSharedFolders(db);
+      panel.folders = folders;
+    } catch {
+      panel.folders = [];
+    }
+  }
+
+  private async handleShareFolder(
+    db: ShadowClawDatabase,
+    localPath: string,
+    name: string,
+    existingFolderId?: string,
+  ): Promise<void> {
+    try {
+      const orchestrator = orchestratorStore.orchestrator as any;
+      const storageGroupId =
+        orchestratorStore.activeGroupId || DEFAULT_GROUP_ID;
+
+      const existing = existingFolderId
+        ? await getSharedFolder(db, existingFolderId)
+        : (await getSharedFolders(db)).find((f) => f.localPath === localPath);
+
+      const scope =
+        storageGroupId.startsWith("peer:") || storageGroupId.startsWith("room:")
+          ? storageGroupId
+          : existing?.folderId
+            ? `shared:${existing.folderId}`
+            : "";
+
+      let folder =
+        existing ??
+        (await createSharedFolderRecord(db, {
+          name,
+          scope: scope || "",
+          localPath,
+          storageGroupId,
+          connected: true,
+        }));
+
+      if (!folder.storageGroupId) {
+        folder = await upsertSharedFolder(db, {
+          ...folder,
+          storageGroupId,
+        });
+      }
+
+      orchestrator?.folderSync?.registerFolder?.(folder);
+
+      let myPeerId = "";
+      let cfg: ReturnType<typeof getPeerJsConfig> | null = null;
+      if (orchestrator?.peerjs) {
+        try {
+          cfg = getPeerJsConfig(orchestrator);
+          myPeerId = (cfg.myPeerId || "").trim();
+          if (!myPeerId) {
+            myPeerId = ulid().toLowerCase();
+            await configurePeerJs(
+              orchestrator,
+              db,
+              myPeerId,
+              cfg.trustedPeerIds,
+              cfg.serverHost,
+              cfg.serverPort,
+              cfg.serverPath,
+              cfg.serverSecure,
+            );
+          }
+          if (!cfg.enabled) {
+            await setChannelEnabled(orchestrator, db, "peerjs", true);
+          }
+        } catch {
+          // Gracefully continue in isolated/offline environments
+        }
+      }
+
+      const inviteSecret = generateInviteSecret();
+      const bundle: PeerInviteBundle = {
+        v: 1,
+        type: "folder",
+        id: folder.folderId,
+        ...(myPeerId ? { host: myPeerId } : {}),
+        name: folder.name,
+        k: inviteSecret,
+      };
+
+      if (myPeerId && orchestrator?.peerjs) {
+        try {
+          const sessionKey = await derivePeerSessionKey({
+            hostPeerId: myPeerId,
+            inviteKey: inviteSecret,
+          });
+          const keyId = await computePeerInviteKeyId(inviteSecret);
+          orchestrator.peerjs.registerPendingInviteSessionKey?.(
+            keyId,
+            sessionKey,
+          );
+          const mrState = orchestrator.peerjs.getMultiRendezvousConfig?.();
+          if (mrState?.enabled) {
+            if (mrState.trackers?.length > 0) {
+              bundle.wt = mrState.trackers.slice(0, 6);
+            }
+            if (mrState.relays?.length > 0) {
+              bundle.nostr = mrState.relays.slice(0, 6);
+            }
+            void orchestrator.peerjs.registerRendezvousTopic?.(
+              myPeerId,
+              roomKeyToSecretString(sessionKey),
+            );
+          }
+        } catch {
+          // Gracefully continue if WebCrypto is unavailable
+        }
+
+        try {
+          const identity = await getOrCreateBrowserPeerIdentity("ecdsa-p384");
+          if (identity?.publicKey && identity?.alg) {
+            bundle.pubkey = identity.publicKey;
+            bundle.alg = identity.alg;
+          }
+        } catch {
+          // Gracefully continue if identity keystore is unavailable
+        }
+
+        if (cfg?.serverHost) {
+          bundle.server = {
+            host: cfg.serverHost,
+            ...(cfg.serverPort ? { port: cfg.serverPort } : {}),
+            ...(cfg.serverPath ? { path: cfg.serverPath } : {}),
+            secure: cfg.serverSecure,
+          };
+        }
+
+        if ((cfg?.iceServers?.length ?? 0) > 0) {
+          try {
+            const shareIceRaw = await getConfig(
+              db,
+              CONFIG_KEYS.PEERJS_SHARE_ICE_IN_JOIN,
+            );
+            if (isTruthyConfigValue(shareIceRaw, false)) {
+              bundle.ice = cfg!.iceServers.slice(0, 8);
+            }
+          } catch {
+            // ignore config lookup failure
+          }
+        }
+
+        if (
+          cfg &&
+          cfg.trustedPeerIds.length > 0 &&
+          orchestrator.peerjs.inviteTokens?.issueToken
+        ) {
+          const issued = orchestrator.peerjs.inviteTokens.issueToken({
+            scope: "folder",
+            targetId: folder.folderId,
+          });
+          bundle.token = issued.token;
+        }
+      }
+
+      const baseUrl =
+        typeof window !== "undefined" && window.location?.origin
+          ? `${window.location.origin}${window.location.pathname}`
+          : "https://xt-ml.github.io/shadow-claw/";
+      const shareUrl = await buildPeerInviteUrl(baseUrl, bundle);
+
+      try {
+        await navigator.clipboard?.writeText?.(shareUrl);
+      } catch {
+        // Clipboard permission unavailable
+      }
+
+      const groupId = orchestratorStore.activeGroupId;
+      if (groupId.startsWith("peer:") || groupId.startsWith("room:")) {
+        orchestrator?.router?.send?.(
+          groupId,
+          `Shared folder "${folder.name}": ${shareUrl}`,
+        );
+      }
+
+      await this.refreshSharedFoldersPanel(db);
+      document.dispatchEvent(
+        new CustomEvent("shadow-claw-shared-folders-changed", {
+          detail: { folderId: folder.folderId },
+          bubbles: true,
+          composed: true,
+        }),
+      );
+      showSuccess(`Shared folder "${folder.name}" — invite link ready`, 3000);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      showError(`Failed to share folder "${name}": ${message}`, 5000);
     }
   }
 

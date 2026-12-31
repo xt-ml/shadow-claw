@@ -679,6 +679,46 @@ WORKER_MESSAGE_HANDLERS.set("ask-user", (o, _db, payload) => {
   o.events.emit("ask-user", payload);
 });
 
+WORKER_MESSAGE_HANDLERS.set("shared-folder-action", async (o, _db, payload) => {
+  const action = payload?.action;
+  const folderId = payload?.folderId;
+  if (action === "register" && payload?.folder) {
+    o.folderSync?.registerFolder?.(payload.folder);
+  } else if (action === "connect" && folderId) {
+    if (payload?.folder) {
+      o.folderSync?.registerFolder?.(payload.folder);
+    }
+    await o.folderSync?.connect?.(folderId);
+    await o.folderSync?.syncFolder?.(folderId);
+  } else if (action === "disconnect" && folderId) {
+    await o.folderSync?.disconnect?.(folderId);
+  } else if (action === "sync" && folderId) {
+    await o.folderSync?.syncFolder?.(folderId);
+  } else if (action === "unshare" && folderId) {
+    await o.folderSync?.unshare?.(folderId);
+  } else if (
+    action === "resolve-conflict" &&
+    folderId &&
+    payload?.path &&
+    payload?.resolution
+  ) {
+    await o.folderSync?.resolveConflict?.(
+      folderId,
+      payload.path,
+      payload.resolution,
+    );
+  }
+  if (typeof document !== "undefined") {
+    document.dispatchEvent(
+      new CustomEvent("shadow-claw-shared-folders-changed", {
+        detail: { folderId, action },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+  }
+});
+
 // ── Dispatcher Entry Point ──────────────────────────────────────────────────
 
 export async function handleWorkerMessage(

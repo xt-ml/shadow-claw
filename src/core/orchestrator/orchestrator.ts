@@ -58,6 +58,7 @@ import { Router } from "../router.js";
 import { EventBus } from "./utils/event-bus.js";
 
 import {
+  createFolderSyncManager,
   createRoomManager,
   initChannelsAndRooms,
   initCoreConfig,
@@ -77,6 +78,7 @@ import { ensureControlPlaneConnected } from "../utils/init-control-plane.js";
 import { applyAllChannelRunningStates } from "./utils/operations/channel.js";
 
 import type { ShadowClawDatabase } from "../../db/db.js";
+import type { FolderSyncManager } from "../../subsystems/channels/folder-sync.js";
 import type { InboundMessage } from "../../subsystems/channels/types.js";
 import type { A2UIAction } from "../../ui/a2ui/types.js";
 import type { DirectToolCommandPolicy } from "./utils/types.js";
@@ -146,14 +148,18 @@ export class Orchestrator {
   /** Peer groupIds where the A2A task has reached a terminal state */
   peerCompletedContexts = new Set<string>();
   peerjs: PeerJsChannel = new PeerJsChannel();
+  peerjsIceServers: RTCIceServer[] = [];
+  peerjsMultiRendezvousEnabled: boolean = false;
   peerjsMyAlias: string = "";
   peerjsMyPeerId: string = "";
+  peerjsNostrRelays: string[] = [];
   peerjsPeerAliases: Record<string, string> = {};
   peerjsServerHost: string = "";
   peerjsServerPath: string = "";
   peerjsServerPort: number = 0;
   peerjsServerSecure: boolean = true;
   peerjsTrustedPeerIds: string[] = [];
+  peerjsWebTorrentTrackers: string[] = [];
 
   pendingScheduledTasks: Set<string> = new Set();
   processing: boolean = false;
@@ -172,6 +178,9 @@ export class Orchestrator {
   /** Multi-party room channel + manager (layered on the PeerJS transport). */
   roomChannel: RoomChannel = new RoomChannel();
   roomManager!: RoomManager;
+  /** Shared synced folder engine (layered on the PeerJS transport). */
+  folderSync!: FolderSyncManager;
+  private _peerReadyUnsub: (() => void) | null = null;
 
   router: Router | null = null;
 
@@ -211,6 +220,7 @@ export class Orchestrator {
 
   constructor() {
     this.roomManager = createRoomManager(this);
+    this.folderSync = createFolderSyncManager(this);
     this.initializeChannelRegistry();
   }
 
@@ -302,6 +312,14 @@ export class Orchestrator {
     this.peerjs.setRoomNotificationHandler((from, method, params) =>
       this.roomManager.handleNotification(from, method, params),
     );
+    this.peerjs.setFolderNotificationHandler?.((from, method, params) => {
+      void this.folderSync.handleNotification(from, method, params);
+    });
+    this._peerReadyUnsub?.();
+    this._peerReadyUnsub =
+      this.peerjs.onPeerReady?.((peerId) => {
+        void this.folderSync.handlePeerConnected(peerId);
+      }) ?? null;
 
     this.router = new Router(this.channelRegistry);
   }

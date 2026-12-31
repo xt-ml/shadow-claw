@@ -1,4 +1,150 @@
 <template>
+  <div class="settings-section" data-section="call-alerts">
+    <h3>📞 Call Alerts &amp; Browser Notifications</h3>
+
+    <div class="form-group">
+      <div class="toggle-row">
+        <button
+          aria-checked="true"
+          aria-label="Enable browser call notifications"
+          class="toggle-switch"
+          data-action="toggle-browser-notifications"
+          role="switch"
+          type="button"
+        ></button>
+        <span class="status-text" data-info="browser-notifications-status">
+          Enabled
+        </span>
+        <span
+          class="permission-badge"
+          data-info="browser-notifications-permission"
+          data-permission="default"
+        >
+          Permission: default
+        </span>
+      </div>
+      <div class="form-helper">
+        Uses the browser Notifications API directly for incoming call alerts (no
+        push server or VAPID required — works on static sites).
+      </div>
+      <div class="action-row">
+        <button
+          class="settings-btn"
+          data-action="test-browser-notification"
+          type="button"
+        >
+          🔔 Test Notification
+        </button>
+      </div>
+    </div>
+
+    <div class="form-group">
+      <div class="toggle-row">
+        <button
+          aria-checked="true"
+          aria-label="Enable incoming call ringtone"
+          class="toggle-switch"
+          data-action="toggle-call-ringtone"
+          role="switch"
+          type="button"
+        ></button>
+        <span class="status-text" data-info="call-ringtone-status">
+          Incoming Ringtone: Enabled
+        </span>
+      </div>
+      <div class="toggle-row">
+        <button
+          aria-checked="true"
+          aria-label="Enable outgoing ringback tone"
+          class="toggle-switch"
+          data-action="toggle-call-ringback"
+          role="switch"
+          type="button"
+        ></button>
+        <span class="status-text" data-info="call-ringback-status">
+          Outgoing Ringback: Enabled
+        </span>
+      </div>
+      <div class="form-helper">
+        Plays an audible ringtone when someone calls you and a soft ringback
+        tone while waiting for a peer to answer.
+      </div>
+    </div>
+
+    <div class="form-group">
+      <label class="form-label" for="call-ringtone-volume">
+        Ringtone Volume
+      </label>
+      <div class="volume-row">
+        <input
+          class="volume-slider"
+          data-input="call-ringtone-volume"
+          id="call-ringtone-volume"
+          max="100"
+          min="0"
+          step="5"
+          type="range"
+          value="75"
+        />
+        <span class="volume-value" data-info="call-ringtone-volume-value">
+          75%
+        </span>
+      </div>
+    </div>
+
+    <div class="form-group">
+      <label class="form-label" for="call-ringtone-url">
+        Ringtone Audio File
+      </label>
+      <div class="ringtone-source" data-info="call-ringtone-source">
+        Default (ShadowClaw Classic Ring)
+      </div>
+      <input
+        class="notification-input"
+        data-input="call-ringtone-url"
+        id="call-ringtone-url"
+        placeholder="assets/audio/ringtone.wav (default)"
+        type="text"
+      />
+      <input
+        accept="audio/*"
+        data-input="call-ringtone-file"
+        hidden
+        type="file"
+      />
+      <div class="action-row">
+        <button
+          aria-pressed="false"
+          class="settings-btn"
+          data-action="test-call-ringtone"
+          type="button"
+        >
+          ▶ Test Ringtone
+        </button>
+        <button
+          class="settings-btn"
+          data-action="upload-call-ringtone"
+          type="button"
+        >
+          📁 Upload Audio File
+        </button>
+        <button
+          class="settings-btn"
+          data-action="reset-call-ringtone"
+          type="button"
+        >
+          ↺ Reset to Default
+        </button>
+      </div>
+      <div class="form-helper">
+        Uses the bundled <code>assets/audio/ringtone.wav</code> by default.
+        Enter a custom audio URL or upload a local file (up to 2 MB).
+      </div>
+    </div>
+  </div>
+
+  <hr class="section-divider" />
+
   <div class="settings-section">
     <h3>🔔 Push Notifications</h3>
 

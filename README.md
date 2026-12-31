@@ -255,12 +255,12 @@ ShadowClaw supports **four messaging channels** by default:
 
 - `br:` — In-browser chat
 - `im:` — iMessage bridge
-- `peer:` — PeerJS WebRTC (includes direct peer and room file sharing in Files and File Viewer, and Peer Rooms for multi-agent collaboration)
+- `peer:` — PeerJS WebRTC (includes compact `?join=` invite bundles, serverless QR SDP pairing, gossip `mesh/signal-relay` handshakes, mutual-acceptance invite tokens, crypto-agile peer identity fingerprints, custom ICE/STUN/TURN servers, opt-in multi-rendezvous WebTorrent/Nostr fallback, content-addressed gossip resolver, optional Node-only `--dht` / `--holepunch` plugins and `/pkg-cache/*` mirror, Swarm Topology inspector, voice/video chat & screenshare calls with consent-before-answer signaling and floating PiP/fullscreen `<shadow-claw-call-stage>`, shared synced folders with connect/disconnect lifecycle, 3-way SHA-256 delta sync, conflict resolution, interactive `Chat` share cards, the `Files` Shared Folders management panel with directory Share Folder actions, and agentic shared-folder & call tools, direct peer and room file sharing in Files and File Viewer, and Peer Rooms for multi-agent collaboration)
 - `tg:` — Telegram Bot API
 
 Each channel creates isolated conversations with their own message history and workspace (`server:main` reserved for server/CLI automation).
 
-**Setup & architecture:** [docs/guides/configuring-messaging-channels.md](docs/guides/configuring-messaging-channels.md) (setup) | [docs/subsystems/channels.md](docs/subsystems/channels.md) (architecture + custom channels)
+**Setup & architecture:** [docs/guides/configuring-messaging-channels.md](docs/guides/configuring-messaging-channels.md) (setup) | [docs/guides/local-p2p.md](docs/guides/local-p2p.md) (zero-public-IP local P2P) | [docs/subsystems/channels.md](docs/subsystems/channels.md) (architecture + custom channels)
 
 ---
 
@@ -270,7 +270,7 @@ Comprehensive architectural specifications, subsystem deep-dives, step-by-step g
 
 - **[Architecture](docs/README.md#architecture):** [System Overview](docs/architecture/overview.md) · [Orchestrator & State Machine](docs/architecture/orchestrator.md) · [Worker Protocol](docs/architecture/worker-protocol.md) · [Storage System](docs/architecture/storage.md) · [Context Management](docs/architecture/context-management.md) · [Streaming](docs/architecture/streaming.md)
 - **[Subsystems](docs/README.md#subsystems):** [A2UI Interactive Surfaces](docs/subsystems/a2ui.md) · [AGUI Events & Adapter](docs/subsystems/agui.md) · [Bluesky (AT Protocol)](docs/subsystems/bluesky.md) · [Headless Agent & CLI](docs/subsystems/cli.md) · [Local Models & Hugging Face](docs/subsystems/local-models.md) · [Shell Emulator](docs/subsystems/shell.md) · [WebVM](docs/subsystems/vm.md) · [Git Integration](docs/subsystems/git.md) · [Channels](docs/subsystems/channels.md) · [Email](docs/subsystems/email.md) · [Tools & Profiles](docs/subsystems/tools.md) · [Providers & Model Registry](docs/subsystems/providers.md) · [Notifications & Scheduling](docs/subsystems/notifications.md) · [Electron Desktop](docs/subsystems/electron.md) · [Reactive UI & Web Components](docs/subsystems/reactive-ui.md) · [Remote MCP](docs/subsystems/remote-mcp.md) · [Stateless MCP Server](docs/subsystems/mcp-server.md) · [WebMCP](docs/subsystems/webmcp.md) · [Crypto & Secrets](docs/subsystems/crypto.md) · [Control Plane](docs/subsystems/control-plane.md) · [Pages System](docs/subsystems/pages.md) · [Theming & Stylesheets](docs/subsystems/theming.md) · [Agent Skills](docs/subsystems/skills.md) · [Open Knowledge Format (OKF)](docs/subsystems/okf.md) · [Security Hardening](docs/subsystems/custom-element-security.md) · [File Backup](docs/subsystems/backup.md) · [Web Share Target](docs/subsystems/share-target.md) · [OpenAPI](docs/subsystems/openapi.md) · [Monaco Code Editor](docs/subsystems/monaco-editor.md)
-- **[Guides](docs/README.md#guides):** [Adding a Provider](docs/guides/adding-a-provider.md) · [Adding a Tool](docs/guides/adding-a-tool.md) · [Adding a Shell Command](docs/guides/adding-a-shell-command.md) · [Adding a UI Page](docs/guides/adding-a-page.md) · [Adding a Channel](docs/guides/adding-a-channel.md) · [Bluesky Integration](docs/guides/bluesky-integration.md) · [Protocol-Agnostic Integrations](docs/guides/protocol-agnostic-integrations.md) · [Service Accounts & Credentials](docs/guides/adding-service-accounts.md) · [Configuring Messaging Channels](docs/guides/configuring-messaging-channels.md) · [Server Development Configuration](docs/guides/server-development-configuration.md) · [Publishing to GitHub Pages](pages/main/~/docs/publishing-to-github-pages.md)
+- **[Guides](docs/README.md#guides):** [Adding a Provider](docs/guides/adding-a-provider.md) · [Adding a Tool](docs/guides/adding-a-tool.md) · [Adding a Shell Command](docs/guides/adding-a-shell-command.md) · [Adding a UI Page](docs/guides/adding-a-page.md) · [Adding a Channel](docs/guides/adding-a-channel.md) · [Bluesky Integration](docs/guides/bluesky-integration.md) · [Local P2P](docs/guides/local-p2p.md) · [Protocol-Agnostic Integrations](docs/guides/protocol-agnostic-integrations.md) · [Service Accounts & Credentials](docs/guides/adding-service-accounts.md) · [Configuring Messaging Channels](docs/guides/configuring-messaging-channels.md) · [Server Development Configuration](docs/guides/server-development-configuration.md) · [Publishing to GitHub Pages](pages/main/~/docs/publishing-to-github-pages.md)
 - **[Decisions](docs/README.md#decisions):** ADRs on [A2UI v1.0 Wire & Transports](docs/decisions/a2ui-v1-wire-and-transports.md), [Headless CLI Agent Participant](docs/decisions/headless-cli-agent-participant.md), [Bundled TypeScript Architecture](docs/decisions/bundled-typescript-architecture.md), [Native Web Components and Signals](docs/decisions/native-web-components-and-signals.md), [Worker-Isolated Agent Runtime](docs/decisions/worker-isolated-agent-runtime.md), [IndexedDB and OPFS Storage](docs/decisions/indexeddb-and-opfs-storage.md), [Peer-to-Peer Protocol (A2A via AGUI)](docs/decisions/peer-protocol-a2a-agui.md), and [Server A2A Protocol (HTTP Binding)](docs/decisions/server-a2a-http-binding.md)
 - **[Agent Conventions](AGENTS.md):** Architectural guardrails and conventions for AI coding agents
 - **[E2E Testing Architecture](e2e/README.md):** Playwright fixtures, page objects, and feature-gated testing
@@ -323,9 +323,9 @@ npx shadow-claw icons [dir] [--force]
 npx shadow-claw a2ui <validate|render|send> <surface.jsonl>
 
 # Server, MCP, peers & storage
-npx shadow-claw server [--a2a] [--tmp|--cache-dir <dir>]
+npx shadow-claw server [--a2a] [--peerjs --mdns --dht --holepunch] [--tmp|--cache-dir <dir>]
 npx shadow-claw mcp [--workspace <dir>] [--tool-prefix none]
-npx shadow-claw <clients|send|send-file|peer-id|webrtc|tasks|backup>
+npx shadow-claw <clients|send|send-file|join|doctor|peer-id|webrtc|tasks|backup>
 ```
 
 Supports `--transport webrtc`, `--https` / `--insecure`, and automatic control-token resolution (`SHADOWCLAW_CONTROL_TOKEN`, temp directory, SQLite). **Full CLI reference:** [docs/subsystems/cli.md](docs/subsystems/cli.md)

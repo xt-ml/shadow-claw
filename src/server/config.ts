@@ -15,6 +15,9 @@ export interface ServerConfig {
   allowedOrigins: Set<string>;
   verbose: boolean;
   peerjs: boolean;
+  mdns?: boolean;
+  dht?: boolean;
+  holepunch?: boolean;
   rootPath: string;
   cacheDir?: string;
   databaseDir: string;
@@ -61,6 +64,17 @@ export function parseConfig(): ServerConfig {
       [],
     )
     .option("--peerjs", "Enable built-in PeerJS signaling server", false)
+    .option(
+      "--mdns",
+      "Enable opt-in LAN mDNS/UDP multicast peer discovery",
+      false,
+    )
+    .option("--dht", "Enable opt-in Node-only js-libp2p DHT backbone", false)
+    .option(
+      "--holepunch",
+      "Enable opt-in Node-only Holepunch (hyperswarm) bridge",
+      false,
+    )
     .option(
       "--allow-private-proxy",
       "Allow the /proxy endpoint to reach private/loopback addresses (disables SSRF block)",
@@ -201,6 +215,13 @@ export function parseConfig(): ServerConfig {
       (env.SHADOWCLAW_PEERJS || "").toLowerCase().trim(),
     );
 
+  // Opt-in LAN mDNS discovery
+  const mdns =
+    Boolean(options.mdns) ||
+    ["1", "true", "yes"].includes(
+      (env.SHADOWCLAW_MDNS || "").toLowerCase().trim(),
+    );
+
   // Allow-private-proxy
   const allowPrivateProxy =
     options.allowPrivateProxy ||
@@ -267,6 +288,17 @@ export function parseConfig(): ServerConfig {
       (env.SHADOWCLAW_A2A || "").toLowerCase().trim(),
     );
 
+  const dht =
+    Boolean(options.dht) ||
+    ["1", "true", "yes"].includes(
+      (env.SHADOWCLAW_DHT || "").toLowerCase().trim(),
+    );
+  const holepunch =
+    Boolean(options.holepunch) ||
+    ["1", "true", "yes"].includes(
+      (env.SHADOWCLAW_HOLEPUNCH || "").toLowerCase().trim(),
+    );
+
   return {
     port,
     bindHost,
@@ -274,6 +306,9 @@ export function parseConfig(): ServerConfig {
     allowedOrigins: new Set(configuredAllowedOrigins),
     verbose: options.verbose || false,
     peerjs,
+    mdns,
+    dht,
+    holepunch,
     rootPath,
     cacheDir,
     databaseDir,

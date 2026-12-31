@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./fixtures.js";
 
 test.describe("SSR to CSR Hydration Layout Shift (CLS)", () => {
   test("maintains minimal layout shift (CLS < 0.02) during SSR-to-CSR hydration", async ({

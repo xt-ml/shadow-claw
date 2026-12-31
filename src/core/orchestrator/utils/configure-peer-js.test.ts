@@ -56,6 +56,10 @@ const mockConfig = {
     PEERJS_SERVER_PORT: "PEERJS_SERVER_PORT",
     PEERJS_SERVER_PATH: "PEERJS_SERVER_PATH",
     PEERJS_SERVER_SECURE: "PEERJS_SERVER_SECURE",
+    PEERJS_ICE_SERVERS: "PEERJS_ICE_SERVERS",
+    PEERJS_MULTI_RENDEZVOUS_ENABLED: "PEERJS_MULTI_RENDEZVOUS_ENABLED",
+    PEERJS_WEBTORRENT_TRACKERS: "PEERJS_WEBTORRENT_TRACKERS",
+    PEERJS_NOSTR_RELAYS: "PEERJS_NOSTR_RELAYS",
     VM_ENGINE: "vm_engine",
     VM_UNKERNEL_ASSET_BASE_URL: "vm_unkernel_asset_base_url",
   },
@@ -75,7 +79,8 @@ const mockConfig = {
 
 jest.unstable_mockModule("../../../config/config.js", () => mockConfig);
 
-const { configurePeerJs } = await import("./configure-peer-js.js");
+const { configurePeerJs, configurePeerJsMultiRendezvous } =
+  await import("./configure-peer-js.js");
 
 describe("configurePeerJs", () => {
   let mockOrchestrator: any;
@@ -89,6 +94,7 @@ describe("configurePeerJs", () => {
       peerjs: {
         stop: jest.fn(),
         configure: jest.fn(),
+        configureMultiRendezvous: jest.fn(),
         start: jest.fn(),
       },
       channelEnabledByType: { peerjs: true },
@@ -237,5 +243,71 @@ describe("configurePeerJs", () => {
         secure: true,
       },
     );
+  });
+
+  it("persists and forwards custom iceServers even with default signaling host", async () => {
+    mockOrchestrator.getChannelEnabled.mockReturnValue(true);
+    const iceServers: RTCIceServer[] = [
+      { urls: "stun:stun.example.com:3478" },
+      { urls: "turns:turn.example.com:5349", username: "u", credential: "p" },
+    ];
+
+    await configurePeerJs(
+      mockOrchestrator,
+      mockDb,
+      "my-peer",
+      ["trusted-1"],
+      "",
+      0,
+      "",
+      true,
+      iceServers,
+    );
+
+    expect(mockOrchestrator.peerjsIceServers).toEqual(iceServers);
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      mockDb,
+      "PEERJS_ICE_SERVERS",
+      JSON.stringify(iceServers),
+    );
+    expect(mockOrchestrator.peerjs.configure).toHaveBeenCalledWith(
+      "my-peer",
+      ["trusted-1", "trusted-2"],
+      { iceServers },
+    );
+  });
+
+  it("configurePeerJsMultiRendezvous validates wss:// URLs, persists, and configures PeerJsChannel", async () => {
+    const res = await configurePeerJsMultiRendezvous(mockOrchestrator, mockDb, {
+      enabled: true,
+      webtorrentTrackers: "wss://tracker.openwebtorrent.com",
+      nostrRelays: ["wss://relay.damus.io"],
+    });
+
+    expect(res).toEqual({
+      enabled: true,
+      webtorrentTrackers: ["wss://tracker.openwebtorrent.com/"],
+      nostrRelays: ["wss://relay.damus.io/"],
+    });
+    expect(mockOrchestrator.peerjsMultiRendezvousEnabled).toBe(true);
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      mockDb,
+      "PEERJS_MULTI_RENDEZVOUS_ENABLED",
+      "true",
+    );
+    expect(
+      mockOrchestrator.peerjs.configureMultiRendezvous,
+    ).toHaveBeenCalledWith({
+      enabled: true,
+      webtorrentTrackers: ["wss://tracker.openwebtorrent.com/"],
+      nostrRelays: ["wss://relay.damus.io/"],
+    });
+
+    await expect(
+      configurePeerJsMultiRendezvous(mockOrchestrator, mockDb, {
+        enabled: true,
+        webtorrentTrackers: "ws://insecure.example.org",
+      }),
+    ).rejects.toThrow(/wss:\/\//);
   });
 });

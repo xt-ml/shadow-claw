@@ -667,4 +667,126 @@ describe("inbound A2UI action (owner-authoritative)", () => {
     expect(messages).toHaveLength(1);
     expect(messages[0].senderPeerId).toBe("carol");
   });
+
+  it("broadcasts folder/* notifications to room members", () => {
+    const { manager, transport } = makeManager("host", ["bob"]);
+    const room = manager.createRoom("Sync Room");
+    manager.handleNotification("bob", ROOM_METHOD.JOIN, {
+      roomId: room.roomId,
+      member: { peerId: "bob", alias: "Bob", kind: "human" },
+    });
+    transport.sent.length = 0;
+
+    expect(
+      manager.broadcastFolder(room.roomId, "folder/manifest", {
+        folderId: "fld-1",
+      }),
+    ).toBe(true);
+    expect(
+      transport.sent.some(
+        (s) => s.peerId === "bob" && s.note.method === "folder/manifest",
+      ),
+    ).toBe(true);
+    expect(manager.broadcastFolder("missing", "folder/manifest", {})).toBe(
+      false,
+    );
+  });
+
+  it("enforces challenge-response admission and AES-256-GCM layer-2 encryption for locked rooms", async () => {
+    const { deriveRoomKeyBytes, roomKeyToSecretString } =
+      await import("../../security/room-crypto.js");
+    const host = makeManager("host", ["alice", "eve"]);
+    const alice = makeManager("alice", ["host"]);
+    const eve = makeManager("eve", ["host"]);
+
+    const room = host.manager.createRoom("Private Vault");
+    const roomKey = await deriveRoomKeyBytes({
+      roomId: room.roomId,
+      inviteKey: "k-room-secret",
+      passphrase: "secret-passphrase",
+      pbkdf2Iterations: 1_000,
+    });
+    const wrongKey = await deriveRoomKeyBytes({
+      roomId: room.roomId,
+      inviteKey: "k-room-secret",
+      passphrase: "wrong-password",
+      pbkdf2Iterations: 1_000,
+    });
+
+    host.manager.setRoomKey(room.roomId, roomKey, { hasPassphrase: true });
+    expect(host.manager.getRoomRendezvousSecret(room.roomId)).toBe(
+      roomKeyToSecretString(roomKey),
+    );
+
+    // Eve with wrong key fails challenge-response and is never admitted
+    eve.manager.joinRoom(room.roomId, "host", "Private Vault");
+    eve.manager.setRoomKey(room.roomId, wrongKey, { hasPassphrase: true });
+    host.manager.handleNotification("eve", ROOM_METHOD.JOIN, {
+      roomId: room.roomId,
+      member: member("eve"),
+    });
+    const eveChallenge = host.transport.byMethod(ROOM_METHOD.CHALLENGE)[0];
+    expect(eveChallenge.peerId).toBe("eve");
+    expect((eveChallenge.note.params as any).requiresPassphrase).toBe(true);
+    eve.manager.handleNotification(
+      "host",
+      ROOM_METHOD.CHALLENGE,
+      eveChallenge.note.params,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    const eveProofJoin = eve.transport.byMethod(ROOM_METHOD.JOIN).at(-1);
+    host.manager.handleNotification(
+      "eve",
+      ROOM_METHOD.JOIN,
+      eveProofJoin!.note.params,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(host.manager.get(room.roomId)?.members.map((m) => m.peerId)).toEqual(
+      ["host"],
+    );
+
+    // Alice with valid key passes challenge-response and joins roster
+    alice.manager.joinRoom(room.roomId, "host", "Private Vault");
+    alice.manager.setRoomKey(room.roomId, roomKey, { hasPassphrase: true });
+    host.transport.sent = [];
+    host.manager.handleNotification("alice", ROOM_METHOD.JOIN, {
+      roomId: room.roomId,
+      member: member("alice"),
+    });
+    const aliceChallenge = host.transport.byMethod(ROOM_METHOD.CHALLENGE)[0];
+    alice.manager.handleNotification(
+      "host",
+      ROOM_METHOD.CHALLENGE,
+      aliceChallenge.note.params,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    const aliceProofJoin = alice.transport.byMethod(ROOM_METHOD.JOIN).at(-1);
+    host.manager.handleNotification(
+      "alice",
+      ROOM_METHOD.JOIN,
+      aliceProofJoin!.note.params,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(host.manager.get(room.roomId)?.members.map((m) => m.peerId)).toEqual(
+      ["host", "alice"],
+    );
+
+    // Host broadcasts a message; wire payload is ROOM_METHOD.ENCRYPTED with zero plaintext leak
+    host.transport.sent = [];
+    host.manager.broadcast(room.roomId, "classified roadmap");
+    await new Promise((r) => setTimeout(r, 20));
+    const encSends = host.transport.byMethod(ROOM_METHOD.ENCRYPTED);
+    expect(encSends).toHaveLength(1);
+    expect(JSON.stringify(encSends[0])).not.toContain("classified roadmap");
+
+    // Alice decrypts and receives plaintext message
+    alice.manager.handleNotification(
+      "host",
+      ROOM_METHOD.ENCRYPTED,
+      encSends[0].note.params,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(alice.messages).toHaveLength(1);
+    expect(alice.messages[0].content).toBe("classified roadmap");
+  });
 });

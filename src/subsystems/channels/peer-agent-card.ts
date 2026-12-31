@@ -28,7 +28,18 @@ import {
   A2A_PROTOCOL_VERSION,
   A2A_METHOD,
 } from "./peer-protocol.js";
+import { isHeadlessMode } from "../../config/headless.js";
 import { ulid } from "../../utils/ulid.js";
+
+export const CALL_MEDIA_EXTENSION_URI =
+  "https://xt-ml.github.io/shadow-claw/extensions/media-call/v1";
+
+export interface AgentMediaCapabilities {
+  media?: boolean;
+  audio?: boolean;
+  video?: boolean;
+  screen?: boolean;
+}
 
 // =============================================================================
 // Agent Card Builder
@@ -49,6 +60,8 @@ export interface AgentCardOptions {
   streaming?: boolean;
   /** Icon URL (optional) */
   iconUrl?: string;
+  /** Optional voice/video/screenshare call media capability descriptor */
+  media?: boolean | AgentMediaCapabilities;
 }
 
 /**
@@ -60,6 +73,26 @@ export function buildAgentCard(options: AgentCardOptions): AgentCard {
     protocolBinding: A2A_PROTOCOL_BINDING,
     protocolVersion: A2A_PROTOCOL_VERSION,
   };
+
+  const headless = isHeadlessMode();
+  const resolvedMedia =
+    options.media === undefined
+      ? headless
+        ? { media: false, audio: false, video: false, screen: false }
+        : { media: true, audio: true, video: true, screen: true }
+      : typeof options.media === "boolean"
+        ? {
+            media: options.media,
+            audio: options.media,
+            video: options.media,
+            screen: options.media,
+          }
+        : {
+            media: options.media.media ?? true,
+            audio: options.media.audio ?? false,
+            video: options.media.video ?? false,
+            screen: options.media.screen ?? false,
+          };
 
   const capabilities: AgentCapabilities = {
     streaming: options.streaming ?? true,
@@ -73,6 +106,12 @@ export function buildAgentCard(options: AgentCardOptions): AgentCard {
           supportedCatalogIds: [A2UI_BASIC_CATALOG_ID],
           acceptsInlineCatalogs: false,
         },
+      },
+      {
+        uri: CALL_MEDIA_EXTENSION_URI,
+        description: "WebRTC voice, video, and screenshare call signaling",
+        required: false,
+        params: { ...resolvedMedia },
       },
     ],
   };

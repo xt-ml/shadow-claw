@@ -230,6 +230,7 @@ describe("channel operations", () => {
 
     expect(getPeerJsConfig(state)).toEqual({
       enabled: false,
+      iceServers: [],
       myAlias: "alias",
       myPeerId: "peer1",
       peerAliases: { p2: "a2" },

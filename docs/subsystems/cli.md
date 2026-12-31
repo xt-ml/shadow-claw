@@ -114,6 +114,9 @@ Builds the site in development mode and starts the local server with live proxy,
 | `-y, --yes`              | boolean | Skip interactive cache directory prompt and accept defaults                        | `false`        |
 | `--cors-mode <mode>`     | string  | CORS policy: `localhost`, `private`, `all`                                         | `"localhost"`  |
 | `--peerjs`               | boolean | Enable built-in PeerJS signaling server                                            | `false`        |
+| `--mdns`                 | boolean | Enable opt-in LAN mDNS/UDP multicast peer discovery (`_shadowclaw._tcp.local`)     | `false`        |
+| `--dht`                  | boolean | Enable opt-in Node-only `js-libp2p` DHT backbone (never bundled in browser builds) | `false`        |
+| `--holepunch`            | boolean | Enable opt-in Node-only Holepunch (`hyperswarm`) bridge (never in browser builds)  | `false`        |
 | `--a2a`                  | boolean | Enable the A2A v1.0 agent card, JSON-RPC, and SSE endpoints                        | `false`        |
 | `--allow-private-proxy`  | boolean | Allow `/proxy` endpoint to reach private/loopback addresses                        | `false`        |
 | `--https`                | boolean | Enable opt-in HTTPS server using dev TLS certificate                               | `false`        |
@@ -130,7 +133,7 @@ Serves an already-built `dist/public` static directory and starts the backend se
 
 ### `shadow-claw server [port]` / `shadow-claw services [port]` / `shadow-claw api [port]`
 
-Starts only the backend services (Express API, proxy, task scheduler, Control Plane, and HTTP MCP endpoint) without building or serving the frontend UI or requiring a `dist` folder. Use `--peerjs` to enable PeerJS signaling and `--a2a` to enable the A2A agent card, JSON-RPC, and SSE endpoints.
+Starts only the backend services (Express API, proxy, task scheduler, Control Plane, and HTTP MCP endpoint) without building or serving the frontend UI or requiring a `dist` folder. Use `--peerjs` to enable PeerJS signaling, `--a2a` to enable the A2A agent card, JSON-RPC, and SSE endpoints, `--mdns` for opt-in LAN discovery, and optional Node-only `--dht` / `--holepunch` plugins (never bundled into browser builds; see [Local & Public-IP-Free P2P Guide](../guides/local-p2p.md)).
 
 Ideal for scenarios where ShadowClaw frontends (such as static sites on GitHub Pages, Cloudflare Pages, or remote browser tabs) connect to a local or remote headless backend node.
 
@@ -147,6 +150,9 @@ Ideal for scenarios where ShadowClaw frontends (such as static sites on GitHub P
 | `--cors-allow-origin <url>` | string  | Explicit allowed origins (comma-separated)                                         | `undefined`         |
 | `--control-token <token>`   | string  | Secret token for control-plane authentication                                      | Auto-generated      |
 | `--peerjs`                  | boolean | Enable built-in PeerJS signaling server                                            | `false`             |
+| `--mdns`                    | boolean | Enable opt-in LAN mDNS/UDP multicast peer discovery (`_shadowclaw._tcp.local`)     | `false`             |
+| `--dht`                     | boolean | Enable opt-in Node-only `js-libp2p` DHT backbone (never bundled in browser builds) | `false`             |
+| `--holepunch`               | boolean | Enable opt-in Node-only Holepunch (`hyperswarm`) bridge (never in browser builds)  | `false`             |
 | `--a2a`                     | boolean | Enable the A2A v1.0 agent card, JSON-RPC, and SSE endpoints                        | `false`             |
 | `--allow-private-proxy`     | boolean | Allow `/proxy` endpoint to reach private/loopback addresses                        | `false`             |
 | `--https`                   | boolean | Enable opt-in HTTPS server using dev TLS certificate                               | `false`             |
@@ -662,6 +668,49 @@ npx shadow-claw mcp --transport webrtc --client <browser-peer-id>
 > **Workspace Sandboxing:** When `--workspace` is omitted, `shadow-claw mcp` isolates file operations and bash execution inside an isolated temporary directory (`<tmpdir>/shadow-claw/workspace`) instead of exposing `process.cwd()` or IDE runtime files.
 >
 > **Control Token Auto-Discovery:** Control plane commands automatically search candidate tokens across the `--token` flag, `SHADOWCLAW_CONTROL_TOKEN`, the system temporary directory (`<tmpdir>/shadow-claw/control-token[-<port>].json`), ancestor directory trees, user config/cache directories, and SQLite database metadata. If a 401 Unauthorized response is encountered, the client automatically retries across remaining candidate tokens.
+
+### `shadow-claw join <url> [options]`
+
+Parses and applies a compact `?join=` invite bundle (or legacy `?peer=` / `?room=&host=&name=` link) to CLI peer configuration (`.cache/peer-join-config.json`), ensuring a CLI peer ID exists and recording any embedded one-time invite token. Custom signaling servers are **refused by default** unless `--accept-server` is passed (matching the browser consent dialog).
+
+```bash
+# Parse and save a peer or room invite
+npx shadow-claw join "https://xt-ml.github.io/shadow-claw/?join=gz...."
+
+# Explicitly accept a custom signaling server specified in the invite
+npx shadow-claw join "https://xt-ml.github.io/shadow-claw/?join=gz...." --accept-server
+
+# Inspect an invite without writing config
+npx shadow-claw join "https://xt-ml.github.io/shadow-claw/?peer=<peer-id>" --dry-run --json
+```
+
+| Flag              | Type    | Description                                                     | Default  |
+| ----------------- | ------- | --------------------------------------------------------------- | -------- |
+| `--accept-server` | boolean | Trust and save a custom signaling server from the invite bundle | `false`  |
+| `--cache-dir`     | string  | Override cache directory for CLI peer config                    | `.cache` |
+| `--dry-run`       | boolean | Parse and display invite details without writing config         | `false`  |
+| `--json`          | boolean | Output parsed result as JSON                                    | `false`  |
+| `-q, --quiet`     | boolean | Suppress non-error output                                       | `false`  |
+
+### `shadow-claw doctor [options]`
+
+Reports WebRTC availability, CLI peer ID, LAN mDNS capability, outbound RFC 5389 STUN reachability/reflexive address, Node/OpenSSL versions, and post-quantum crypto readiness (including classical-only KEX warnings when native `ml-kem-768` is unavailable).
+
+```bash
+# Full diagnostic check including STUN probe
+npx shadow-claw doctor
+
+# Offline check as JSON
+npx shadow-claw doctor --skip-network --json
+```
+
+| Flag             | Type    | Description                                    | Default                   |
+| ---------------- | ------- | ---------------------------------------------- | ------------------------- |
+| `--cache-dir`    | string  | Override cache directory for CLI peer config   | `.cache`                  |
+| `--stun`         | string  | Custom STUN server (`host:port`) for NAT probe | `stun.l.google.com:19302` |
+| `--skip-network` | boolean | Skip outbound STUN reachability probe          | `false`                   |
+| `--json`         | boolean | Output diagnostic report as JSON               | `false`                   |
+| `-q, --quiet`    | boolean | Suppress non-error output                      | `false`                   |
 
 ### `shadow-claw webrtc [action] [options]` / `shadow-claw peer-id [action] [options]`
 

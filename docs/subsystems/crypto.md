@@ -118,3 +118,26 @@ Beyond at-rest encryption in IndexedDB, ShadowClaw hardens sensitive credential 
 - **Transient Memory Cache (30s TTL)**: Plaintext API keys needed for provider requests are decrypted on demand and cached in memory with a strict 30-second time-to-live (`#apiKeyCache`). Secrets are never written to disk in plaintext.
 - **Idempotent Default Trusted Types Policy**: An application-wide `"default"` Trusted Types policy (`src/security/default-trusted-types-policy.ts`) is registered early during bootstrap in `src/core/theme-init.ts`. It safely checks `trustedTypes.getPolicy("default")` before creation to prevent duplicate policy errors during hot reloads or multi-module execution.
 - **Environment Hardening**: In production contexts, critical Web APIs (`window.crypto.subtle`) are safeguarded against unauthorized tampering.
+
+## Room Pre-Shared Keys, PBKDF2 Passphrases & Media Frame E2EE
+
+**Source:** `src/security/room-crypto.ts`
+
+- **Room & 1-on-1 Master Key Derivation:** `deriveRoomKeyBytes()` and `derivePeerSessionKey()` derive a 256-bit (PQ-safe against Grover's) key from a random invite key `k`, an optional human passphrase stretched with `PBKDF2-SHA-256` (`600,000` iterations, domain-separated salt), or both combined via `HKDF-SHA-256`. Plaintext passphrases are **never** stored in `RoomMeta` or embedded in `?join=` URLs/QR codes.
+- **Admission Control:** `computeRoomAdmissionProof()` / `verifyRoomAdmissionProof()` perform constant-time HMAC-SHA-256 challenge–response verification for both locked rooms (`room/challenge` → `room/join`) and 1-on-1 connections (`peer/identity-verify` `keyProof` bound to a non-secret `keyId`).
+- **Layer-2 Payload Encryption:** `encryptRoomPayload()` / `decryptRoomPayload()` wrap room messages, A2UI updates, and synced `folder/*` notifications in `AES-256-GCM` envelopes bound to `roomId` as AAD (`room/encrypted`), and wrap 1-on-1 `SendMessage`, `sendA2UI`, `sendCallNotification`, and `sendFolderNotification` payloads in `peer/encrypted` (dropping unencrypted spoofed app RPCs while a session key is active).
+- **Optional Media Frame E2EE:** `attachMediaFrameEncryption()` layers `AES-256-GCM` encoded-frame transforms on `RTCPeerConnection` senders/receivers when `RTCRtpSender.prototype.createEncodedStreams` is supported, degrading gracefully to standard WebRTC DTLS-SRTP otherwise.
+- **Signaling Identity Binding:** `PeerJsChannel` enforces mandatory `peer/identity-hello` / `peer/identity-verify` challenge–response binding against `PeerTrustStore` on boot (pinning `?join=` `pubkey` fingerprints and WebTorrent/Nostr `fromFingerprint` signatures and rejecting mismatches before delivering application RPCs).
+
+## Peer Identity & Post-Quantum Ready Key Exchange
+
+Beyond local API-key encryption, ShadowClaw provides crypto-agile, post-quantum-ready primitives for PeerJS P2P collaboration:
+
+- **Crypto-Agile Peer Identity (`src/security/peer-identity.ts`):** Generates and stores a non-extractable identity keypair inside the existing `shadowclaw-keystore` database (version `1`, object store `"keys"`, key `"peer-identity-v1"` — zero schema bump), falling back cleanly to an in-memory identity when IndexedDB is unavailable.
+  - Supports WebCrypto-native **`ecdsa-p384`** (default, 192-bit classical margin) and **`ed25519`**.
+  - Provides pluggable composite hybrid post-quantum registration (`registerHybridIdentityProvider`) for **`mldsa44-ed25519`** and **`mldsa65-p384`** where **both** classical and PQ signatures must verify.
+  - Computes canonical `SHA-256` fingerprints over `[1, alg, publicKey, pqPublicKey]`, supports cross-signed **`identity/rotate`** migration proofs, exposes runtime `probePostQuantumSupport()` diagnostics, and layers a progressive trust store (`tofu` | `verified` | `pinned` | `blocked`) backwards-compatibly over `trustedPeerIds`.
+- **Versioned Key Exchange (`src/security/peer-kex.ts`):**
+  - **`psk-256`** (`pqSafe: true`): Derives an `AES-256-GCM` key via `HKDF-SHA-256` from a 32-byte (256-bit) `?join=` invite secret `k` (128-bit PQ security against Grover's algorithm).
+  - **`mlkem768-x25519`** (`pqSafe: true`): Pluggable `HybridKemAdapter` (`HKDF-SHA-384` → `AES-256-GCM`).
+  - **`ecdh-p384`** fallback: WebCrypto-native fallback setting `classicalFallbackWarning: true` when no hybrid PQ KEM provider is available.

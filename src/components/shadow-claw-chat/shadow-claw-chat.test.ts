@@ -4728,5 +4728,67 @@ describe("shadow-claw-chat prompt api onboarding", () => {
         }
       }
     });
+
+    it("hides Voice/Video/Screen call buttons in br: chats and shows them in peer:/room: chats", async () => {
+      const chat = new ShadowClawChat();
+      document.body.appendChild(chat);
+
+      const origDesc = Object.getOwnPropertyDescriptor(
+        suiteOrchestratorStore,
+        "activeGroupId",
+      );
+      try {
+        Object.defineProperty(suiteOrchestratorStore, "activeGroupId", {
+          configurable: true,
+          get: () => "br:main",
+        });
+        chat.updateCallButtonsVisibility();
+        expect(
+          (
+            chat.shadowRoot?.querySelector(
+              '[data-action="call-voice"]',
+            ) as HTMLElement
+          )?.hidden,
+        ).toBe(true);
+        expect(
+          (
+            chat.shadowRoot?.querySelector(
+              '[data-action="call-video"]',
+            ) as HTMLElement
+          )?.hidden,
+        ).toBe(true);
+
+        Object.defineProperty(suiteOrchestratorStore, "activeGroupId", {
+          configurable: true,
+          get: () => "peer:alice",
+        });
+        chat.updateCallButtonsVisibility();
+        expect(
+          (
+            chat.shadowRoot?.querySelector(
+              '[data-action="call-voice"]',
+            ) as HTMLElement
+          )?.hidden,
+        ).toBe(false);
+        expect(
+          (
+            chat.shadowRoot?.querySelector(
+              '[data-action="call-video"]',
+            ) as HTMLElement
+          )?.hidden,
+        ).toBe(false);
+      } finally {
+        if (origDesc) {
+          Object.defineProperty(
+            suiteOrchestratorStore,
+            "activeGroupId",
+            origDesc,
+          );
+        } else {
+          delete suiteOrchestratorStore.activeGroupId;
+        }
+        document.body.removeChild(chat);
+      }
+    });
   });
 });

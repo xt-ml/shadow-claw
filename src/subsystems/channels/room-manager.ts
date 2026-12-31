@@ -19,6 +19,14 @@
 import { Signal } from "signal-polyfill";
 
 import { roomGroupId } from "../../db/rooms.js";
+import {
+  computeRoomAdmissionProof,
+  decryptRoomPayload,
+  encryptRoomPayload,
+  roomKeyToSecretString,
+  secretStringToRoomKey,
+  verifyRoomAdmissionProof,
+} from "../../security/room-crypto.js";
 import { ulid } from "../../utils/ulid.js";
 
 import type { MessageAttachment } from "../../content/types.js";
@@ -39,6 +47,8 @@ import type {
   A2AJsonRpcNotification,
   RoomA2UIActionEnvelope,
   RoomA2UIEnvelope,
+  RoomChallengePayload,
+  RoomEncryptedEnvelope,
   RoomInvitePayload,
   RoomJoinPayload,
   RoomLeavePayload,
@@ -76,6 +86,18 @@ export interface RoomManagerOptions {
   persistRoom?: (room: RoomMeta) => void;
   /** Remove a persisted room record. */
   removeRoom?: (roomId: string) => void;
+  /** Called when a locked room challenges the joining peer without a key. */
+  onRoomAuthRequired?: (info: {
+    roomId: string;
+    hostPeerId: string;
+    requiresPassphrase: boolean;
+  }) => void;
+  /** Called when an encrypted `folder/*` notification is decrypted inside a room. */
+  onFolderNotification?: (
+    fromPeerId: string,
+    method: string,
+    params: unknown,
+  ) => void;
 }
 
 /** Max remembered message ids per room for cross-path de-duplication. */
@@ -102,7 +124,9 @@ export class RoomManager {
       method === ROOM_METHOD.INVITE ||
       method === ROOM_METHOD.RELAY ||
       method === ROOM_METHOD.A2UI ||
-      method === ROOM_METHOD.A2UI_ACTION
+      method === ROOM_METHOD.A2UI_ACTION ||
+      method === ROOM_METHOD.CHALLENGE ||
+      method === ROOM_METHOD.ENCRYPTED
     );
   }
 
@@ -115,6 +139,12 @@ export class RoomManager {
 
   /** Per-room set of seen message ids (insertion-ordered for trimming). */
   private readonly _seen = new Map<string, Set<string>>();
+
+  /** Per-room 256-bit master keys for admission proofs & AES-256-GCM layer-2 encryption. */
+  private readonly _roomKeys = new Map<string, Uint8Array>();
+
+  /** Host: pending join challenge nonces keyed by `${roomId}:${peerId}`. */
+  private readonly _pendingJoinChallenges = new Map<string, string>();
 
   /**
    * Owner of each shared A2UI surface, keyed by surfaceId. Populated when the
@@ -245,6 +275,19 @@ export class RoomManager {
     return broadcastId;
   }
 
+  /**
+   * Broadcast a shared synced folder notification (`folder/*`) to all other
+   * members in a room using mesh delivery with host-relay fallback.
+   */
+  broadcastFolder(roomId: string, method: string, params: unknown): boolean {
+    const room = this._rooms.get(roomId);
+    if (!room) {
+      return false;
+    }
+    this._deliverToMembers(room, notification(method, params));
+    return true;
+  }
+
   // ---------------------------------------------------------------------------
   // Lifecycle (host + member)
   // ---------------------------------------------------------------------------
@@ -268,6 +311,44 @@ export class RoomManager {
   /** Get a joined room by id. */
   get(roomId: string): RoomMeta | null {
     return this._rooms.get(roomId) ?? null;
+  }
+
+  /** Set/persist the 256-bit encryption & admission key for a room. */
+  setRoomKey(
+    roomId: string,
+    keyBytes: Uint8Array,
+    opts?: { hasPassphrase?: boolean },
+  ): void {
+    const cleanId = roomId.trim();
+    if (!cleanId) {
+      return;
+    }
+    this._roomKeys.set(cleanId, keyBytes);
+    const room = this._rooms.get(cleanId);
+    if (room) {
+      const updated: RoomMeta = {
+        ...room,
+        encrypted: true,
+        ...(opts?.hasPassphrase !== undefined
+          ? { hasPassphrase: Boolean(opts.hasPassphrase) }
+          : {}),
+        roomKey: roomKeyToSecretString(keyBytes),
+      };
+      this._save(updated);
+    }
+  }
+
+  getRoomKey(roomId: string): Uint8Array | null {
+    return this._roomKeys.get(roomId.trim()) ?? null;
+  }
+
+  hasRoomKey(roomId: string): boolean {
+    return this._roomKeys.has(roomId.trim());
+  }
+
+  getRoomRendezvousSecret(roomId: string): string | null {
+    const key = this._roomKeys.get(roomId.trim());
+    return key ? roomKeyToSecretString(key) : null;
   }
 
   // ---------------------------------------------------------------------------
@@ -316,6 +397,14 @@ export class RoomManager {
         break;
       case ROOM_METHOD.A2UI_ACTION:
         this._onA2UIAction(params as RoomA2UIActionEnvelope);
+
+        break;
+      case ROOM_METHOD.CHALLENGE:
+        void this._onChallenge(fromPeerId, params as RoomChallengePayload);
+
+        break;
+      case ROOM_METHOD.ENCRYPTED:
+        void this._onEncrypted(fromPeerId, params as RoomEncryptedEnvelope);
 
         break;
     }
@@ -407,6 +496,7 @@ export class RoomManager {
 
     this._rooms.delete(roomId);
     this._seen.delete(roomId);
+    this._roomKeys.delete(roomId);
     this._opts.removeRoom?.(roomId);
     this._publish();
   }
@@ -423,8 +513,16 @@ export class RoomManager {
   /** Load persisted rooms at startup. */
   loadRooms(rooms: RoomMeta[]): void {
     this._rooms.clear();
+    this._roomKeys.clear();
     for (const room of rooms) {
       this._rooms.set(room.roomId, room);
+      if (room.roomKey) {
+        try {
+          this._roomKeys.set(room.roomId, secretStringToRoomKey(room.roomKey));
+        } catch {
+          // ignore malformed persisted room key
+        }
+      }
     }
 
     this._publish();
@@ -452,6 +550,34 @@ export class RoomManager {
     room: RoomMeta,
     note: A2AJsonRpcNotification,
   ): void {
+    const roomKey = this._roomKeys.get(room.roomId);
+    const shouldEncrypt =
+      Boolean(roomKey) &&
+      (note.method === ROOM_METHOD.MESSAGE ||
+        note.method === ROOM_METHOD.A2UI ||
+        note.method === ROOM_METHOD.A2UI_ACTION ||
+        note.method.startsWith("folder/"));
+
+    if (shouldEncrypt && roomKey) {
+      void encryptRoomPayload(roomKey, room.roomId, {
+        method: note.method,
+        params: note.params,
+      }).then((envelope) => {
+        const wrapped = notification(ROOM_METHOD.ENCRYPTED, {
+          roomId: room.roomId,
+          envelope,
+        } satisfies RoomEncryptedEnvelope);
+        const me = this._myPeerId;
+        for (const member of room.members) {
+          if (member.peerId === me) {
+            continue;
+          }
+          this._deliverToPeer(room, member.peerId, wrapped);
+        }
+      });
+      return;
+    }
+
     const me = this._myPeerId;
     for (const member of room.members) {
       if (member.peerId === me) {
@@ -649,17 +775,11 @@ export class RoomManager {
     this._opts.onMessage(inbound);
   }
 
-  /** Host: a peer requested to join. Add to roster and broadcast it. */
-  private _onJoin(fromPeerId: string, payload: RoomJoinPayload): void {
-    if (!payload || typeof payload.roomId !== "string") {
-      return;
-    }
-
-    const room = this._rooms.get(payload.roomId);
-    if (!room || room.hostPeerId !== this._myPeerId) {
-      return; // Only the host services join requests.
-    }
-
+  private _admitMember(
+    room: RoomMeta,
+    fromPeerId: string,
+    payload: RoomJoinPayload,
+  ): void {
     const member: RoomMember = payload.member ?? {
       peerId: fromPeerId,
       alias: fromPeerId,
@@ -677,6 +797,135 @@ export class RoomManager {
 
     this._save(room);
     this._broadcastRoster(room);
+  }
+
+  /** Host: a peer requested to join. Require HMAC proof if room has a key. */
+  private _onJoin(fromPeerId: string, payload: RoomJoinPayload): void {
+    if (!payload || typeof payload.roomId !== "string") {
+      return;
+    }
+
+    const room = this._rooms.get(payload.roomId);
+    if (!room || room.hostPeerId !== this._myPeerId) {
+      return; // Only the host services join requests.
+    }
+
+    const roomKey = this._roomKeys.get(room.roomId);
+    if (!roomKey) {
+      this._admitMember(room, fromPeerId, payload);
+      return;
+    }
+
+    const challengeKey = `${room.roomId}:${fromPeerId}`;
+    const expectedNonce = this._pendingJoinChallenges.get(challengeKey);
+    if (!expectedNonce || !payload.authNonce || !payload.authProof) {
+      const nonce = ulid();
+      this._pendingJoinChallenges.set(challengeKey, nonce);
+      this._opts.transport.sendToPeer(
+        fromPeerId,
+        notification(ROOM_METHOD.CHALLENGE, {
+          roomId: room.roomId,
+          nonce,
+          requiresPassphrase: Boolean(room.hasPassphrase),
+        } satisfies RoomChallengePayload),
+      );
+      return;
+    }
+
+    if (payload.authNonce !== expectedNonce) {
+      return;
+    }
+
+    void verifyRoomAdmissionProof(
+      roomKey,
+      room.roomId,
+      fromPeerId,
+      expectedNonce,
+      payload.authProof,
+    ).then((ok) => {
+      if (!ok) {
+        this._pendingJoinChallenges.delete(challengeKey);
+        return;
+      }
+      this._pendingJoinChallenges.delete(challengeKey);
+      this._admitMember(room, fromPeerId, payload);
+    });
+  }
+
+  private async _onChallenge(
+    fromPeerId: string,
+    payload: RoomChallengePayload,
+  ): Promise<void> {
+    if (
+      !payload ||
+      typeof payload.roomId !== "string" ||
+      typeof payload.nonce !== "string"
+    ) {
+      return;
+    }
+    const roomKey = this._roomKeys.get(payload.roomId);
+    if (!roomKey) {
+      this._opts.onRoomAuthRequired?.({
+        roomId: payload.roomId,
+        hostPeerId: fromPeerId,
+        requiresPassphrase: Boolean(payload.requiresPassphrase),
+      });
+      return;
+    }
+    const proof = await computeRoomAdmissionProof(
+      roomKey,
+      payload.roomId,
+      this._myPeerId,
+      payload.nonce,
+    );
+    const me = this._opts.getLocalMember();
+    this._opts.transport.sendToPeer(
+      fromPeerId,
+      notification(ROOM_METHOD.JOIN, {
+        roomId: payload.roomId,
+        member: me,
+        authNonce: payload.nonce,
+        authProof: proof,
+      } satisfies RoomJoinPayload),
+    );
+  }
+
+  private async _onEncrypted(
+    fromPeerId: string,
+    payload: RoomEncryptedEnvelope,
+  ): Promise<void> {
+    if (!payload || typeof payload.roomId !== "string" || !payload.envelope) {
+      return;
+    }
+    const roomKey = this._roomKeys.get(payload.roomId);
+    if (!roomKey) {
+      return;
+    }
+    try {
+      const inner = await decryptRoomPayload<{
+        method?: string;
+        params?: unknown;
+      }>(roomKey, payload.roomId, payload.envelope);
+      if (!inner || typeof inner.method !== "string") {
+        return;
+      }
+      if (inner.method.startsWith("folder/")) {
+        this._opts.onFolderNotification?.(
+          fromPeerId,
+          inner.method,
+          inner.params,
+        );
+        return;
+      }
+      if (
+        inner.method.startsWith("room/") &&
+        inner.method !== ROOM_METHOD.ENCRYPTED
+      ) {
+        this.handleNotification(fromPeerId, inner.method, inner.params);
+      }
+    } catch {
+      // Drop frames that fail AES-256-GCM decryption
+    }
   }
 
   /** Leave/disband notification. */

@@ -5,8 +5,23 @@ import {
   subscribeToPush,
   unsubscribeFromPush,
 } from "../../../subsystems/notifications/push-client.js";
+import {
+  CallAlertController,
+  getBrowserNotificationPermission,
+  getCallRingtoneDisplayName,
+  getDefaultCallAlertsConfig,
+  loadCallAlertsConfig,
+  requestBrowserNotificationPermission,
+  saveCallAlertsConfig,
+  showBrowserCallNotification,
+  type CallAlertsConfig,
+} from "../../../subsystems/notifications/call-alerts.js";
 
-import { CONFIG_KEYS } from "../../../config/config.js";
+import {
+  CONFIG_KEYS,
+  MAX_CALL_RINGTONE_FILE_BYTES,
+} from "../../../config/config.js";
+import { resolveRuntimeAsset } from "../../../utils/runtime-assets.js";
 import { getDb } from "../../../db/db.js";
 import { getConfig } from "../../../db/get-config.js";
 import { setConfig } from "../../../db/set-config.js";
@@ -36,6 +51,10 @@ export class ShadowClawNotifications extends ShadowClawElement {
     endpoint: string;
     created_at: string;
   }> = [];
+  public _callAlertsConfig: CallAlertsConfig = getDefaultCallAlertsConfig();
+  public _callAlertsPreview: CallAlertController | null = null;
+  private _previewTimer: ReturnType<typeof setInterval> | null = null;
+  private _listenersBound = false;
 
   constructor() {
     super();
@@ -47,6 +66,7 @@ export class ShadowClawNotifications extends ShadowClawElement {
       throw new Error("shadowRoot not found");
     }
 
+    await this.loadCallAlertsState();
     await this.refreshState();
     await this.loadProxyConfig();
     await this.loadSubscriptions();
@@ -54,11 +74,71 @@ export class ShadowClawNotifications extends ShadowClawElement {
     this.bindEventListeners();
   }
 
+  disconnectedCallback() {
+    this.stopRingtonePreview();
+    this._callAlertsPreview?.dispose();
+    this._callAlertsPreview = null;
+    this._listenersBound = false;
+  }
+
   bindEventListeners() {
     const root = this.shadowRoot;
-    if (!root) {
+    if (!root || this._listenersBound) {
       return;
     }
+    this._listenersBound = true;
+
+    root
+      .querySelector('[data-action="toggle-browser-notifications"]')
+      ?.addEventListener("click", () =>
+        this.handleToggleBrowserNotifications(),
+      );
+
+    root
+      .querySelector('[data-action="test-browser-notification"]')
+      ?.addEventListener("click", () => this.handleTestBrowserNotification());
+
+    root
+      .querySelector('[data-action="toggle-call-ringtone"]')
+      ?.addEventListener("click", () => this.handleToggleCallRingtone());
+
+    root
+      .querySelector('[data-action="toggle-call-ringback"]')
+      ?.addEventListener("click", () => this.handleToggleCallRingback());
+
+    root
+      .querySelector('[data-input="call-ringtone-volume"]')
+      ?.addEventListener("input", (e) => this.handleRingtoneVolumeInput(e));
+
+    root
+      .querySelector('[data-input="call-ringtone-volume"]')
+      ?.addEventListener("change", (e) => this.handleRingtoneVolumeChange(e));
+
+    root
+      .querySelector('[data-input="call-ringtone-url"]')
+      ?.addEventListener("change", (e) => this.handleRingtoneUrlChange(e));
+
+    root
+      .querySelector('[data-action="test-call-ringtone"]')
+      ?.addEventListener("click", () => this.handleTestCallRingtone());
+
+    root
+      .querySelector('[data-action="upload-call-ringtone"]')
+      ?.addEventListener("click", () => {
+        (
+          root.querySelector(
+            '[data-input="call-ringtone-file"]',
+          ) as HTMLInputElement | null
+        )?.click();
+      });
+
+    root
+      .querySelector('[data-input="call-ringtone-file"]')
+      ?.addEventListener("change", (e) => this.handleRingtoneFileChange(e));
+
+    root
+      .querySelector('[data-action="reset-call-ringtone"]')
+      ?.addEventListener("click", () => this.handleResetCallRingtone());
 
     root
       .querySelector('[data-action="toggle-push"]')
@@ -79,6 +159,319 @@ export class ShadowClawNotifications extends ShadowClawElement {
     root
       .querySelector('[data-input="push-proxy-url"]')
       ?.addEventListener("change", (e) => this.handleProxyUrlChange(e));
+  }
+
+  async loadCallAlertsState() {
+    this._callAlertsConfig = await loadCallAlertsConfig();
+    this.renderCallAlertsState();
+  }
+
+  renderCallAlertsState() {
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+
+    const cfg = this._callAlertsConfig;
+    const permission = getBrowserNotificationPermission();
+    const effectiveNotifChecked =
+      cfg.notificationsEnabled && permission === "granted";
+
+    const notifToggle = root.querySelector(
+      '[data-action="toggle-browser-notifications"]',
+    );
+    const notifStatus = root.querySelector(
+      '[data-info="browser-notifications-status"]',
+    );
+    const permBadge = root.querySelector(
+      '[data-info="browser-notifications-permission"]',
+    );
+
+    if (notifToggle) {
+      notifToggle.setAttribute("aria-checked", String(effectiveNotifChecked));
+    }
+    if (notifStatus) {
+      if (permission === "unsupported") {
+        notifStatus.textContent = "Unsupported in this browser";
+      } else if (permission === "denied") {
+        notifStatus.textContent = "Blocked by browser";
+      } else if (effectiveNotifChecked) {
+        notifStatus.textContent = "Enabled";
+      } else if (cfg.notificationsEnabled && permission === "default") {
+        notifStatus.textContent = "Needs permission";
+      } else {
+        notifStatus.textContent = "Disabled";
+      }
+    }
+    if (permBadge) {
+      permBadge.setAttribute("data-permission", permission);
+      permBadge.textContent = `Permission: ${permission}`;
+    }
+
+    const ringToggle = root.querySelector(
+      '[data-action="toggle-call-ringtone"]',
+    );
+    const ringStatus = root.querySelector('[data-info="call-ringtone-status"]');
+    if (ringToggle) {
+      ringToggle.setAttribute("aria-checked", String(cfg.ringtoneEnabled));
+    }
+    if (ringStatus) {
+      ringStatus.textContent = `Incoming Ringtone: ${cfg.ringtoneEnabled ? "Enabled" : "Disabled"}`;
+    }
+
+    const backToggle = root.querySelector(
+      '[data-action="toggle-call-ringback"]',
+    );
+    const backStatus = root.querySelector('[data-info="call-ringback-status"]');
+    if (backToggle) {
+      backToggle.setAttribute("aria-checked", String(cfg.ringbackEnabled));
+    }
+    if (backStatus) {
+      backStatus.textContent = `Outgoing Ringback: ${cfg.ringbackEnabled ? "Enabled" : "Disabled"}`;
+    }
+
+    const pct = Math.round(cfg.volume * 100);
+    const slider = root.querySelector(
+      '[data-input="call-ringtone-volume"]',
+    ) as HTMLInputElement | null;
+    const valueEl = root.querySelector(
+      '[data-info="call-ringtone-volume-value"]',
+    );
+    if (slider) {
+      slider.value = String(pct);
+    }
+    if (valueEl) {
+      valueEl.textContent = `${pct}%`;
+    }
+
+    const sourceEl = root.querySelector('[data-info="call-ringtone-source"]');
+    if (sourceEl) {
+      sourceEl.textContent = getCallRingtoneDisplayName(cfg);
+    }
+
+    const urlInput = root.querySelector(
+      '[data-input="call-ringtone-url"]',
+    ) as HTMLInputElement | null;
+    if (urlInput) {
+      urlInput.value = cfg.ringtoneUrl.startsWith("data:")
+        ? ""
+        : cfg.ringtoneUrl;
+    }
+
+    this.updatePreviewButton();
+  }
+
+  private updatePreviewButton() {
+    const btn = this.shadowRoot?.querySelector(
+      '[data-action="test-call-ringtone"]',
+    ) as HTMLButtonElement | null;
+    if (!btn) {
+      return;
+    }
+    const playing = Boolean(this._callAlertsPreview?.isPreviewPlaying());
+    btn.setAttribute("aria-pressed", String(playing));
+    btn.textContent = playing ? "⏹ Stop Ringtone" : "▶ Test Ringtone";
+  }
+
+  private stopRingtonePreview() {
+    if (this._previewTimer !== null) {
+      clearInterval(this._previewTimer);
+      this._previewTimer = null;
+    }
+    this._callAlertsPreview?.stopPreview();
+    this.updatePreviewButton();
+  }
+
+  async handleToggleBrowserNotifications() {
+    const permission = getBrowserNotificationPermission();
+    const currentlyEffective =
+      this._callAlertsConfig.notificationsEnabled && permission === "granted";
+
+    if (currentlyEffective) {
+      this._callAlertsConfig = await saveCallAlertsConfig({
+        notificationsEnabled: false,
+      });
+      this.renderCallAlertsState();
+      showSuccess("Browser call notifications disabled.");
+      return;
+    }
+
+    if (permission === "unsupported") {
+      this.renderCallAlertsState();
+      showError("Browser Notifications API is not supported in this browser.");
+      return;
+    }
+
+    let nextPerm: NotificationPermission | "unsupported" = permission;
+    if (nextPerm === "default") {
+      nextPerm = await requestBrowserNotificationPermission();
+    }
+
+    if (nextPerm !== "granted") {
+      this._callAlertsConfig = await saveCallAlertsConfig({
+        notificationsEnabled: false,
+      });
+      this.renderCallAlertsState();
+      showError(
+        "Notification permission was denied. Enable notifications in your browser site settings.",
+      );
+      return;
+    }
+
+    this._callAlertsConfig = await saveCallAlertsConfig({
+      notificationsEnabled: true,
+    });
+    this.renderCallAlertsState();
+    showSuccess("Browser call notifications enabled.");
+  }
+
+  async handleTestBrowserNotification() {
+    let permission = getBrowserNotificationPermission();
+    if (permission === "unsupported") {
+      showError("Browser Notifications API is not supported in this browser.");
+      return;
+    }
+    if (permission === "default") {
+      permission = await requestBrowserNotificationPermission();
+      this.renderCallAlertsState();
+    }
+    if (permission !== "granted") {
+      showError(
+        "Notification permission is blocked. Allow notifications in your browser settings to test.",
+      );
+      return;
+    }
+
+    const notification = showBrowserCallNotification({
+      title: "ShadowClaw Call Alert",
+      body: "Incoming call notifications are enabled.",
+      tag: "shadow-claw-call-test",
+      icon: resolveRuntimeAsset("assets/icons/192.png"),
+      silent: this._callAlertsConfig.ringtoneEnabled,
+    });
+    if (notification) {
+      showSuccess("Test browser notification sent.");
+    } else {
+      showError("Could not display browser notification.");
+    }
+  }
+
+  async handleToggleCallRingtone() {
+    const nextEnabled = !this._callAlertsConfig.ringtoneEnabled;
+    this._callAlertsConfig = await saveCallAlertsConfig({
+      ringtoneEnabled: nextEnabled,
+    });
+    this.renderCallAlertsState();
+    showSuccess(
+      `Incoming call ringtone ${nextEnabled ? "enabled" : "disabled"}.`,
+    );
+  }
+
+  async handleToggleCallRingback() {
+    const nextEnabled = !this._callAlertsConfig.ringbackEnabled;
+    this._callAlertsConfig = await saveCallAlertsConfig({
+      ringbackEnabled: nextEnabled,
+    });
+    this.renderCallAlertsState();
+    showSuccess(
+      `Outgoing ringback tone ${nextEnabled ? "enabled" : "disabled"}.`,
+    );
+  }
+
+  handleRingtoneVolumeInput(e: Event) {
+    const slider = e.target as HTMLInputElement;
+    const pct = Math.max(0, Math.min(100, Number(slider.value) || 0));
+    const valueEl = this.shadowRoot?.querySelector(
+      '[data-info="call-ringtone-volume-value"]',
+    );
+    if (valueEl) {
+      valueEl.textContent = `${pct}%`;
+    }
+    this._callAlertsPreview?.setPreviewVolume(pct / 100);
+  }
+
+  async handleRingtoneVolumeChange(e: Event) {
+    const slider = e.target as HTMLInputElement;
+    const pct = Math.max(0, Math.min(100, Number(slider.value) || 0));
+    const volume = pct / 100;
+    this._callAlertsConfig = await saveCallAlertsConfig({ volume });
+    this._callAlertsPreview?.setPreviewVolume(volume);
+    this.renderCallAlertsState();
+  }
+
+  async handleRingtoneUrlChange(e: Event) {
+    const input = e.target as HTMLInputElement;
+    const url = input.value.trim();
+    this.stopRingtonePreview();
+    this._callAlertsConfig = await saveCallAlertsConfig({
+      ringtoneUrl: url,
+      ringtoneName: "",
+    });
+    this.renderCallAlertsState();
+    showSuccess(
+      url ? "Custom ringtone URL saved." : "Ringtone reset to default.",
+    );
+  }
+
+  handleTestCallRingtone() {
+    this._callAlertsPreview ??= new CallAlertController({
+      loadConfig: async () => this._callAlertsConfig,
+    });
+    if (this._callAlertsPreview.isPreviewPlaying()) {
+      this.stopRingtonePreview();
+      return;
+    }
+    this._callAlertsPreview.startPreview(this._callAlertsConfig);
+    this.updatePreviewButton();
+    if (this._previewTimer !== null) {
+      clearInterval(this._previewTimer);
+    }
+    this._previewTimer = setInterval(() => {
+      if (!this._callAlertsPreview?.isPreviewPlaying()) {
+        this.stopRingtonePreview();
+      }
+    }, 250);
+  }
+
+  async handleRingtoneFileChange(e: Event) {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) {
+      return;
+    }
+    if (file.size > MAX_CALL_RINGTONE_FILE_BYTES) {
+      showError("Ringtone audio file must be 2 MB or smaller.");
+      return;
+    }
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () =>
+          reject(reader.error ?? new Error("Failed to read audio file."));
+        reader.readAsDataURL(file);
+      });
+      this.stopRingtonePreview();
+      this._callAlertsConfig = await saveCallAlertsConfig({
+        ringtoneUrl: dataUrl,
+        ringtoneName: file.name,
+      });
+      this.renderCallAlertsState();
+      showSuccess(`Custom ringtone "${file.name}" saved.`);
+    } catch (err) {
+      showError(`Failed to load audio file: ${(err as Error).message}`);
+    }
+  }
+
+  async handleResetCallRingtone() {
+    this.stopRingtonePreview();
+    this._callAlertsConfig = await saveCallAlertsConfig({
+      ringtoneUrl: "",
+      ringtoneName: "",
+    });
+    this.renderCallAlertsState();
+    showSuccess("Ringtone reset to default.");
   }
 
   renderSubscriptionList() {

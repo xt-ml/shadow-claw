@@ -73,6 +73,13 @@ import { renderTransformersJsBrowserModelOptions } from "../settings/shadow-claw
 import { computeTokenDisplayValues } from "./utils/compute-token-display-values.js";
 import { escapeHtml } from "../../utils/html.js";
 import { getPeerChatDisplayStatus } from "./utils/get-peer-chat-display-status.js";
+import {
+  parseFolderShareLinks,
+  renderSharedFolderShareCard,
+} from "./utils/shared-folder-card.js";
+import { DEFAULT_GROUP_ID } from "../../config/config.js";
+import { createSharedFolderRecord } from "../../db/shared-folders.js";
+import { createGroupDirectory } from "../../storage/create-group-directory.js";
 
 import type { ShadowClawDatabase } from "../../db/types.js";
 import type { AppDialogOptions } from "../../ui/types.js";
@@ -167,6 +174,13 @@ export class ShadowClawChat extends ShadowClawElement {
     this.setupEffects();
     this.setupActivityLogVisibility();
     this.bindEventListeners();
+    this.updateCallButtonsVisibility();
+    this.addCleanup(
+      effect(() => {
+        orchestratorStore.activeGroupId;
+        this.updateCallButtonsVisibility();
+      }),
+    );
     await this.checkPromptApiOnboarding();
   }
 
@@ -419,6 +433,27 @@ export class ShadowClawChat extends ShadowClawElement {
           void this.queueSelectedFiles(event.target);
         }
       });
+
+    for (const [action, kind] of [
+      ["call-voice", "audio"],
+      ["call-video", "video"],
+      ["call-screen", "screen"],
+    ] as const) {
+      root
+        .querySelector(`[data-action="${action}"]`)
+        ?.addEventListener("click", () => {
+          this.dispatchEvent(
+            new CustomEvent("shadow-claw-call-start", {
+              detail: {
+                groupId: orchestratorStore.activeGroupId,
+                kind,
+              },
+              bubbles: true,
+              composed: true,
+            }),
+          );
+        });
+    }
 
     root
       .querySelector('[data-action="compact-chat"]')
@@ -1452,6 +1487,17 @@ export class ShadowClawChat extends ShadowClawElement {
               contentEl.appendChild(attachmentsEl);
             }
 
+            if (msg.content && msg.content.includes("join=")) {
+              await this.renderSharedFolderCards(
+                contentEl,
+                msg.content,
+                msg.groupId,
+              );
+              if (!this.isLatestRender(renderVersion)) {
+                return false;
+              }
+            }
+
             if (msg.a2uiEnvelopes && msg.a2uiEnvelopes.length > 0) {
               const interceptorEl = document.createElement(
                 "shadow-claw-a2ui-interceptor",
@@ -2097,6 +2143,117 @@ export class ShadowClawChat extends ShadowClawElement {
         composed: true,
       }),
     );
+  }
+
+  updateCallButtonsVisibility(): void {
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+    const groupId = orchestratorStore.activeGroupId || "";
+    const isPeerOrRoom =
+      groupId.startsWith("peer:") || groupId.startsWith("room:");
+    const supportsScreen =
+      typeof navigator !== "undefined" &&
+      typeof navigator.mediaDevices?.getDisplayMedia === "function";
+
+    const voiceBtn = root.querySelector(
+      '[data-action="call-voice"]',
+    ) as HTMLElement | null;
+    const videoBtn = root.querySelector(
+      '[data-action="call-video"]',
+    ) as HTMLElement | null;
+    const screenBtn = root.querySelector(
+      '[data-action="call-screen"]',
+    ) as HTMLElement | null;
+
+    if (voiceBtn) voiceBtn.hidden = !isPeerOrRoom;
+    if (videoBtn) videoBtn.hidden = !isPeerOrRoom;
+    if (screenBtn) screenBtn.hidden = !(isPeerOrRoom && supportsScreen);
+  }
+
+  private async renderSharedFolderCards(
+    container: HTMLElement,
+    text: string,
+    groupId: string,
+  ): Promise<void> {
+    const links = await parseFolderShareLinks(text);
+    if (links.length === 0) {
+      return;
+    }
+
+    const doc = container.ownerDocument || document;
+    for (const { url, bundle } of links) {
+      const card = renderSharedFolderShareCard(doc, {
+        bundle,
+        url,
+        onConnect: async (b) => {
+          const db = this.db || (await getDb());
+          if (!db) {
+            throw new Error("Database is not ready");
+          }
+          const slug =
+            (b.name || b.id)
+              .toLowerCase()
+              .replace(/[^a-z0-9_-]+/g, "-")
+              .replace(/^-+|-+$/g, "") || b.id;
+          const storageGroupId = groupId || DEFAULT_GROUP_ID;
+          const record = await createSharedFolderRecord(db, {
+            folderId: b.id,
+            name: b.name || b.id,
+            scope: b.host ? `peer:${b.host}` : `shared:${b.id}`,
+            storageGroupId,
+            localPath: `shared/${slug}`,
+            connected: true,
+            peers: b.host
+              ? [
+                  {
+                    peerId: b.host,
+                    mode: "read-write",
+                    lastSeenAt: Date.now(),
+                  },
+                ]
+              : [],
+          });
+          await createGroupDirectory(
+            db,
+            storageGroupId,
+            record.localPath,
+          ).catch(() => undefined);
+          (orchestratorStore.orchestrator as any)?.folderSync?.registerFolder?.(
+            record,
+          );
+          if (b.host) {
+            const peerjs = (orchestratorStore.orchestrator as any)?.peerjs;
+            peerjs?.connectPeer?.(b.host);
+            if (peerjs?.isPeerConnected?.(b.host)) {
+              void (
+                orchestratorStore.orchestrator as any
+              )?.folderSync?.handlePeerConnected?.(b.host);
+            }
+          }
+          await orchestratorStore.loadFiles?.(db);
+          document.dispatchEvent(
+            new CustomEvent("shadow-claw-shared-folders-changed", {
+              detail: { folderId: record.folderId },
+              bubbles: true,
+              composed: true,
+            }),
+          );
+          showSuccess(`Connected shared folder "${record.name}"`, 3000);
+        },
+        onOpen: () => {
+          document.dispatchEvent(
+            new CustomEvent("shadow-claw-navigate", {
+              detail: { page: "files", groupId },
+              bubbles: true,
+              composed: true,
+            }),
+          );
+        },
+      });
+      container.appendChild(card);
+    }
   }
 
   async checkPromptApiOnboarding(): Promise<void> {

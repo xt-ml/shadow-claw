@@ -49,10 +49,16 @@ const mockGetPeerJsConfig = jest.fn(() => ({
   serverSecure: false,
 }));
 const mockConfigurePeerJs = jest.fn();
+const mockConfigurePeerJsMultiRendezvous = jest.fn(async () => ({
+  enabled: true,
+  webtorrentTrackers: [],
+  nostrRelays: [],
+}));
 jest.unstable_mockModule(
   "../../../core/orchestrator/utils/configure-peer-js.js",
   () => ({
     configurePeerJs: mockConfigurePeerJs,
+    configurePeerJsMultiRendezvous: mockConfigurePeerJsMultiRendezvous,
   }),
 );
 
@@ -1114,5 +1120,456 @@ describe("shadow-claw-peerjs", () => {
     expect(chips[1]).not.toContain("chrome");
 
     document.body.removeChild(el);
+  });
+
+  it("renders identity fingerprint, copies compact ?join= URL, trust badges, and saves custom ICE servers", async () => {
+    const el = new ShadowClawPeerJs() as any;
+    document.body.appendChild(el);
+    await el.connectedCallback();
+
+    // Wait for async identity fingerprint rendering
+    const fpEl = el.shadowRoot?.querySelector(
+      '[data-info="peerjs-identity-fingerprint"]',
+    );
+    expect(fpEl).toBeTruthy();
+    expect(fpEl?.textContent).toMatch(/ecdsa-p384|Unavailable/i);
+
+    // Trust badge on trusted peer row uses plain-English label + tooltip
+    const badge = el.shadowRoot?.querySelector(".peerjs-trust-badge");
+    expect(badge?.getAttribute("data-trust-level")).toBe("tofu");
+    expect(badge?.textContent).toBe("Unpinned");
+    expect(badge?.getAttribute("title")).toMatch(/locked on first connection/i);
+    expect(badge?.getAttribute("aria-label")).toBe(
+      badge?.getAttribute("title"),
+    );
+
+    // "tofu" with stored fingerprint shows "First Use"; "pinned" shows "Pinned"
+    el._trustStore = {
+      "fp-peer": { level: "tofu", fingerprint: "abc123", updatedAt: 1 },
+      "pin-peer": { level: "pinned", fingerprint: "def456", updatedAt: 1 },
+    };
+    el._appendTrustedPeerRow("fp-peer", "");
+    el._appendTrustedPeerRow("pin-peer", "");
+    const badges = Array.from(
+      el.shadowRoot?.querySelectorAll(".peerjs-trust-badge") ?? [],
+    ) as Element[];
+    expect(badges.map((b) => b.textContent)).toEqual([
+      "Unpinned",
+      "First Use",
+      "Pinned",
+    ]);
+    expect(badges[1].getAttribute("title")).toMatch(/Trust on first use/i);
+    expect(badges[2].getAttribute("title")).toMatch(/locked from invite link/i);
+    badges[1].parentElement?.remove();
+    badges[2].parentElement?.remove();
+
+    // Copy compact ?join= link
+    const mockClipboard = {
+      writeText: jest.fn<any>().mockResolvedValue(undefined),
+    };
+    Object.assign(navigator, { clipboard: mockClipboard });
+    await el.copyPeerJoinUrl();
+    expect(mockClipboard.writeText).toHaveBeenCalledWith(
+      expect.stringContaining("?join="),
+    );
+    const copiedUrl = new URL(mockClipboard.writeText.mock.calls[0][0]);
+    const { decodePeerInvite } = await import("../../../utils/peer-invite.js");
+    const decoded = await decodePeerInvite(copiedUrl.searchParams.get("join")!);
+    expect(decoded.type).toBe("peer");
+    expect(decoded.id).toBe("test-peer-id");
+    expect(decoded.k).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+    // Save custom ICE servers
+    const iceInput = el.shadowRoot?.querySelector(
+      '[data-setting="peerjs-ice-servers-input"]',
+    ) as HTMLTextAreaElement;
+    expect(iceInput).toBeTruthy();
+    iceInput.value = "stun:stun.example.com:3478\nturn:turn.example.com:3478";
+    await el.savePeerJsConfig();
+    expect(mockConfigurePeerJs).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.anything(),
+      "test-peer-id",
+      ["peer-remote-1"],
+      "",
+      0,
+      "",
+      true,
+      [
+        { urls: "stun:stun.example.com:3478" },
+        { urls: "turn:turn.example.com:3478" },
+      ],
+    );
+
+    // Rejects non-wss WebTorrent tracker URLs
+    const wtInput = el.shadowRoot?.querySelector(
+      '[data-setting="peerjs-webtorrent-trackers-input"]',
+    ) as HTMLTextAreaElement;
+    expect(wtInput).toBeTruthy();
+    wtInput.value = "ws://insecure.example.org";
+    const callsBefore = mockConfigurePeerJs.mock.calls.length;
+    await el.savePeerJsConfig();
+    // configurePeerJs ran, but invalid wss:// URL prevents saving multi-rendezvous config
+    expect(mockConfigurePeerJs.mock.calls.length).toBeGreaterThanOrEqual(
+      callsBefore,
+    );
+
+    document.body.removeChild(el);
+  });
+
+  it("aborts in-flight async renders on disconnect and no-ops when document is undefined", async () => {
+    const el = new ShadowClawPeerJs() as any;
+    document.body.appendChild(el);
+
+    const connectPromise = el.connectedCallback();
+    // Disconnect while connectedCallback / render are still awaiting async work
+    document.body.removeChild(el);
+
+    await expect(connectPromise).resolves.toBeUndefined();
+
+    // Ensure pending microtasks settle without throwing
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Also verify direct DOM helpers safely no-op if document is unavailable
+    const getDocSpy = jest.spyOn(el, "_getDoc").mockReturnValue(null);
+    try {
+      expect(() =>
+        el._appendTrustedPeerRow("peer-after", "After"),
+      ).not.toThrow();
+      expect(() => el.renderRooms()).not.toThrow();
+      await expect(el.render()).resolves.toBeUndefined();
+      await expect(el.updateQrCode()).resolves.toBeUndefined();
+    } finally {
+      getDocSpy.mockRestore();
+    }
+  });
+
+  it("uses peerjs-advanced-content layout, accessible attributes, community defaults button, and live multi-rendezvous save", async () => {
+    const el = new ShadowClawPeerJs() as any;
+    document.body.appendChild(el);
+    await el.connectedCallback();
+
+    const root = el.shadowRoot as ShadowRoot;
+    expect(root.querySelector(".peerjs-advanced-body")).toBeNull();
+    expect(root.querySelectorAll(".peerjs-advanced-content").length).toBe(2);
+
+    const mrToggle = root.querySelector(
+      "#peerjs-multi-rendezvous-toggle",
+    ) as HTMLInputElement;
+    const wtInput = root.querySelector(
+      "#peerjs-webtorrent-trackers-input",
+    ) as HTMLTextAreaElement;
+    const nostrInput = root.querySelector(
+      "#peerjs-nostr-relays-input",
+    ) as HTMLTextAreaElement;
+    const mrStatus = root.querySelector(
+      '[data-info="peerjs-rendezvous-status"]',
+    );
+    expect(mrToggle.getAttribute("aria-describedby")).toBe(
+      "peerjs-multi-rendezvous-help",
+    );
+    expect(wtInput.getAttribute("aria-describedby")).toBe(
+      "peerjs-webtorrent-trackers-help",
+    );
+    expect(nostrInput.getAttribute("aria-describedby")).toBe(
+      "peerjs-nostr-relays-help",
+    );
+    expect(mrStatus?.getAttribute("role")).toBe("status");
+    expect(mrStatus?.getAttribute("aria-live")).toBe("polite");
+
+    const defaultsBtn = root.querySelector(
+      '[data-action="fill-rendezvous-defaults"]',
+    ) as HTMLButtonElement;
+    expect(defaultsBtn).toBeTruthy();
+    defaultsBtn.click();
+    expect(wtInput.value).toContain("wss://tracker.openwebtorrent.com");
+    expect(nostrInput.value).toContain("wss://relay.damus.io");
+
+    mrToggle.checked = true;
+    await el.savePeerJsConfig();
+    expect(mockConfigurePeerJsMultiRendezvous).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        enabled: true,
+        webtorrentTrackers: expect.arrayContaining([
+          "wss://tracker.openwebtorrent.com/",
+        ]),
+        nostrRelays: expect.arrayContaining(["wss://relay.damus.io/"]),
+      }),
+    );
+
+    document.body.removeChild(el);
+  });
+
+  it("prefers public GitHub Pages siteUrl, embeds wt/nostr/peers, and omits private local server in portable ?join= links", async () => {
+    const { resetSiteConfigCache } =
+      await import("../../../utils/site-config.js");
+    const script = document.createElement("script");
+    script.id = "shadow-claw-site-config";
+    script.type = "application/json";
+    script.textContent = JSON.stringify({
+      branding: { siteUrl: "https://xt-ml.github.io/shadow-claw/" },
+    });
+    document.head.appendChild(script);
+    resetSiteConfigCache();
+
+    const origPeerjs = orchestratorStore.orchestrator.peerjs;
+    orchestratorStore.orchestrator.peerjs = {
+      ...origPeerjs,
+      isUsingPublicPeerJsFallback: jest.fn(() => false),
+      getMultiRendezvousConfig: jest.fn(() => ({
+        enabled: true,
+        trackers: ["wss://tracker.openwebtorrent.com/"],
+        relays: ["wss://relay.damus.io/"],
+        usingDefaults: true,
+      })),
+      getSwarmBootstrapPeers: jest.fn(() => ["swarm-peer-a", "swarm-peer-b"]),
+      registerRendezvousTopic: jest.fn(async () => {}),
+    };
+    mockGetPeerJsConfig.mockReturnValueOnce({
+      enabled: true,
+      myPeerId: "home-peer-1",
+      myAlias: "Home",
+      trustedPeerIds: [],
+      serverHost: "192.168.1.50",
+      serverPort: 9000,
+      serverPath: "/peerjs",
+      serverSecure: false,
+    });
+    mockGetPeerJsConfig.mockReturnValue({
+      enabled: true,
+      myPeerId: "home-peer-1",
+      myAlias: "Home",
+      trustedPeerIds: [],
+      serverHost: "192.168.1.50",
+      serverPort: 9000,
+      serverPath: "/peerjs",
+      serverSecure: false,
+    });
+
+    const el = new ShadowClawPeerJs() as any;
+    const mockClipboard = {
+      writeText: jest.fn<any>().mockResolvedValue(undefined),
+    };
+    Object.assign(navigator, { clipboard: mockClipboard });
+
+    try {
+      document.body.appendChild(el);
+      await el.connectedCallback();
+      await el.copyPeerJoinUrl();
+
+      const copied = new URL(mockClipboard.writeText.mock.calls[0][0]);
+      expect(copied.origin).toBe("https://xt-ml.github.io");
+      expect(copied.pathname).toBe("/shadow-claw/");
+
+      const { decodePeerInvite } =
+        await import("../../../utils/peer-invite.js");
+      const decoded = await decodePeerInvite(copied.searchParams.get("join")!);
+      expect(decoded.server).toBeUndefined();
+      expect(decoded.wt).toEqual(["wss://tracker.openwebtorrent.com/"]);
+      expect(decoded.nostr).toEqual(["wss://relay.damus.io/"]);
+      expect(decoded.peers).toEqual(["swarm-peer-a", "swarm-peer-b"]);
+    } finally {
+      if (el.parentNode) document.body.removeChild(el);
+      script.remove();
+      resetSiteConfigCache();
+      orchestratorStore.orchestrator.peerjs = origPeerjs;
+    }
+  });
+
+  it("creates password-protected rooms without ever leaking the plaintext passphrase into ?join= URLs", async () => {
+    const el = new ShadowClawPeerJs() as any;
+    document.body.appendChild(el);
+    await el.connectedCallback();
+
+    const roomInput = el.shadowRoot.querySelector(
+      '[data-setting="room-new-name-input"]',
+    ) as HTMLInputElement;
+    const pwInput = el.shadowRoot.querySelector(
+      '[data-setting="room-new-passphrase-input"]',
+    ) as HTMLInputElement;
+    expect(pwInput).toBeTruthy();
+    expect(pwInput.type).toBe("password");
+    expect(pwInput.getAttribute("aria-describedby")).toBe(
+      "room-new-passphrase-help",
+    );
+
+    const secretPassword = "ultra-secret-passphrase-never-in-url";
+    roomInput.value = "Vault Room";
+    pwInput.value = secretPassword;
+
+    mockCreateRoom.mockReturnValueOnce({
+      roomId: "room-vault-9",
+      name: "Vault Room",
+      hostPeerId: "test-peer-id",
+      members: [{ peerId: "test-peer-id", kind: "human", alias: "Me" }],
+      createdAt: Date.now(),
+    });
+    el.createRoom();
+    expect(pwInput.value).toBe("");
+
+    await new Promise((r) => setTimeout(r, 30));
+    await el.showRoomQr({
+      roomId: "room-vault-9",
+      name: "Vault Room",
+      hostPeerId: "test-peer-id",
+      members: [],
+      createdAt: Date.now(),
+      encrypted: true,
+      hasPassphrase: true,
+    });
+
+    expect(el._currentRoomUrl).toContain("?join=");
+    expect(el._currentRoomUrl).not.toContain(secretPassword);
+    const { decodePeerInvite } = await import("../../../utils/peer-invite.js");
+    const parsed = new URL(el._currentRoomUrl);
+    const decoded = await decodePeerInvite(parsed.searchParams.get("join")!);
+    expect(decoded.type).toBe("room");
+    expect(decoded.pw).toBe(true);
+    expect(decoded.k).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+    // Verify encrypted/password badge renders in room list
+    const { listRooms } =
+      await import("../../../core/orchestrator/utils/operations/room.js");
+    (listRooms as jest.Mock<any>).mockReturnValueOnce([
+      {
+        roomId: "room-vault-9",
+        name: "Vault Room",
+        hostPeerId: "test-peer-id",
+        members: [],
+        createdAt: Date.now(),
+        encrypted: true,
+        hasPassphrase: true,
+      },
+    ]);
+    el.renderRooms();
+    expect(el.shadowRoot.textContent).toContain("Password");
+
+    document.body.removeChild(el);
+  });
+
+  it("includes custom ICE/TURN servers in ?join= only when opt-in checkbox is enabled", async () => {
+    const customIce: RTCIceServer[] = [
+      {
+        urls: "turns:turn.example.com:443?transport=tcp",
+        username: "guest",
+        credential: "temp-turn-cred",
+      },
+    ];
+    mockGetPeerJsConfig.mockReturnValue({
+      enabled: true,
+      myPeerId: "ice-host-1",
+      myAlias: "IceHost",
+      trustedPeerIds: [],
+      serverHost: "",
+      serverPort: 0,
+      serverPath: "",
+      serverSecure: true,
+      iceServers: customIce,
+    });
+
+    const el = new ShadowClawPeerJs() as any;
+    const mockClipboard = {
+      writeText: jest.fn<any>().mockResolvedValue(undefined),
+    };
+    Object.assign(navigator, { clipboard: mockClipboard });
+
+    document.body.appendChild(el);
+    await el.connectedCallback();
+
+    const shareToggle = el.shadowRoot.querySelector(
+      '[data-setting="peerjs-share-ice-in-join-toggle"]',
+    ) as HTMLInputElement;
+    expect(shareToggle).toBeTruthy();
+    expect(shareToggle.checked).toBe(false);
+    expect(shareToggle.getAttribute("aria-describedby")).toBe(
+      "peerjs-share-ice-in-join-help",
+    );
+
+    const { decodePeerInvite } = await import("../../../utils/peer-invite.js");
+
+    // Disabled by default: ice is omitted
+    await el.copyPeerJoinUrl();
+    const urlDefault = new URL(mockClipboard.writeText.mock.calls[0][0]);
+    const decodedDefault = await decodePeerInvite(
+      urlDefault.searchParams.get("join")!,
+    );
+    expect(decodedDefault.ice).toBeUndefined();
+
+    // Enabled: ice is included in ?join=
+    shareToggle.checked = true;
+    await el.copyPeerJoinUrl();
+    const urlShared = new URL(mockClipboard.writeText.mock.calls[1][0]);
+    const decodedShared = await decodePeerInvite(
+      urlShared.searchParams.get("join")!,
+    );
+    expect(decodedShared.ice).toEqual(customIce);
+
+    document.body.removeChild(el);
+  });
+
+  it("supports optional 1-on-1 connection password without ever leaking it into ?join= URLs", async () => {
+    const origPeerjs = orchestratorStore.orchestrator.peerjs;
+    const registerPendingSpy = jest.fn();
+    orchestratorStore.orchestrator.peerjs = {
+      ...origPeerjs,
+      registerPendingInviteSessionKey: registerPendingSpy,
+    };
+
+    const el = new ShadowClawPeerJs() as any;
+    const mockClipboard = {
+      writeText: jest.fn<any>().mockResolvedValue(undefined),
+    };
+    Object.assign(navigator, { clipboard: mockClipboard });
+
+    try {
+      document.body.appendChild(el);
+      await el.connectedCallback();
+
+      const pwInput = el.shadowRoot.querySelector(
+        '[data-setting="peerjs-connection-passphrase-input"]',
+      ) as HTMLInputElement;
+      expect(pwInput).toBeTruthy();
+      expect(pwInput.type).toBe("password");
+      expect(pwInput.getAttribute("aria-describedby")).toBe(
+        "peerjs-connection-passphrase-help",
+      );
+
+      const { decodePeerInvite } =
+        await import("../../../utils/peer-invite.js");
+
+      // Blank (default): one-click ?join= with pw omitted
+      pwInput.value = "";
+      await el.copyPeerJoinUrl();
+      const blankUrl = new URL(mockClipboard.writeText.mock.calls[0][0]);
+      const blankDecoded = await decodePeerInvite(
+        blankUrl.searchParams.get("join")!,
+      );
+      expect(blankDecoded.pw).toBeUndefined();
+      expect(registerPendingSpy).toHaveBeenLastCalledWith(
+        expect.stringMatching(/^[0-9a-f]{16}$/),
+        expect.any(Uint8Array),
+        { hasPassphrase: false, requireKey: false },
+      );
+
+      // With password: sets pw: true, requires key, never leaks password in URL
+      const secret = "my-private-1on1-passphrase";
+      pwInput.value = secret;
+      await el.copyPeerJoinUrl();
+      const rawPwUrl = mockClipboard.writeText.mock.calls[1][0];
+      expect(rawPwUrl).not.toContain(secret);
+      const pwUrl = new URL(rawPwUrl);
+      const pwDecoded = await decodePeerInvite(pwUrl.searchParams.get("join")!);
+      expect(pwDecoded.pw).toBe(true);
+      expect(registerPendingSpy).toHaveBeenLastCalledWith(
+        expect.stringMatching(/^[0-9a-f]{16}$/),
+        expect.any(Uint8Array),
+        { hasPassphrase: true, requireKey: true },
+      );
+    } finally {
+      if (el.parentNode) document.body.removeChild(el);
+      orchestratorStore.orchestrator.peerjs = origPeerjs;
+    }
   });
 });

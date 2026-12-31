@@ -36,6 +36,19 @@ slug: "shadow-claw-pages"
       Optionally enable the lazy-loaded Monaco code editor in Settings
       (Environment &rarr; Misc) for syntax-highlighted viewing and editing.
     </li>
+    <li>
+      Share workspace directories across <code>peer:</code> and
+      <code>room:</code> conversations as P2P shared synced folders with
+      interactive <code>Chat</code> share cards, a <code>Files</code> Shared
+      Folders management panel (<strong>Connect / Disconnect</strong>,
+      <strong>Sync Now</strong>, <strong>Share Link</strong>, and
+      <strong>Peers &amp; Conflicts</strong>), 3-way SHA-256 delta sync, and 7
+      built-in agent tools (<code>create_shared_folder</code>,
+      <code>share_folder_link</code>, <code>connect_shared_folder</code>,
+      <code>disconnect_shared_folder</code>, <code>list_shared_folders</code>,
+      <code>sync_shared_folder</code>,
+      <code>resolve_shared_folder_conflict</code>).
+    </li>
   </ul>
   <h3 id="how-to-use-pages">How to use Pages</h3>
   <ul>
@@ -54,7 +67,14 @@ slug: "shadow-claw-pages"
     </li>
     <li>
       Open "<a href="/chat/main">Chat</a>" to start a conversation with your
-      agent.
+      agent. In <code>peer:</code> and <code>room:</code> conversations, use the
+      header <strong>Voice</strong>, <strong>Video</strong>, and
+      <strong>Screen</strong> controls to start calls in the
+      floating/PiP/fullscreen
+      <code>&lt;shadow-claw-call-stage&gt;</code> (explicit human consent is
+      always required before opening microphone, camera, or screen capture, and
+      an unhideable <strong>Agent in call</strong> badge appears if an agent
+      opts in).
     </li>
   </ul>
   <h3 id="how-to-use-a2ui">How to use A2UI Interactive Surfaces</h3>
@@ -198,6 +218,40 @@ slug: "shadow-claw-pages"
       <code>okf://</code> resources, and opt into <code>"okf": true</code> in
       <code>shadow-claw.config.json</code> for automatic
       <code>.well-known/ard.json</code> advertising.
+    </li>
+  </ul>
+  <h3 id="how-to-use-p2p">How to use Peer-to-Peer Chat &amp; Rooms</h3>
+  <ul>
+    <li>
+      Configure PeerJS under "<a href="/settings">Settings</a>" &rarr;
+      <strong>PeerJS</strong> to view your crypto-agile
+      <strong>Identity Fingerprint</strong>, generate QR codes, or copy a
+      compact <code>?join=</code> invite link (legacy <code>?peer=</code> and
+      <code>?room=</code> links remain supported).
+    </li>
+    <li>
+      Opening a <code>?join=</code> link auto-trusts the invited peer (and
+      presents any embedded one-time mutual-acceptance token). If an invite
+      specifies a different custom signaling server, ShadowClaw asks for
+      explicit confirmation before switching.
+    </li>
+    <li>
+      Expand <strong>Custom Signaling Server</strong> to configure custom
+      <strong>ICE / STUN / TURN</strong> servers, use
+      <code>&lt;shadow-claw-qr-scanner&gt;</code> for serverless QR SDP pairing,
+      pass <code>--mdns</code> to <code>shadow-claw server</code> for LAN
+      discovery, or run
+      <code>npx shadow-claw join &lt;url&gt; [--accept-server]</code> and
+      <code>npx shadow-claw doctor</code> from the CLI.
+    </li>
+    <li>
+      Enable opt-in <strong>Multi-Rendezvous Fallback</strong> (WebTorrent
+      <code>wss://</code> trackers &amp; Nostr <code>wss://</code> relays) in
+      <strong>Settings</strong> &rarr; <strong>PeerJS</strong>, inspect live
+      connections in the pure-SVG <strong>Swarm Topology</strong> diagram, or
+      pass optional Node-only <code>--dht</code> /
+      <code>--holepunch</code> plugins to <code>shadow-claw server</code> (with
+      the SHA-256-verified <code>/pkg-cache/*</code> mirror).
     </li>
   </ul>
   <h2 id="further-information">Further information</h2>

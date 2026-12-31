@@ -1,4 +1,5 @@
-import { test, expect, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { test, expect } from "./fixtures.js";
 
 const KIOSK_SITE_CONFIG = {
   site: { title: "Xeyes Kiosk E2E" },
@@ -89,7 +90,7 @@ test.describe("WebVM Kiosk Mode", () => {
         });
         return;
       }
-      await route.continue();
+      await route.fallback();
     });
 
     await page.addInitScript(() => {
@@ -184,7 +185,7 @@ test.describe("WebVM Kiosk Mode", () => {
         });
         return;
       }
-      await route.continue();
+      await route.fallback();
     });
 
     await page.addInitScript(() => {
@@ -219,26 +220,42 @@ test.describe("WebVM Kiosk Mode", () => {
         });
         return;
       }
-      await route.continue();
+      await route.fallback();
     });
 
     await page.addInitScript(() => {
       (window as any).__SHADOWCLAW_E2E_ENABLE__ = true;
     });
 
+    await blockKioskStartup(page);
     await page.goto("/");
     const host = page.locator("shadow-claw");
     const overlay = host.locator(".kiosk-boot-overlay");
     await expect(overlay).toBeVisible({ timeout: 30000 });
 
+    await page.waitForFunction(() => {
+      const sc = document.querySelector("shadow-claw") as any;
+      return typeof sc?.orchestrator?.events?.emit === "function";
+    });
+
     // Simulate an X11 window host mapping a top-level window inside shadow-claw
     await page.evaluate(async () => {
       const sc = document.querySelector("shadow-claw") as any;
       const root = sc.shadowRoot as ShadowRoot;
-      await customElements
-        .whenDefined("shadow-claw-x11-window")
-        .catch(() => {});
+      if (
+        !customElements.get("shadow-claw-x11-window") ||
+        !root.querySelector("shadow-claw-x11-window")
+      ) {
+        const ch = new MessageChannel();
+        sc.orchestrator.events.emit("vm-x11-connection", { port: ch.port1 });
+      }
+      await customElements.whenDefined("shadow-claw-x11-window");
+      const deadline = Date.now() + 500;
       let x11Host = root.querySelector("shadow-claw-x11-window") as any;
+      while (!x11Host && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        x11Host = root.querySelector("shadow-claw-x11-window") as any;
+      }
       if (!x11Host) {
         x11Host = document.createElement("shadow-claw-x11-window");
         root.appendChild(x11Host);

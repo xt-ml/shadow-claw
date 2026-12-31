@@ -9,8 +9,12 @@ import {
   AGUI_METHOD,
   A2A_STREAM_METHOD,
   A2A_ERROR_CODE,
+  CALL_METHOD,
   isJsonRpcRequest,
   isJsonRpcResponse,
+  type CallInvitePayload,
+  type CallMediaStatePayload,
+  type RoomCallRosterPayload,
   type A2AJsonRpcRequest,
   type A2AJsonRpcResponse,
   type A2AJsonRpcNotification,
@@ -299,6 +303,47 @@ describe("peer-protocol types and guards", () => {
         snapshot: { date: "2026-06-22" },
       };
       expect(event.snapshot.date).toBe("2026-06-22");
+    });
+  });
+
+  describe("CALL_METHOD constants and payload types", () => {
+    it("exports all voice/video/screen call signaling methods", () => {
+      expect(CALL_METHOD.INVITE).toBe("call/invite");
+      expect(CALL_METHOD.ACCEPT).toBe("call/accept");
+      expect(CALL_METHOD.DECLINE).toBe("call/decline");
+      expect(CALL_METHOD.HANGUP).toBe("call/hangup");
+      expect(CALL_METHOD.MEDIA_STATE).toBe("call/media-state");
+      expect(CALL_METHOD.RENEGOTIATE).toBe("call/renegotiate");
+      expect(CALL_METHOD.ROOM_JOIN).toBe("room/call-join");
+      expect(CALL_METHOD.ROOM_LEAVE).toBe("room/call-leave");
+      expect(CALL_METHOD.ROOM_ROSTER).toBe("room/call-roster");
+    });
+
+    it("supports typed call invite, media-state, and room roster payloads", () => {
+      const invite: CallInvitePayload = {
+        callId: "call-1",
+        scope: "peer:alice",
+        kind: "video",
+        callerAlias: "Alice",
+        audio: true,
+        video: true,
+      };
+      const mediaState: CallMediaStatePayload = {
+        callId: "call-1",
+        peerId: "alice",
+        audioMuted: false,
+        videoMuted: true,
+        screenSharing: false,
+        speaking: true,
+      };
+      const roster: RoomCallRosterPayload = {
+        callId: "call-1",
+        roomId: "room-1",
+        participants: [{ peerId: "alice", audioOnlyFallback: false }],
+      };
+      expect(invite.kind).toBe("video");
+      expect(mediaState.speaking).toBe(true);
+      expect(roster.participants).toHaveLength(1);
     });
   });
 });

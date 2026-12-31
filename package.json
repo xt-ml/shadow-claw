@@ -1,6 +1,6 @@
 {
   "name": "shadow-claw",
-  "version": "1.86.2",
+  "version": "1.87.0",
   "type": "module",
   "license": "AGPL-3.0",
   "description": "ShadowClaw - multi-runtime AI assistant.",
@@ -217,6 +217,7 @@
     "workbox-window": "^7.4.0"
   },
   "overrides": {
+    "glob": "^15.0.20",
     "semver": "^7.8.6",
     "monaco-editor": {
       "dompurify": "$dompurify"
@@ -236,24 +237,8 @@
     "node-gyp": {
       "tar": "^8.1.2"
     },
-    "@jest/reporters": {
-      "glob": "^14.0.7"
-    },
-    "jest-config": {
-      "glob": "^14.0.7"
-    },
-    "jest-runtime": {
-      "glob": "^14.0.7"
-    },
     "test-exclude": {
-      "glob": "^14.0.7",
       "minimatch": "^11.0.10"
-    },
-    "workbox-cli": {
-      "glob": "^14.0.7"
-    },
-    "workbox-build": {
-      "glob": "^14.0.7"
     },
     "external-editor": {
       "tmp": "^0.2.7"

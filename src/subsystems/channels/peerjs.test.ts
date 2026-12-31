@@ -1592,4 +1592,706 @@ describe("PeerJsChannel", () => {
       expect(ch.peerCardsVersionSignal.get()).toBeGreaterThan(initialVersion);
     });
   });
+
+  describe("mutual-acceptance invite tokens", () => {
+    it("admits an untrusted peer presenting a valid invite token and rejects invalid tokens", () => {
+      const ch = new PeerJsChannel();
+      ch.configure("host-peer", ["already-trusted"]);
+      const onTrusted = jest.fn();
+      ch.onPeerTrustedByToken = onTrusted;
+
+      const issued = ch.inviteTokens.issueToken({
+        scope: "peer",
+        targetId: "host-peer",
+      });
+
+      const badConn = new MockDataConnection("stranger-1");
+      const badClose = jest.spyOn(badConn, "close");
+      (badConn as any).metadata = { inviteToken: "wrong-token" };
+      (ch as any)._handleIncomingConnection(badConn);
+      expect(badClose).toHaveBeenCalled();
+      expect(ch.connections.has("stranger-1")).toBe(false);
+
+      const goodConn = new MockDataConnection("invited-1");
+      const goodClose = jest.spyOn(goodConn, "close");
+      (goodConn as any).metadata = { inviteToken: issued.token };
+      (ch as any)._handleIncomingConnection(goodConn);
+      expect(goodClose).not.toHaveBeenCalled();
+      expect(ch.connections.has("invited-1")).toBe(true);
+      expect(ch.trustedPeerIds.has("invited-1")).toBe(true);
+      expect(onTrusted).toHaveBeenCalledWith("invited-1");
+
+      // Single-use token is exhausted for a second peer
+      const replayConn = new MockDataConnection("stranger-2");
+      const replayClose = jest.spyOn(replayConn, "close");
+      (replayConn as any).metadata = { inviteToken: issued.token };
+      (ch as any)._handleIncomingConnection(replayConn);
+      expect(replayClose).toHaveBeenCalled();
+      expect(ch.connections.has("stranger-2")).toBe(false);
+    });
+
+    it("attaches and consumes pending invite token on outbound connect", () => {
+      const ch = new PeerJsChannel();
+      const connectMock = jest.fn(() => new MockDataConnection("target-peer"));
+      (ch as any).peer = { connect: connectMock };
+      ch.setPendingInviteToken("target-peer", "one-shot-tok");
+
+      (ch as any)._getOrOpenConnection("target-peer");
+      expect(connectMock).toHaveBeenCalledWith("target-peer", {
+        reliable: true,
+        serialization: "binary",
+        metadata: { inviteToken: "one-shot-tok" },
+      });
+
+      // Subsequent connect after removing connection does not reuse the token
+      ch.connections.delete("target-peer");
+      (ch as any)._getOrOpenConnection("target-peer");
+      expect(connectMock).toHaveBeenLastCalledWith("target-peer", {
+        reliable: true,
+        serialization: "binary",
+      });
+    });
+  });
+
+  describe("mesh/signal-relay gossip forwarding", () => {
+    it("delivers relays targeted at local peer and deduplicates repeated relayIds", () => {
+      const ch = new PeerJsChannel();
+      ch.configure("peer-b", []);
+      const handler = jest.fn();
+      ch.onMeshSignalRelay = handler;
+
+      const relay = {
+        relayId: "rly-1",
+        fromPeerId: "peer-a",
+        targetPeerId: "peer-b",
+        signalKind: "offer" as const,
+        payload: { sdp: "v=0" },
+        ttl: 2,
+      };
+      (ch as any)._handleMeshSignalRelay("peer-a", relay);
+      (ch as any)._handleMeshSignalRelay("peer-a", relay);
+
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(handler).toHaveBeenCalledWith("peer-a", relay);
+    });
+
+    it("forwards relays to trusted connected targets with decremented TTL and stops at TTL=1", () => {
+      const ch = new PeerJsChannel();
+      ch.configure("peer-b", ["peer-a", "peer-c"]);
+
+      const connC = new MockDataConnection("peer-c");
+      ch.connections.set("peer-c", connC as any);
+
+      (ch as any)._handleMeshSignalRelay("peer-a", {
+        relayId: "rly-fwd-1",
+        fromPeerId: "peer-a",
+        targetPeerId: "peer-c",
+        signalKind: "offer",
+        payload: { sdp: "v=0" },
+        ttl: 3,
+      });
+      expect(connC.send).toHaveBeenCalledWith({
+        jsonrpc: "2.0",
+        method: "mesh/signal-relay",
+        params: expect.objectContaining({
+          relayId: "rly-fwd-1",
+          targetPeerId: "peer-c",
+          ttl: 2,
+        }),
+      });
+
+      connC.send.mockClear();
+      (ch as any)._handleMeshSignalRelay("peer-a", {
+        relayId: "rly-ttl-1",
+        fromPeerId: "peer-a",
+        targetPeerId: "peer-c",
+        signalKind: "candidate",
+        payload: {},
+        ttl: 1,
+      });
+      expect(connC.send).not.toHaveBeenCalled();
+
+      // Untrusted target is not forwarded
+      const connStranger = new MockDataConnection("stranger-x");
+      ch.connections.set("stranger-x", connStranger as any);
+      (ch as any)._handleMeshSignalRelay("peer-a", {
+        relayId: "rly-untrusted",
+        fromPeerId: "peer-a",
+        targetPeerId: "stranger-x",
+        signalKind: "offer",
+        payload: {},
+        ttl: 3,
+      });
+      expect(connStranger.send).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("folder/* notification routing", () => {
+    it("routes trusted folder/* notifications and ignores untrusted senders", () => {
+      const ch = new PeerJsChannel();
+      ch.configure("me", ["peer-ok"]);
+      const handler = jest.fn();
+      ch.setFolderNotificationHandler(handler);
+
+      const connOk = new MockDataConnection("peer-ok");
+      ch.connections.set("peer-ok", connOk as any);
+      expect(
+        ch.sendFolderNotification("peer-ok", "folder/manifest", {
+          folderId: "f1",
+        }),
+      ).toBe(true);
+      expect(connOk.send).toHaveBeenCalledWith({
+        jsonrpc: "2.0",
+        method: "folder/manifest",
+        params: { folderId: "f1" },
+      });
+
+      (ch as any)._handleA2AJsonRpc("peer-ok", {
+        jsonrpc: "2.0",
+        method: "folder/manifest",
+        params: { folderId: "f1" },
+      });
+      expect(handler).toHaveBeenCalledWith("peer-ok", "folder/manifest", {
+        folderId: "f1",
+      });
+
+      (ch as any)._handleA2AJsonRpc("peer-bad", {
+        jsonrpc: "2.0",
+        method: "folder/manifest",
+        params: { folderId: "f1" },
+      });
+      expect(handler).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("call/* and MediaConnection hooks", () => {
+    it("routes trusted call/* and room/call-* notifications and drops untrusted senders", () => {
+      const ch = new PeerJsChannel();
+      ch.configure("me", ["peer-ok"]);
+      const callHandler = jest.fn();
+      const roomHandler = jest.fn();
+      ch.setCallNotificationHandler(callHandler);
+      ch.setRoomNotificationHandler(roomHandler);
+
+      const connOk = new MockDataConnection("peer-ok");
+      ch.connections.set("peer-ok", connOk as any);
+      expect(
+        ch.sendCallNotification("peer-ok", "call/invite", { callId: "c1" }),
+      ).toBe(true);
+      expect(connOk.send).toHaveBeenCalledWith({
+        jsonrpc: "2.0",
+        method: "call/invite",
+        params: { callId: "c1" },
+      });
+
+      (ch as any)._handleA2AJsonRpc("peer-ok", {
+        jsonrpc: "2.0",
+        method: "call/invite",
+        params: { callId: "c1" },
+      });
+      (ch as any)._handleA2AJsonRpc("peer-ok", {
+        jsonrpc: "2.0",
+        method: "room/call-join",
+        params: { callId: "c1", roomId: "r1", peerId: "peer-ok" },
+      });
+      expect(callHandler).toHaveBeenCalledTimes(2);
+      expect(roomHandler).not.toHaveBeenCalled();
+
+      (ch as any)._handleA2AJsonRpc("peer-bad", {
+        jsonrpc: "2.0",
+        method: "call/invite",
+        params: { callId: "c2" },
+      });
+      expect(callHandler).toHaveBeenCalledTimes(2);
+    });
+
+    it("never auto-answers incoming MediaConnections and closes untrusted calls", async () => {
+      const ch = new PeerJsChannel();
+      ch.configure("me", ["peer-ok"]);
+      ch.start();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(lastPeerInstance).not.toBeNull();
+
+      const closeUntrusted = jest.fn();
+      const answerUntrusted = jest.fn();
+      lastPeerInstance?.emit("call", {
+        peer: "peer-bad",
+        close: closeUntrusted,
+        answer: answerUntrusted,
+      });
+      expect(closeUntrusted).toHaveBeenCalledTimes(1);
+      expect(answerUntrusted).not.toHaveBeenCalled();
+
+      const closeNoHandler = jest.fn();
+      lastPeerInstance?.emit("call", {
+        peer: "peer-ok",
+        close: closeNoHandler,
+        answer: jest.fn(),
+      });
+      expect(closeNoHandler).toHaveBeenCalledTimes(1);
+
+      const incoming = jest.fn();
+      ch.setIncomingMediaCallHandler(incoming);
+      const trustedCall = {
+        peer: "peer-ok",
+        close: jest.fn(),
+        answer: jest.fn(),
+      };
+      lastPeerInstance?.emit("call", trustedCall);
+      expect(incoming).toHaveBeenCalledWith(trustedCall);
+      expect(trustedCall.answer).not.toHaveBeenCalled();
+      expect(trustedCall.close).not.toHaveBeenCalled();
+
+      await ch.stop();
+    });
+  });
+
+  describe("dht/* browser-edge bridge routing", () => {
+    it("routes trusted dht/* notifications and drops untrusted senders", () => {
+      const ch = new PeerJsChannel();
+      ch.configure("me", ["super-peer"]);
+      const handler = jest.fn();
+      ch.setDhtNotificationHandler(handler);
+
+      const conn = new MockDataConnection("super-peer");
+      ch.connections.set("super-peer", conn as any);
+      expect(
+        ch.sendDhtNotification("super-peer", "dht/find-providers", {
+          requestId: "r1",
+          sha256: "a".repeat(64),
+        }),
+      ).toBe(true);
+      expect(conn.send).toHaveBeenCalledWith({
+        jsonrpc: "2.0",
+        method: "dht/find-providers",
+        params: { requestId: "r1", sha256: "a".repeat(64) },
+      });
+
+      (ch as any)._handleA2AJsonRpc("super-peer", {
+        jsonrpc: "2.0",
+        method: "dht/providers-result",
+        params: { requestId: "r1", providers: [] },
+      });
+      (ch as any)._handleA2AJsonRpc("untrusted", {
+        jsonrpc: "2.0",
+        method: "dht/providers-result",
+        params: { requestId: "r1", providers: [] },
+      });
+      expect(handler).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("multi-rendezvous and network roaming fallback", () => {
+    it("stays peerjs-only by default and resolves community defaults when enabled", () => {
+      const ch = new PeerJsChannel();
+      ch.configure("me", []);
+
+      expect(ch.getMultiRendezvousConfig()).toEqual({
+        enabled: false,
+        trackers: [],
+        relays: [],
+        usingDefaults: false,
+      });
+      expect(ch.rendezvousStateSignal.get().active).toBe(false);
+      expect(ch.rendezvousStateSignal.get().mode).toBe("peerjs-only");
+
+      ch.configureMultiRendezvous({ enabled: true });
+      const effective = ch.getMultiRendezvousConfig();
+      expect(effective.enabled).toBe(true);
+      expect(effective.usingDefaults).toBe(true);
+      expect(effective.trackers.length).toBeGreaterThan(0);
+      expect(effective.relays.length).toBeGreaterThan(0);
+      expect(ch.rendezvousStateSignal.get().mode).toBe("multi-rendezvous");
+
+      ch.configureMultiRendezvous({ enabled: false });
+      expect(ch.rendezvousStateSignal.get().mode).toBe("peerjs-only");
+    });
+
+    it("tracks and exposes swarm bootstrap peers excluding self", () => {
+      const ch = new PeerJsChannel();
+      ch.configure("me", []);
+      ch.addSwarmBootstrapPeers(["me", "peer-b", "peer-c", "peer-b"]);
+      expect(ch.getSwarmBootstrapPeers(6)).toEqual(["peer-b", "peer-c"]);
+
+      ch.connections.set(
+        "peer-live",
+        new MockDataConnection("peer-live") as any,
+      );
+      expect(ch.getSwarmBootstrapPeers(6)[0]).toBe("peer-live");
+    });
+
+    it("falls back in-memory to public PeerJS after repeated custom server failures", async () => {
+      const ch = new PeerJsChannel();
+      const roamingEvents: CustomEvent[] = [];
+      const onRoaming = (ev: Event) => roamingEvents.push(ev as CustomEvent);
+      window.addEventListener("shadow-claw-peer-roaming", onRoaming);
+
+      try {
+        ch.configure("roam-peer-1", [], {
+          host: "192.168.1.50",
+          port: 9000,
+          path: "/peerjs",
+          secure: false,
+        });
+        ch.start();
+        await new Promise((r) => setTimeout(r, 0));
+
+        expect(ch.isUsingPublicPeerJsFallback()).toBe(false);
+        (ch as any)._scheduleReconnect();
+        expect(ch.isUsingPublicPeerJsFallback()).toBe(false);
+        // Simulate first reconnect timer expiring before the second disconnect
+        clearTimeout((ch as any)._reconnectTimer);
+        (ch as any)._reconnectTimer = null;
+        (ch as any)._scheduleReconnect();
+        await new Promise((r) => setTimeout(r, 0));
+
+        expect(ch.isUsingPublicPeerJsFallback()).toBe(true);
+        expect(ch.myPeerId).toBe("roam-peer-1");
+        expect(ch.rendezvousStateSignal.get().usingPublicPeerJsFallback).toBe(
+          true,
+        );
+        expect(ch.rendezvousStateSignal.get().mode).toBe("public-fallback");
+        expect(roamingEvents).toHaveLength(1);
+      } finally {
+        window.removeEventListener("shadow-claw-peer-roaming", onRoaming);
+        ch.stop();
+      }
+    });
+
+    it("recovers on browser online event and cleans up listener on stop", async () => {
+      const ch = new PeerJsChannel();
+      ch.configure("net-peer-1", []);
+      const ensureSpy = jest.spyOn(ch, "ensureConnected");
+      ch.start();
+      await new Promise((r) => setTimeout(r, 0));
+
+      window.dispatchEvent(new Event("online"));
+      expect(ensureSpy).toHaveBeenCalledWith(true);
+
+      ensureSpy.mockClear();
+      ch.stop();
+      window.dispatchEvent(new Event("online"));
+      expect(ensureSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("mandatory identity-fingerprint handshake", () => {
+    it("verifies both peers, persists TOFU trust store, and flushes buffered messages", async () => {
+      const { generatePeerIdentityKeyPair } =
+        await import("../../security/peer-identity.js");
+      const idA = await generatePeerIdentityKeyPair("ecdsa-p384");
+      const idB = await generatePeerIdentityKeyPair("ecdsa-p384");
+
+      const chA = new PeerJsChannel();
+      const chB = new PeerJsChannel();
+      const trustUpdatesA: any[] = [];
+      chA.configure("peer-a", []);
+      chB.configure("peer-b", []);
+      chA.setIdentityBindingOptions({
+        mandatory: true,
+        identityProvider: async () => idA,
+        onTrustStoreUpdated: (s) => trustUpdatesA.push(s),
+      });
+      chB.setIdentityBindingOptions({
+        mandatory: true,
+        identityProvider: async () => idB,
+      });
+
+      const connA = new MockDataConnection("peer-b");
+      const connB = new MockDataConnection("peer-a");
+      connA.send.mockImplementation((msg: any) =>
+        (chB as any)._handleInboundData("peer-a", msg),
+      );
+      connB.send.mockImplementation((msg: any) =>
+        (chA as any)._handleInboundData("peer-b", msg),
+      );
+
+      const receivedRoomMsgs: any[] = [];
+      chA.setRoomNotificationHandler((from, method, params) => {
+        receivedRoomMsgs.push({ from, method, params });
+      });
+
+      (chA as any)._handleIncomingConnection(connA);
+      (chB as any)._handleIncomingConnection(connB);
+
+      // Buffer an application notification before verification completes
+      (chA as any)._handleInboundData("peer-b", {
+        jsonrpc: "2.0",
+        method: "room/message",
+        params: {
+          roomId: "r1",
+          messageId: "m1",
+          senderPeerId: "peer-b",
+          text: "hi",
+        },
+      });
+      expect(receivedRoomMsgs).toHaveLength(0);
+
+      connA.emit("open");
+      connB.emit("open");
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(chA.isPeerIdentityVerified("peer-b")).toBe(true);
+      expect(chA.getVerifiedPeerFingerprint("peer-b")).toBe(idB.fingerprint);
+      expect(chB.getVerifiedPeerFingerprint("peer-a")).toBe(idA.fingerprint);
+      expect(trustUpdatesA.at(-1)?.["peer-b"]?.fingerprint).toBe(
+        idB.fingerprint,
+      );
+      expect(receivedRoomMsgs).toHaveLength(1);
+    });
+
+    it("rejects mismatched pinned fingerprint and never delivers pre-auth messages", async () => {
+      const { generatePeerIdentityKeyPair } =
+        await import("../../security/peer-identity.js");
+      const idA = await generatePeerIdentityKeyPair("ecdsa-p384");
+      const idExpected = await generatePeerIdentityKeyPair("ecdsa-p384");
+      const idAttacker = await generatePeerIdentityKeyPair("ecdsa-p384");
+
+      const chA = new PeerJsChannel();
+      const chEvil = new PeerJsChannel();
+      const onMismatch = jest.fn();
+      chA.configure("peer-a", []);
+      chEvil.configure("peer-b", []);
+      chA.setIdentityBindingOptions({
+        mandatory: true,
+        identityProvider: async () => idA,
+        onIdentityMismatch: onMismatch,
+      });
+      chA.pinPeerFingerprint("peer-b", idExpected.fingerprint);
+      chEvil.setIdentityBindingOptions({
+        mandatory: true,
+        identityProvider: async () => idAttacker,
+      });
+
+      const connA = new MockDataConnection("peer-b");
+      const connEvil = new MockDataConnection("peer-a");
+      const closeSpy = jest.spyOn(connA, "close");
+      connA.send.mockImplementation((msg: any) =>
+        (chEvil as any)._handleInboundData("peer-a", msg),
+      );
+      connEvil.send.mockImplementation((msg: any) =>
+        (chA as any)._handleInboundData("peer-b", msg),
+      );
+
+      const delivered: any[] = [];
+      chA.setRoomNotificationHandler((_f, _m, p) => delivered.push(p));
+
+      (chA as any)._handleIncomingConnection(connA);
+      (chEvil as any)._handleIncomingConnection(connEvil);
+
+      (chA as any)._handleInboundData("peer-b", {
+        jsonrpc: "2.0",
+        method: "room/message",
+        params: { roomId: "r1", messageId: "m-evil", text: "spoofed" },
+      });
+
+      connA.emit("open");
+      connEvil.emit("open");
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(chA.isPeerIdentityVerified("peer-b")).toBe(false);
+      expect(onMismatch).toHaveBeenCalledWith({
+        peerId: "peer-b",
+        expectedFingerprint: idExpected.fingerprint,
+        actualFingerprint: idAttacker.fingerprint,
+      });
+      expect(closeSpy).toHaveBeenCalled();
+      expect(delivered).toHaveLength(0);
+    });
+
+    it("verifies 1-on-1 session key HMAC proof, encrypts calls/folders via peer/encrypted, and drops plaintext spoofs", async () => {
+      const { generatePeerIdentityKeyPair } =
+        await import("../../security/peer-identity.js");
+      const { computePeerInviteKeyId, derivePeerSessionKey } =
+        await import("../../security/room-crypto.js");
+
+      const idHost = await generatePeerIdentityKeyPair("ecdsa-p384");
+      const idGuest = await generatePeerIdentityKeyPair("ecdsa-p384");
+      const inviteKey = "k-1on1-secret-123456789012345678901234567890";
+      const keyId = await computePeerInviteKeyId(inviteKey);
+      const sessionKey = await derivePeerSessionKey({
+        hostPeerId: "host-p",
+        inviteKey,
+        passphrase: "shared-1on1-password",
+        pbkdf2Iterations: 1_000,
+      });
+
+      const host = new PeerJsChannel();
+      const guest = new PeerJsChannel();
+      host.configure("host-p", []);
+      guest.configure("guest-p", []);
+      host.setIdentityBindingOptions({
+        mandatory: true,
+        identityProvider: async () => idHost,
+      });
+      guest.setIdentityBindingOptions({
+        mandatory: true,
+        identityProvider: async () => idGuest,
+      });
+      host.registerPendingInviteSessionKey(keyId, sessionKey, {
+        hasPassphrase: true,
+        requireKey: true,
+      });
+      guest.setPeerSessionKey("host-p", sessionKey, { keyId });
+
+      const wireSentFromHost: any[] = [];
+      const connHost = new MockDataConnection("guest-p");
+      const connGuest = new MockDataConnection("host-p");
+      connHost.send.mockImplementation((msg: any) => {
+        wireSentFromHost.push(msg);
+        (guest as any)._handleInboundData("host-p", msg);
+      });
+      connGuest.send.mockImplementation((msg: any) => {
+        (host as any)._handleInboundData("guest-p", msg);
+      });
+
+      const guestCalls: any[] = [];
+      guest.setCallNotificationHandler((from, method, params) => {
+        guestCalls.push({ from, method, params });
+      });
+
+      (host as any)._handleIncomingConnection(connHost);
+      (guest as any)._handleIncomingConnection(connGuest);
+      connHost.emit("open");
+      connGuest.emit("open");
+      await new Promise((r) => setTimeout(r, 40));
+
+      expect(host.isPeerIdentityVerified("guest-p")).toBe(true);
+      expect(guest.isPeerIdentityVerified("host-p")).toBe(true);
+      expect(host.hasPeerSessionKey("guest-p")).toBe(true);
+
+      // Encrypted call notification hides plaintext on wire and decrypts on guest
+      wireSentFromHost.length = 0;
+      expect(
+        host.sendCallNotification("guest-p", "call/invite", {
+          callId: "c-secret",
+          scope: "peer:host-p",
+          kind: "video",
+          callerAlias: "SecretCaller",
+        }),
+      ).toBe(true);
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(wireSentFromHost[0].method).toBe("peer/encrypted");
+      expect(JSON.stringify(wireSentFromHost[0])).not.toContain("SecretCaller");
+      expect(guestCalls).toHaveLength(1);
+      expect(guestCalls[0].params.callerAlias).toBe("SecretCaller");
+
+      // Unencrypted spoofed call/invite is dropped while session key is active
+      (guest as any)._handleInboundData("host-p", {
+        jsonrpc: "2.0",
+        method: "call/invite",
+        params: { callId: "spoof", scope: "peer:host-p", kind: "audio" },
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(guestCalls).toHaveLength(1);
+    });
+
+    it("rejects 1-on-1 peer with wrong passphrase / missing session key proof", async () => {
+      const { generatePeerIdentityKeyPair } =
+        await import("../../security/peer-identity.js");
+      const { computePeerInviteKeyId, derivePeerSessionKey } =
+        await import("../../security/room-crypto.js");
+
+      const idHost = await generatePeerIdentityKeyPair("ecdsa-p384");
+      const idBad = await generatePeerIdentityKeyPair("ecdsa-p384");
+      const inviteKey = "k-1on1-lock-123456789012345678901234567890";
+      const keyId = await computePeerInviteKeyId(inviteKey);
+      const rightKey = await derivePeerSessionKey({
+        hostPeerId: "host-lock",
+        inviteKey,
+        passphrase: "right-password",
+        pbkdf2Iterations: 1_000,
+      });
+      const wrongKey = await derivePeerSessionKey({
+        hostPeerId: "host-lock",
+        inviteKey,
+        passphrase: "wrong-password",
+        pbkdf2Iterations: 1_000,
+      });
+
+      const host = new PeerJsChannel();
+      const bad = new PeerJsChannel();
+      host.configure("host-lock", []);
+      bad.configure("bad-p", []);
+      host.setIdentityBindingOptions({
+        mandatory: true,
+        identityProvider: async () => idHost,
+      });
+      bad.setIdentityBindingOptions({
+        mandatory: true,
+        identityProvider: async () => idBad,
+      });
+      host.registerPendingInviteSessionKey(keyId, rightKey, {
+        hasPassphrase: true,
+        requireKey: true,
+      });
+      bad.setPeerSessionKey("host-lock", wrongKey, { keyId });
+
+      const connHost = new MockDataConnection("bad-p");
+      const connBad = new MockDataConnection("host-lock");
+      const closeSpy = jest.spyOn(connHost, "close");
+      connHost.send.mockImplementation((msg: any) =>
+        (bad as any)._handleInboundData("host-lock", msg),
+      );
+      connBad.send.mockImplementation((msg: any) =>
+        (host as any)._handleInboundData("bad-p", msg),
+      );
+
+      (host as any)._handleIncomingConnection(connHost);
+      (bad as any)._handleIncomingConnection(connBad);
+      connHost.emit("open");
+      connBad.emit("open");
+      await new Promise((r) => setTimeout(r, 40));
+
+      expect(host.isPeerIdentityVerified("bad-p")).toBe(false);
+      expect(closeSpy).toHaveBeenCalled();
+    });
+
+    it("notifies onPeerReady listeners and queues connectPeer targets while peer is not yet open", async () => {
+      const { generatePeerIdentityKeyPair } =
+        await import("../../security/peer-identity.js");
+      const idA = await generatePeerIdentityKeyPair("ecdsa-p384");
+      const idB = await generatePeerIdentityKeyPair("ecdsa-p384");
+      const chA = new PeerJsChannel();
+      const chB = new PeerJsChannel();
+      chA.configure("ready-a", []);
+      chB.configure("ready-b", []);
+      chA.setIdentityBindingOptions({
+        mandatory: true,
+        identityProvider: async () => idA,
+      });
+      chB.setIdentityBindingOptions({
+        mandatory: true,
+        identityProvider: async () => idB,
+      });
+
+      const readyPeers: string[] = [];
+      const unsub = chA.onPeerReady((p) => readyPeers.push(p));
+
+      // Calling connectPeer while peer is not open queues into _knownSwarmPeers
+      (chA as any).peer = { open: false, connect: jest.fn() };
+      chA.connectPeer("later-peer");
+      expect((chA as any)._knownSwarmPeers.has("later-peer")).toBe(true);
+      expect((chA as any).peer.connect).not.toHaveBeenCalled();
+
+      const connA = new MockDataConnection("ready-b");
+      const connB = new MockDataConnection("ready-a");
+      connA.send.mockImplementation((msg: any) =>
+        (chB as any)._handleInboundData("ready-a", msg),
+      );
+      connB.send.mockImplementation((msg: any) =>
+        (chA as any)._handleInboundData("ready-b", msg),
+      );
+
+      (chA as any)._handleIncomingConnection(connA);
+      (chB as any)._handleIncomingConnection(connB);
+      connA.emit("open");
+      connB.emit("open");
+      await new Promise((r) => setTimeout(r, 40));
+
+      expect(readyPeers).toEqual(["ready-b"]);
+      unsub();
+    });
+  });
 });

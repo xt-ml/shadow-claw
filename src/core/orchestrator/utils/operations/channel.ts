@@ -74,6 +74,7 @@ export function getChannelEnabled(
 
 export function getPeerJsConfig(state: {
   channelEnabledByType: Record<ChannelType, boolean>;
+  peerjsIceServers?: RTCIceServer[];
   peerjsMyAlias: string;
   peerjsMyPeerId: string;
   peerjsPeerAliases: Record<string, string>;
@@ -84,6 +85,7 @@ export function getPeerJsConfig(state: {
   peerjsTrustedPeerIds: string[];
 }): {
   enabled: boolean;
+  iceServers: RTCIceServer[];
   myAlias: string;
   myPeerId: string;
   peerAliases: Record<string, string>;
@@ -95,6 +97,9 @@ export function getPeerJsConfig(state: {
 } {
   return {
     enabled: getChannelEnabled(state, "peerjs"),
+    iceServers: Array.isArray(state.peerjsIceServers)
+      ? [...state.peerjsIceServers]
+      : [],
     myAlias: state.peerjsMyAlias,
     myPeerId: state.peerjsMyPeerId,
     peerAliases: { ...state.peerjsPeerAliases },

@@ -63,8 +63,12 @@ export interface RoomMember {
 
 export interface RoomMeta {
   createdAt: number;
+  encrypted?: boolean;
+  hasPassphrase?: boolean;
   hostPeerId: string;
   members: RoomMember[];
   name: string;
   roomId: string;
+  /** Base64url-encoded 256-bit room master key (never a plaintext passphrase). */
+  roomKey?: string;
 }

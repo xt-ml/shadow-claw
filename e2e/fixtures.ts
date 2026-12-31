@@ -17,7 +17,32 @@ type MyFixtures = {
   conversations: ConversationsComponent;
 };
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
+function isLocalOrNonNetworkUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return true;
+    }
+    return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return true;
+  }
+}
+
 export const test = base.extend<MyFixtures>({
+  context: async ({ context }, use) => {
+    await context.route("**/*", async (route) => {
+      if (isLocalOrNonNetworkUrl(route.request().url())) {
+        await route.continue();
+        return;
+      }
+      await route.abort("internetdisconnected");
+    });
+    await use(context);
+  },
+
   app: async ({ page }, use) => {
     const app = new AppPage(page);
     await app.open();

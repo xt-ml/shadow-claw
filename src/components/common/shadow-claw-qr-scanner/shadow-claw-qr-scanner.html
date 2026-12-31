@@ -1,0 +1,79 @@
+<template>
+  <section
+    class="qr-scanner"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Scan QR code or paste invite"
+  >
+    <header class="qr-scanner__header">
+      <h3 class="qr-scanner__title">Scan QR Code</h3>
+      <button
+        type="button"
+        class="qr-scanner__close"
+        data-action="close"
+        aria-label="Close QR scanner"
+      >
+        &times;
+      </button>
+    </header>
+
+    <div class="qr-scanner__camera-area" data-info="camera-area">
+      <video
+        class="qr-scanner__video"
+        data-info="video"
+        playsinline
+        muted
+        autoplay
+      ></video>
+      <div class="qr-scanner__frame" aria-hidden="true"></div>
+      <div class="qr-scanner__camera-controls">
+        <button
+          type="button"
+          class="qr-scanner__btn"
+          data-action="start-camera"
+        >
+          Start Camera
+        </button>
+        <label class="qr-scanner__btn qr-scanner__btn--secondary">
+          Upload Image
+          <input
+            type="file"
+            accept="image/*"
+            data-input="image-file"
+            class="qr-scanner__file-input"
+          />
+        </label>
+      </div>
+    </div>
+
+    <div
+      class="qr-scanner__status"
+      data-info="status"
+      role="status"
+      aria-live="polite"
+    >
+      Ready to scan or paste an invite link.
+    </div>
+
+    <div class="qr-scanner__manual">
+      <label class="qr-scanner__label" for="qr-scanner-manual-input">
+        Manual paste (URL or SDP invite)
+      </label>
+      <textarea
+        id="qr-scanner-manual-input"
+        class="qr-scanner__textarea"
+        data-input="manual-qr"
+        rows="3"
+        placeholder="Paste ?join= link, SC-SDP-INVITE, or SCQR1 frame..."
+        spellcheck="false"
+      ></textarea>
+      <button
+        type="button"
+        class="qr-scanner__btn qr-scanner__btn--primary"
+        data-action="submit-manual"
+      >
+        Use Pasted Invite
+      </button>
+    </div>
+  </section>
+</template>

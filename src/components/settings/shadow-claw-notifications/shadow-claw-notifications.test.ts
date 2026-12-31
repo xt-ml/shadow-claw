@@ -452,4 +452,203 @@ describe("shadow-claw-notifications", () => {
     el._selectedId = null;
     await el.handleDeleteSubscription();
   });
+
+  describe("Call Alerts & Browser Notifications", () => {
+    const origNotification = (globalThis as any).Notification;
+    const origAudio = (globalThis as any).Audio;
+
+    afterEach(() => {
+      if (origNotification === undefined) {
+        delete (globalThis as any).Notification;
+      } else {
+        (globalThis as any).Notification = origNotification;
+      }
+      if (origAudio === undefined) {
+        delete (globalThis as any).Audio;
+      } else {
+        (globalThis as any).Audio = origAudio;
+      }
+    });
+
+    it("handles Browser Notifications toggle for granted, denied, and unsupported states", async () => {
+      const { showError, showSuccess } = await import("../../../ui/toast.js");
+      const { setConfig } = await import("../../../db/set-config.js");
+
+      // Unsupported
+      delete (globalThis as any).Notification;
+      const el = new ShadowClawNotifications();
+      document.body.appendChild(el);
+      await new Promise((r) => setTimeout(r, 30));
+
+      const toggle = el.shadowRoot?.querySelector(
+        '[data-action="toggle-browser-notifications"]',
+      ) as HTMLButtonElement;
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+      await el.handleToggleBrowserNotifications();
+      expect(showError).toHaveBeenCalledWith(
+        "Browser Notifications API is not supported in this browser.",
+      );
+
+      // Default -> requestPermission returns denied
+      const notifMock: any = jest.fn(() => ({
+        onclick: null,
+        close: jest.fn(),
+      }));
+      notifMock.permission = "default";
+      notifMock.requestPermission = jest.fn<any>().mockResolvedValue("denied");
+      (globalThis as any).Notification = notifMock;
+
+      await el.handleToggleBrowserNotifications();
+      expect(notifMock.requestPermission).toHaveBeenCalledTimes(1);
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+
+      // Granted -> enables and saves config
+      notifMock.permission = "default";
+      notifMock.requestPermission = jest.fn<any>().mockResolvedValue("granted");
+      await el.handleToggleBrowserNotifications();
+      expect(setConfig).toHaveBeenCalledWith(
+        expect.anything(),
+        "call_notifications_enabled",
+        true,
+      );
+      expect(showSuccess).toHaveBeenCalledWith(
+        "Browser call notifications enabled.",
+      );
+
+      // Test notification button sends Notification when granted
+      notifMock.permission = "granted";
+      await el.handleTestBrowserNotification();
+      expect(notifMock).toHaveBeenCalledWith(
+        "ShadowClaw Call Alert",
+        expect.objectContaining({
+          body: "Incoming call notifications are enabled.",
+        }),
+      );
+
+      el.remove();
+    });
+
+    it("toggles incoming ringtone, outgoing ringback, and persists volume slider", async () => {
+      const { setConfig } = await import("../../../db/set-config.js");
+      const el = new ShadowClawNotifications();
+      document.body.appendChild(el);
+      await new Promise((r) => setTimeout(r, 30));
+
+      await el.handleToggleCallRingtone();
+      expect(setConfig).toHaveBeenCalledWith(
+        expect.anything(),
+        "call_ringtone_enabled",
+        false,
+      );
+
+      await el.handleToggleCallRingback();
+      expect(setConfig).toHaveBeenCalledWith(
+        expect.anything(),
+        "call_ringback_enabled",
+        false,
+      );
+
+      const slider = el.shadowRoot?.querySelector(
+        '[data-input="call-ringtone-volume"]',
+      ) as HTMLInputElement;
+      slider.value = "40";
+      slider.dispatchEvent(new Event("input"));
+      expect(
+        el.shadowRoot?.querySelector('[data-info="call-ringtone-volume-value"]')
+          ?.textContent,
+      ).toBe("40%");
+
+      await el.handleRingtoneVolumeChange({ target: slider } as any);
+      expect(setConfig).toHaveBeenCalledWith(
+        expect.anything(),
+        "call_ringtone_volume",
+        0.4,
+      );
+
+      el.remove();
+    });
+
+    it("toggles ringtone preview playback, handles custom URL, upload validation, and reset", async () => {
+      const { showError, showSuccess } = await import("../../../ui/toast.js");
+      const { setConfig } = await import("../../../db/set-config.js");
+      const playMock = jest.fn<any>().mockResolvedValue(undefined);
+      const pauseMock = jest.fn();
+      (globalThis as any).Audio = class {
+        loop = false;
+        volume = 1;
+        currentTime = 0;
+        play = playMock;
+        pause = pauseMock;
+      };
+
+      const el = new ShadowClawNotifications();
+      document.body.appendChild(el);
+      await new Promise((r) => setTimeout(r, 30));
+
+      const testBtn = el.shadowRoot?.querySelector(
+        '[data-action="test-call-ringtone"]',
+      ) as HTMLButtonElement;
+      testBtn.click();
+      expect(playMock).toHaveBeenCalledTimes(1);
+      expect(testBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(testBtn.textContent).toContain("Stop Ringtone");
+
+      testBtn.click();
+      expect(pauseMock).toHaveBeenCalledTimes(1);
+      expect(testBtn.getAttribute("aria-pressed")).toBe("false");
+
+      // Custom URL
+      const urlInput = el.shadowRoot?.querySelector(
+        '[data-input="call-ringtone-url"]',
+      ) as HTMLInputElement;
+      urlInput.value = "https://example.com/custom.mp3";
+      await el.handleRingtoneUrlChange({ target: urlInput } as any);
+      expect(setConfig).toHaveBeenCalledWith(
+        expect.anything(),
+        "call_ringtone_url",
+        "https://example.com/custom.mp3",
+      );
+
+      // Oversized file rejected
+      const bigFile = new File([new Uint8Array(3 * 1024 * 1024)], "big.wav", {
+        type: "audio/wav",
+      });
+      await el.handleRingtoneFileChange({
+        target: { files: [bigFile], value: "big.wav" },
+      } as any);
+      expect(showError).toHaveBeenCalledWith(
+        "Ringtone audio file must be 2 MB or smaller.",
+      );
+
+      // Valid file saved as data URL
+      const smallFile = new File([new Uint8Array([82, 73, 70, 70])], "my.wav", {
+        type: "audio/wav",
+      });
+      await el.handleRingtoneFileChange({
+        target: { files: [smallFile], value: "my.wav" },
+      } as any);
+      expect(setConfig).toHaveBeenCalledWith(
+        expect.anything(),
+        "call_ringtone_name",
+        "my.wav",
+      );
+      expect(showSuccess).toHaveBeenCalledWith(
+        'Custom ringtone "my.wav" saved.',
+      );
+
+      // Reset to default
+      await el.handleResetCallRingtone();
+      expect(setConfig).toHaveBeenCalledWith(
+        expect.anything(),
+        "call_ringtone_url",
+        "",
+      );
+      expect(
+        el.shadowRoot?.querySelector('[data-info="call-ringtone-source"]')
+          ?.textContent,
+      ).toContain("Default");
+
+      el.remove();
+    });
+  });
 });

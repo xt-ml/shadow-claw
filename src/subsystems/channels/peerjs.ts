@@ -13,7 +13,7 @@ import { readGroupFileBytes } from "../../storage/read-group-file-bytes.js";
 import { writeGroupFileBytes } from "../../storage/write-group-file-bytes.js";
 import { ulid } from "../../utils/ulid.js";
 
-import type { DataConnection, Peer, PeerError } from "peerjs";
+import type { DataConnection, MediaConnection, Peer, PeerError } from "peerjs";
 import type { MessageAttachment } from "../../content/types.js";
 import {
   decodeAgentToRendererMessage,
@@ -48,13 +48,43 @@ import {
   A2A_METHOD,
   A2A_STREAM_METHOD,
   AGUI_METHOD,
+  MESH_METHOD,
+  PEER_IDENTITY_METHOD,
   Role,
   TERMINAL_STATES,
   isJsonRpcRequest,
   isJsonRpcResponse,
 } from "./peer-protocol.js";
 
+import { PeerInviteTokenStore } from "./peer-invite-tokens.js";
 import { PeerTaskManager } from "./peer-task-manager.js";
+import {
+  buildResilientIceServers,
+  MultiRendezvousCoordinator,
+  resolveEffectiveRendezvousEndpoints,
+} from "./multi-rendezvous.js";
+import { WebTorrentTrackerSignaling } from "./webtorrent-tracker-signaling.js";
+import { NostrSignaling } from "./nostr-signaling.js";
+import {
+  computeIdentityFingerprint,
+  getOrCreateBrowserPeerIdentity,
+  setPeerTrustLevel,
+  signPeerEnvelope,
+  verifyPeerEnvelope,
+  type PeerIdentityKeyPair,
+  type PeerTrustStore,
+} from "../../security/peer-identity.js";
+import {
+  canonicalPeerPairId,
+  computeRoomAdmissionProof,
+  decryptRoomPayload,
+  encryptRoomPayload,
+  verifyRoomAdmissionProof,
+} from "../../security/room-crypto.js";
+import type {
+  PeerTransportAdapter,
+  RendezvousRaceResult,
+} from "./peer-transport-adapter.js";
 
 import type {
   A2AJsonRpcNotification,
@@ -62,6 +92,10 @@ import type {
   A2AJsonRpcResponse,
   AGUIEvent,
   AgentCard,
+  MeshSignalRelayPayload,
+  PeerEncryptedEnvelope,
+  PeerIdentityHelloPayload,
+  PeerIdentityVerifyPayload,
   SendMessageRequest,
   TaskStatusUpdateEvent,
 } from "./peer-protocol.js";
@@ -125,12 +159,40 @@ interface InboundFileTransfer {
   targetGroupId?: string;
 }
 
+export interface PeerJsMultiRendezvousConfig {
+  enabled: boolean;
+  webtorrentTrackers?: string[];
+  nostrRelays?: string[];
+}
+
+export interface PeerJsRendezvousState {
+  active: boolean;
+  mode: "peerjs-only" | "multi-rendezvous" | "public-fallback";
+  trackers: number;
+  relays: number;
+  usingDefaults: boolean;
+  usingPublicPeerJsFallback: boolean;
+}
+
+export interface PeerIdentityBindingOptions {
+  mandatory?: boolean;
+  trustStore?: PeerTrustStore;
+  onTrustStoreUpdated?: (store: PeerTrustStore) => void;
+  onIdentityMismatch?: (info: {
+    peerId: string;
+    expectedFingerprint: string;
+    actualFingerprint: string;
+  }) => void;
+  identityProvider?: () => Promise<PeerIdentityKeyPair>;
+}
+
 export interface PeerJsServerConfig {
   host?: string;
   port?: number;
   path?: string;
   secure?: boolean;
   iceServers?: RTCIceServer[];
+  multiRendezvous?: PeerJsMultiRendezvousConfig;
 }
 
 /**
@@ -150,6 +212,16 @@ export class PeerJsChannel implements Channel {
   /** Signal of connected remote peer IDs */
   connectedPeersSignal = new Signal.State<string[]>([]);
 
+  /** Reactive state for multi-rendezvous fallback and roaming public PeerJS fallback */
+  rendezvousStateSignal = new Signal.State<PeerJsRendezvousState>({
+    active: false,
+    mode: "peerjs-only",
+    trackers: 0,
+    relays: 0,
+    usingDefaults: false,
+    usingPublicPeerJsFallback: false,
+  });
+
   /** Active data connections keyed by remote peer ID */
   connections: Map<string, DataConnection> = new Map();
   messageCallback: ChannelMessageCallback | null = null;
@@ -168,6 +240,13 @@ export class PeerJsChannel implements Channel {
 
   /** Delegate to the module-level singleton for reactivity across components */
   readonly transferProgressSignal = transferProgressSignal;
+  /** Mutual-acceptance invite tokens allowing invited peers to join locked hosts */
+  readonly inviteTokens = new PeerInviteTokenStore();
+  /** Optional callback fired when a peer is admitted via a valid invite token */
+  onPeerTrustedByToken: ((peerId: string) => void) | null = null;
+  /** Optional callback fired when a `mesh/signal-relay` payload arrives for this peer */
+  onMeshSignalRelay:
+    ((fromPeerId: string, relay: MeshSignalRelayPayload) => void) | null = null;
   trustedPeerIds: Set<string> = new Set();
   type: Channel["type"] = "peerjs";
   typingCallback: ChannelTypingCallback | null = null;
@@ -190,6 +269,10 @@ export class PeerJsChannel implements Channel {
     size: number;
     targetGroupId?: string;
   } | null = null;
+  /** Pending invite tokens to present on the next outbound connection per peer */
+  private _pendingInviteTokens = new Map<string, string>();
+  /** Bounded set of recently processed `mesh/signal-relay` IDs for loop/dedup safety */
+  private _seenRelayIds = new Set<string>();
   /** Pending JSON-RPC response callbacks keyed by request ID (coerced to string) */
   private _pendingRequests = new Map<
     string,
@@ -203,10 +286,69 @@ export class PeerJsChannel implements Channel {
   private _reconnectAttempts = 0;
   private _reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
+  // Multi-rendezvous & network-roaming fallback state
+  private _multiRendezvousConfig: PeerJsMultiRendezvousConfig = {
+    enabled: false,
+    webtorrentTrackers: [],
+    nostrRelays: [],
+  };
+  private _rendezvousAdapters: PeerTransportAdapter[] = [];
+  private _activeRendezvousTopics = new Map<string, string>();
+  private _knownSwarmPeers = new Set<string>();
+  private _usingPublicPeerJsFallback = false;
+  private _customServerFailures = 0;
+  private _networkListenersCleanup: (() => void) | null = null;
+
+  // Mandatory identity-fingerprint binding state
+  private _mandatoryIdentityBinding = false;
+  private _trustStore: PeerTrustStore = {};
+  private _pinnedFingerprints = new Map<string, string>();
+  private _verifiedFingerprints = new Map<string, string>();
+  private _pendingIdentityNonces = new Map<string, string>();
+  private _pendingPreAuthMessages = new Map<
+    string,
+    Array<Record<string, unknown>>
+  >();
+  private _identityCallbacks: {
+    onTrustStoreUpdated?: (store: PeerTrustStore) => void;
+    onIdentityMismatch?: (info: {
+      peerId: string;
+      expectedFingerprint: string;
+      actualFingerprint: string;
+    }) => void;
+    identityProvider?: () => Promise<PeerIdentityKeyPair>;
+  } = {};
+
+  // 1-on-1 peer session keys & optional passphrase admission locks
+  private _peerSessionKeys = new Map<string, Uint8Array>();
+  private _peerKeyIds = new Map<string, string>();
+  private _pendingInviteSessionKeys = new Map<
+    string,
+    { key: Uint8Array; hasPassphrase: boolean }
+  >();
+  private _requirePeerSessionKey = false;
+
   /** Handler for inbound multi-party room notifications (`room/*`). */
   private _roomNotificationHandler:
     ((fromPeerId: string, method: string, params: unknown) => void) | null =
     null;
+  /** Handler for inbound shared synced folder notifications (`folder/*`). */
+  private _folderNotificationHandler:
+    ((fromPeerId: string, method: string, params: unknown) => void) | null =
+    null;
+  /** Handler for inbound voice/video/screen call notifications (`call/*`, `room/call-*`). */
+  private _callNotificationHandler:
+    ((fromPeerId: string, method: string, params: unknown) => void) | null =
+    null;
+  /** Handler for inbound DHT browser-edge bridge notifications (`dht/*`). */
+  private _dhtNotificationHandler:
+    ((fromPeerId: string, method: string, params: unknown) => void) | null =
+    null;
+  /** Handler for inbound PeerJS MediaConnections (never auto-answered). */
+  private _incomingMediaCallHandler: ((call: MediaConnection) => void) | null =
+    null;
+  /** Callbacks fired when a DataConnection is open and identity-verified (if mandatory). */
+  private _peerReadyCallbacks: Array<(peerId: string) => void> = [];
   /** Per-connection task managers keyed by remote peer ID */
   private _taskManagers = new Map<string, PeerTaskManager>();
   /** Inbound multi-chunk file transfers keyed by transferId */
@@ -281,11 +423,394 @@ export class PeerJsChannel implements Channel {
       trustedPeerIds.map((id) => id.trim()).filter(Boolean),
     );
     this.serverConfig = serverConfig;
+    this._usingPublicPeerJsFallback = false;
+    this._customServerFailures = 0;
+    if (serverConfig.multiRendezvous) {
+      this.configureMultiRendezvous(serverConfig.multiRendezvous);
+    } else {
+      this._refreshRendezvousStateSignal();
+    }
+  }
+
+  configureMultiRendezvous(config: PeerJsMultiRendezvousConfig): void {
+    const resolved = resolveEffectiveRendezvousEndpoints({
+      enabled: Boolean(config?.enabled),
+      webtorrentTrackers: config?.webtorrentTrackers,
+      nostrRelays: config?.nostrRelays,
+    });
+    this._multiRendezvousConfig = {
+      enabled: Boolean(config?.enabled),
+      webtorrentTrackers: config?.enabled
+        ? resolved.usingDefaults
+          ? []
+          : resolved.trackers
+        : [],
+      nostrRelays: config?.enabled
+        ? resolved.usingDefaults
+          ? []
+          : resolved.relays
+        : [],
+    };
+    this._refreshRendezvousStateSignal();
+
+    if (!this._multiRendezvousConfig.enabled) {
+      void this._stopRendezvousAdapters();
+      return;
+    }
+
+    if (this.running && this._activeRendezvousTopics.size > 0) {
+      for (const [topicId, secretK] of this._activeRendezvousTopics) {
+        void this.startRendezvousRace(topicId, secretK);
+      }
+    }
+  }
+
+  getMultiRendezvousConfig(): {
+    enabled: boolean;
+    trackers: string[];
+    relays: string[];
+    usingDefaults: boolean;
+  } {
+    const resolved = resolveEffectiveRendezvousEndpoints({
+      enabled: this._multiRendezvousConfig.enabled,
+      webtorrentTrackers: this._multiRendezvousConfig.webtorrentTrackers,
+      nostrRelays: this._multiRendezvousConfig.nostrRelays,
+    });
+    return {
+      enabled: this._multiRendezvousConfig.enabled,
+      trackers: resolved.trackers,
+      relays: resolved.relays,
+      usingDefaults: resolved.usingDefaults,
+    };
+  }
+
+  isUsingPublicPeerJsFallback(): boolean {
+    return this._usingPublicPeerJsFallback;
+  }
+
+  addSwarmBootstrapPeers(peerIds: string[]): void {
+    if (!Array.isArray(peerIds)) {
+      return;
+    }
+    const maxPeers = 32;
+    for (const raw of peerIds) {
+      const clean = typeof raw === "string" ? raw.trim() : "";
+      if (!clean || clean === this.myPeerId) {
+        continue;
+      }
+      if (this._knownSwarmPeers.size >= maxPeers) {
+        const oldest = this._knownSwarmPeers.values().next().value;
+        if (oldest !== undefined) {
+          this._knownSwarmPeers.delete(oldest);
+        }
+      }
+      this._knownSwarmPeers.add(clean);
+      if (this.running && this.peer && !this.connections.has(clean)) {
+        try {
+          this.connectPeer(clean);
+        } catch {
+          // ignore best-effort dial errors
+        }
+      }
+    }
+  }
+
+  getSwarmBootstrapPeers(limit = 6): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const id of this.connections.keys()) {
+      if (id && id !== this.myPeerId && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+        if (out.length >= limit) {
+          return out;
+        }
+      }
+    }
+    for (const id of this._knownSwarmPeers) {
+      if (id && id !== this.myPeerId && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+        if (out.length >= limit) {
+          return out;
+        }
+      }
+    }
+    return out;
+  }
+
+  async registerRendezvousTopic(
+    topicId: string,
+    secretK: string,
+  ): Promise<void> {
+    const cleanTopic = topicId.trim();
+    const cleanSecret = secretK.trim();
+    if (!cleanTopic || !cleanSecret) {
+      return;
+    }
+    if (this._activeRendezvousTopics.size >= 16) {
+      const oldest = this._activeRendezvousTopics.keys().next().value;
+      if (oldest !== undefined) {
+        this._activeRendezvousTopics.delete(oldest);
+      }
+    }
+    this._activeRendezvousTopics.set(cleanTopic, cleanSecret);
+    if (this.running && this._multiRendezvousConfig.enabled) {
+      void this.startRendezvousRace(cleanTopic, cleanSecret);
+    }
+  }
+
+  setIdentityBindingOptions(options: PeerIdentityBindingOptions): void {
+    if (typeof options.mandatory === "boolean") {
+      this._mandatoryIdentityBinding = options.mandatory;
+    }
+    if (options.trustStore) {
+      this._trustStore = { ...options.trustStore };
+    }
+    if (options.onTrustStoreUpdated !== undefined) {
+      this._identityCallbacks.onTrustStoreUpdated = options.onTrustStoreUpdated;
+    }
+    if (options.onIdentityMismatch !== undefined) {
+      this._identityCallbacks.onIdentityMismatch = options.onIdentityMismatch;
+    }
+    if (options.identityProvider !== undefined) {
+      this._identityCallbacks.identityProvider = options.identityProvider;
+    }
+  }
+
+  pinPeerFingerprint(peerId: string, fingerprint: string): void {
+    const cleanId = peerId.trim();
+    const cleanFp = fingerprint.trim();
+    if (!cleanId || !cleanFp) {
+      return;
+    }
+    this._pinnedFingerprints.set(cleanId, cleanFp);
+    if (this._trustStore[cleanId]?.level !== "blocked") {
+      this._trustStore = setPeerTrustLevel(
+        this._trustStore,
+        cleanId,
+        "pinned",
+        cleanFp,
+      );
+      this._identityCallbacks.onTrustStoreUpdated?.({ ...this._trustStore });
+    }
+  }
+
+  getVerifiedPeerFingerprint(peerId: string): string | null {
+    return this._verifiedFingerprints.get(peerId.trim()) ?? null;
+  }
+
+  isPeerIdentityVerified(peerId: string): boolean {
+    return this._verifiedFingerprints.has(peerId.trim());
+  }
+
+  setPeerSessionKey(
+    remotePeerId: string,
+    keyBytes: Uint8Array,
+    opts?: { keyId?: string },
+  ): void {
+    const cleanId = remotePeerId.trim();
+    if (!cleanId) {
+      return;
+    }
+    this._peerSessionKeys.set(cleanId, keyBytes);
+    if (opts?.keyId) {
+      this._peerKeyIds.set(cleanId, opts.keyId.trim());
+    }
+  }
+
+  hasPeerSessionKey(remotePeerId: string): boolean {
+    return this._peerSessionKeys.has(remotePeerId.trim());
+  }
+
+  registerPendingInviteSessionKey(
+    keyId: string,
+    keyBytes: Uint8Array,
+    opts?: { hasPassphrase?: boolean; requireKey?: boolean },
+  ): void {
+    const cleanKeyId = keyId.trim();
+    if (!cleanKeyId) {
+      return;
+    }
+    if (this._pendingInviteSessionKeys.size >= 32) {
+      const oldest = this._pendingInviteSessionKeys.keys().next().value;
+      if (oldest !== undefined) {
+        this._pendingInviteSessionKeys.delete(oldest);
+      }
+    }
+    this._pendingInviteSessionKeys.set(cleanKeyId, {
+      key: keyBytes,
+      hasPassphrase: Boolean(opts?.hasPassphrase),
+    });
+    if (opts?.requireKey) {
+      this._requirePeerSessionKey = true;
+    }
+  }
+
+  clearPeerSessionKey(remotePeerId: string): void {
+    const cleanId = remotePeerId.trim();
+    this._peerSessionKeys.delete(cleanId);
+    this._peerKeyIds.delete(cleanId);
+  }
+
+  private _sendProtectedJsonRpc(
+    remotePeerId: string,
+    conn: DataConnection,
+    payload: Record<string, unknown>,
+  ): void {
+    const sessionKey = this._peerSessionKeys.get(remotePeerId);
+    if (!sessionKey) {
+      conn.send(payload);
+      return;
+    }
+    const aadId = `peer-e2ee:${canonicalPeerPairId(this.myPeerId, remotePeerId)}`;
+    void encryptRoomPayload(sessionKey, aadId, payload).then((envelope) => {
+      try {
+        conn.send({
+          jsonrpc: "2.0",
+          method: PEER_IDENTITY_METHOD.ENCRYPTED,
+          params: { envelope } satisfies PeerEncryptedEnvelope,
+        });
+      } catch {
+        // ignore send errors after close
+      }
+    });
+  }
+
+  private async _getLocalIdentity(): Promise<PeerIdentityKeyPair> {
+    if (this._identityCallbacks.identityProvider) {
+      return this._identityCallbacks.identityProvider();
+    }
+    return getOrCreateBrowserPeerIdentity("ecdsa-p384");
+  }
+
+  async startRendezvousRace(
+    topicId: string,
+    secretK: string,
+    options: {
+      timeoutMs?: number;
+      WebSocketCtor?: new (url: string) => any;
+    } = {},
+  ): Promise<RendezvousRaceResult | null> {
+    const resolved = this.getMultiRendezvousConfig();
+    if (!resolved.enabled) {
+      return null;
+    }
+    if (resolved.trackers.length === 0 && resolved.relays.length === 0) {
+      return null;
+    }
+
+    let localIdentity: PeerIdentityKeyPair | undefined;
+    try {
+      localIdentity = await this._getLocalIdentity();
+    } catch {
+      localIdentity = undefined;
+    }
+
+    const adapters: PeerTransportAdapter[] = [];
+    if (resolved.trackers.length > 0) {
+      adapters.push(
+        new WebTorrentTrackerSignaling({
+          trackerUrls: resolved.trackers,
+          localPeerId: this.myPeerId,
+          identity: localIdentity,
+          WebSocketCtor: options.WebSocketCtor,
+        }),
+      );
+    }
+    if (resolved.relays.length > 0 && localIdentity) {
+      adapters.push(
+        new NostrSignaling({
+          relayUrls: resolved.relays,
+          localPeerId: this.myPeerId,
+          identity: localIdentity,
+          WebSocketCtor: options.WebSocketCtor,
+        }),
+      );
+    }
+
+    if (adapters.length === 0) {
+      return null;
+    }
+
+    this._rendezvousAdapters.push(...adapters);
+    this._refreshRendezvousStateSignal();
+
+    const coordinator = new MultiRendezvousCoordinator(adapters);
+    try {
+      const result = await coordinator.race(topicId, secretK, {
+        timeoutMs: options.timeoutMs ?? 15_000,
+      });
+      const remotePeerId = result.signal?.fromPeerId?.trim();
+      const remoteFp = result.signal?.fromFingerprint?.trim();
+      if (remotePeerId && remoteFp) {
+        const expectedFp =
+          this._pinnedFingerprints.get(remotePeerId) ??
+          this._trustStore[remotePeerId]?.fingerprint;
+        if (expectedFp && expectedFp !== remoteFp) {
+          this._identityCallbacks.onIdentityMismatch?.({
+            peerId: remotePeerId,
+            expectedFingerprint: expectedFp,
+            actualFingerprint: remoteFp,
+          });
+          return null;
+        }
+        if (!expectedFp) {
+          this.pinPeerFingerprint(remotePeerId, remoteFp);
+        }
+      }
+      if (remotePeerId && remotePeerId !== this.myPeerId && this.running) {
+        this._knownSwarmPeers.add(remotePeerId);
+        if (this.peer && !this.connections.has(remotePeerId)) {
+          try {
+            this.connectPeer(remotePeerId);
+          } catch {
+            // ignore best-effort dial errors
+          }
+        }
+      }
+      return result;
+    } catch {
+      return null;
+    } finally {
+      this._rendezvousAdapters = this._rendezvousAdapters.filter(
+        (a) => !adapters.includes(a),
+      );
+      this._refreshRendezvousStateSignal();
+    }
+  }
+
+  /**
+   * Subscribe to peer-ready events fired once a DataConnection is open (and
+   * identity-verified when mandatory binding is enabled). Returns an unsubscribe fn.
+   */
+  onPeerReady(cb: (peerId: string) => void): () => void {
+    this._peerReadyCallbacks.push(cb);
+    return () => {
+      this._peerReadyCallbacks = this._peerReadyCallbacks.filter(
+        (fn) => fn !== cb,
+      );
+    };
+  }
+
+  private _notifyPeerReady(remotePeerId: string): void {
+    for (const cb of this._peerReadyCallbacks) {
+      try {
+        cb(remotePeerId);
+      } catch {
+        // Keep other listeners running
+      }
+    }
   }
 
   /** Best-effort: ensure an outbound connection to the peer is opened. */
   connectPeer(peerId: string): void {
-    this._getOrOpenConnection(peerId);
+    const clean = (peerId || "").trim();
+    if (!clean || clean === this.myPeerId) {
+      return;
+    }
+    this._knownSwarmPeers.add(clean);
+    this._getOrOpenConnection(clean);
   }
 
   /**
@@ -390,6 +915,138 @@ export class PeerJsChannel implements Channel {
     handler: (fromPeerId: string, method: string, params: unknown) => void,
   ): void {
     this._roomNotificationHandler = handler;
+  }
+
+  /**
+   * Register the handler for inbound `folder/*` JSON-RPC notifications.
+   */
+  setFolderNotificationHandler(
+    handler: (fromPeerId: string, method: string, params: unknown) => void,
+  ): void {
+    this._folderNotificationHandler = handler;
+  }
+
+  /**
+   * Send a `folder/*` JSON-RPC notification over an open DataChannel.
+   */
+  sendFolderNotification(
+    remotePeerId: string,
+    method: string,
+    params: unknown,
+  ): boolean {
+    const conn = this.connections.get(remotePeerId);
+    if (!conn || !conn.open) {
+      return false;
+    }
+    try {
+      this._sendProtectedJsonRpc(remotePeerId, conn, {
+        jsonrpc: "2.0",
+        method,
+        params,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Register the handler for inbound `call/*` and `room/call-*` notifications.
+   */
+  setCallNotificationHandler(
+    handler: (fromPeerId: string, method: string, params: unknown) => void,
+  ): void {
+    this._callNotificationHandler = handler;
+  }
+
+  /**
+   * Send a `call/*` or `room/call-*` JSON-RPC notification over an open DataChannel.
+   */
+  sendCallNotification(
+    remotePeerId: string,
+    method: string,
+    params: unknown,
+  ): boolean {
+    const conn = this.connections.get(remotePeerId);
+    if (!conn || !conn.open) {
+      return false;
+    }
+    try {
+      this._sendProtectedJsonRpc(remotePeerId, conn, {
+        jsonrpc: "2.0",
+        method,
+        params,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Register the handler for inbound `dht/*` browser-edge bridge notifications.
+   */
+  setDhtNotificationHandler(
+    handler: (fromPeerId: string, method: string, params: unknown) => void,
+  ): void {
+    this._dhtNotificationHandler = handler;
+  }
+
+  /**
+   * Send a `dht/*` JSON-RPC notification over an open DataChannel.
+   */
+  sendDhtNotification(
+    remotePeerId: string,
+    method: string,
+    params: unknown,
+  ): boolean {
+    const conn = this.connections.get(remotePeerId);
+    if (!conn || !conn.open) {
+      return false;
+    }
+    try {
+      conn.send({
+        jsonrpc: "2.0",
+        method,
+        params,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Register the handler for inbound PeerJS `MediaConnection` calls.
+   * Calls from untrusted peers (or when no handler is registered) are closed
+   * immediately and never auto-answered.
+   */
+  setIncomingMediaCallHandler(
+    handler: ((call: MediaConnection) => void) | null,
+  ): void {
+    this._incomingMediaCallHandler = handler;
+  }
+
+  /**
+   * Initiate an outbound PeerJS `MediaConnection` to a trusted peer.
+   */
+  callPeerMedia(
+    remotePeerId: string,
+    stream: MediaStream,
+    metadata?: unknown,
+  ): MediaConnection | null {
+    if (!this.peer || !this._isTrustedPeer(remotePeerId)) {
+      return null;
+    }
+    try {
+      return this.peer.call(
+        remotePeerId,
+        stream,
+        metadata !== undefined ? { metadata } : undefined,
+      );
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -535,7 +1192,16 @@ export class PeerJsChannel implements Channel {
       description: "ShadowClaw AI assistant",
       streaming: true,
     });
+    this._attachNetworkListeners();
     this._initPeer();
+    if (
+      this._multiRendezvousConfig.enabled &&
+      this._activeRendezvousTopics.size > 0
+    ) {
+      for (const [topicId, secretK] of this._activeRendezvousTopics) {
+        void this.startRendezvousRace(topicId, secretK);
+      }
+    }
   }
 
   ensureConnected(force: boolean = false): void {
@@ -569,12 +1235,15 @@ export class PeerJsChannel implements Channel {
 
   stop(): void {
     this.running = false;
+    this._detachNetworkListeners();
+    void this._stopRendezvousAdapters();
     if (this._reconnectTimer !== null) {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
     }
 
     this._reconnectAttempts = 0;
+    this._customServerFailures = 0;
     this.connections.forEach((conn) => {
       try {
         conn.close();
@@ -586,9 +1255,13 @@ export class PeerJsChannel implements Channel {
     this.peerCards.clear();
     this.peerCardsVersionSignal.set(this.peerCardsVersionSignal.get() + 1);
     this._taskManagers.clear();
+    this._verifiedFingerprints.clear();
+    this._pendingIdentityNonces.clear();
+    this._pendingPreAuthMessages.clear();
     this._pendingRequests.forEach(({ timer }) => clearTimeout(timer));
     this._pendingRequests.clear();
     this._updateConnectedPeersSignal();
+    this._refreshRendezvousStateSignal();
 
     if (this.peer) {
       try {
@@ -757,7 +1430,11 @@ export class PeerJsChannel implements Channel {
         } satisfies SendMessageRequest,
       };
 
-      conn.send(envelope);
+      this._sendProtectedJsonRpc(
+        remotePeerId,
+        conn,
+        envelope as unknown as Record<string, unknown>,
+      );
 
       // Register pending request so we can process the task response
       this._registerPendingRequest(requestId, (_response) => {
@@ -824,7 +1501,11 @@ export class PeerJsChannel implements Channel {
           },
         },
       };
-      conn.send(a2uiEnvelopeObj);
+      this._sendProtectedJsonRpc(
+        remotePeerId,
+        conn,
+        a2uiEnvelopeObj as unknown as Record<string, unknown>,
+      );
     } catch (err) {
       console.error(`PeerJsChannel.sendA2UI: failed for ${remotePeerId}:`, err);
     }
@@ -984,6 +1665,42 @@ export class PeerJsChannel implements Channel {
   }
 
   /**
+   * Send a gossip signaling relay envelope (`mesh/signal-relay`) over an open
+   * DataChannel to `viaPeerId`. Returns `true` if dispatched.
+   */
+  sendMeshSignalRelay(
+    viaPeerId: string,
+    relay: MeshSignalRelayPayload,
+  ): boolean {
+    const conn = this.connections.get(viaPeerId);
+    if (!conn || !conn.open) {
+      return false;
+    }
+    try {
+      conn.send({
+        jsonrpc: "2.0",
+        method: MESH_METHOD.SIGNAL_RELAY,
+        params: relay,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Queue a one-time invite token to attach as DataChannel metadata when
+   * initiating an outbound connection to `remotePeerId`.
+   */
+  setPendingInviteToken(remotePeerId: string, token: string): void {
+    const peerId = remotePeerId.trim();
+    const cleanToken = token.trim();
+    if (peerId && cleanToken) {
+      this._pendingInviteTokens.set(peerId, cleanToken);
+    }
+  }
+
+  /**
    * Returns an existing open DataConnection for the given remote peer ID,
    * or initiates a new outbound connection.
    */
@@ -993,14 +1710,22 @@ export class PeerJsChannel implements Channel {
       return existing;
     }
 
-    if (!this.peer) {
+    if (
+      !this.peer ||
+      (typeof (this.peer as any).open === "boolean" && !(this.peer as any).open)
+    ) {
       return null;
     }
 
     try {
+      const pendingToken = this._pendingInviteTokens.get(remotePeerId);
+      if (pendingToken) {
+        this._pendingInviteTokens.delete(remotePeerId);
+      }
       const conn = this.peer.connect(remotePeerId, {
         reliable: true,
         serialization: "binary",
+        ...(pendingToken ? { metadata: { inviteToken: pendingToken } } : {}),
       });
 
       // PeerJS returns undefined if the peer is disconnected/destroyed
@@ -1115,6 +1840,7 @@ export class PeerJsChannel implements Channel {
   private _handleA2AJsonRpc(
     remotePeerId: string,
     msg: Record<string, unknown>,
+    fromEncrypted = false,
   ): void {
     // Response to a pending request (e.g., GetAgentCard response)
     if (isJsonRpcResponse(msg)) {
@@ -1134,9 +1860,110 @@ export class PeerJsChannel implements Channel {
       return;
     }
 
+    // Identity-fingerprint binding handshake runs before all app RPCs
+    if (method === PEER_IDENTITY_METHOD.HELLO) {
+      void this._handleIdentityHello(
+        remotePeerId,
+        msg.params as PeerIdentityHelloPayload,
+      );
+      return;
+    }
+    if (method === PEER_IDENTITY_METHOD.VERIFY) {
+      void this._handleIdentityVerify(
+        remotePeerId,
+        msg.params as PeerIdentityVerifyPayload,
+      );
+      return;
+    }
+
+    // Gate application RPCs until identity verification succeeds whenever
+    // mandatory binding is active or this peer has a pinned/known fingerprint.
+    const requiresIdentityCheck =
+      this._mandatoryIdentityBinding ||
+      this._pinnedFingerprints.has(remotePeerId) ||
+      Boolean(this._trustStore[remotePeerId]?.fingerprint);
+    if (
+      requiresIdentityCheck &&
+      !this._verifiedFingerprints.has(remotePeerId) &&
+      method !== A2A_METHOD.GET_AGENT_CARD
+    ) {
+      const queue = this._pendingPreAuthMessages.get(remotePeerId) ?? [];
+      if (queue.length < 32) {
+        queue.push(msg);
+        this._pendingPreAuthMessages.set(remotePeerId, queue);
+      }
+      return;
+    }
+
+    // Decrypt layer-2 AES-256-GCM 1-on-1 envelopes
+    if (method === PEER_IDENTITY_METHOD.ENCRYPTED) {
+      const sessionKey = this._peerSessionKeys.get(remotePeerId);
+      const env = (msg.params as PeerEncryptedEnvelope | undefined)?.envelope;
+      if (!sessionKey || !env) {
+        return;
+      }
+      const aadId = `peer-e2ee:${canonicalPeerPairId(this.myPeerId, remotePeerId)}`;
+      void decryptRoomPayload<Record<string, unknown>>(sessionKey, aadId, env)
+        .then((inner) => {
+          if (inner && typeof inner === "object") {
+            this._handleA2AJsonRpc(remotePeerId, inner, true);
+          }
+        })
+        .catch(() => {
+          // Drop tampered or wrong-key frames silently
+        });
+      return;
+    }
+
+    // When a 1-on-1 session key is active, reject unencrypted spoofed app RPCs
+    // (rooms carry their own room-level encryption via room/encrypted).
+    if (
+      this._peerSessionKeys.has(remotePeerId) &&
+      !fromEncrypted &&
+      method !== A2A_METHOD.GET_AGENT_CARD &&
+      !method.startsWith("room/")
+    ) {
+      return;
+    }
+
+    // Call signaling notifications (`call/*`, `room/call-*`) must be checked
+    // before `room/*` so room call traffic stays trust-gated.
+    if (method.startsWith("call/") || method.startsWith("room/call-")) {
+      if (this._isTrustedPeer(remotePeerId)) {
+        this._callNotificationHandler?.(remotePeerId, method, msg.params);
+      }
+
+      return;
+    }
+
     // Multi-party room notifications (`room/*`) — forward to the RoomManager.
     if (method.startsWith("room/")) {
       this._roomNotificationHandler?.(remotePeerId, method, msg.params);
+
+      return;
+    }
+
+    // Shared synced folder notifications (`folder/*`) — forward when trusted.
+    if (method.startsWith("folder/")) {
+      if (this._isTrustedPeer(remotePeerId)) {
+        this._folderNotificationHandler?.(remotePeerId, method, msg.params);
+      }
+
+      return;
+    }
+
+    // DHT browser-edge bridge notifications (`dht/*`) — forward when trusted.
+    if (method.startsWith("dht/")) {
+      if (this._isTrustedPeer(remotePeerId)) {
+        this._dhtNotificationHandler?.(remotePeerId, method, msg.params);
+      }
+
+      return;
+    }
+
+    // Mesh signaling relay (`mesh/signal-relay`) — deliver or TTL-forward.
+    if (method === MESH_METHOD.SIGNAL_RELAY) {
+      this._handleMeshSignalRelay(remotePeerId, msg.params);
 
       return;
     }
@@ -1530,6 +2357,56 @@ export class PeerJsChannel implements Channel {
     }
   }
 
+  private _handleMeshSignalRelay(viaPeerId: string, rawParams: unknown): void {
+    if (!this._isTrustedPeer(viaPeerId)) {
+      return;
+    }
+    if (!rawParams || typeof rawParams !== "object") {
+      return;
+    }
+    const relay = rawParams as MeshSignalRelayPayload;
+    if (
+      typeof relay.relayId !== "string" ||
+      !relay.relayId ||
+      typeof relay.fromPeerId !== "string" ||
+      !relay.fromPeerId ||
+      typeof relay.targetPeerId !== "string" ||
+      !relay.targetPeerId ||
+      typeof relay.ttl !== "number"
+    ) {
+      return;
+    }
+    const clampedTtl = Math.min(3, Math.floor(relay.ttl));
+    if (clampedTtl < 1) {
+      return;
+    }
+    if (this._seenRelayIds.has(relay.relayId)) {
+      return;
+    }
+    this._seenRelayIds.add(relay.relayId);
+    if (this._seenRelayIds.size > 500) {
+      const oldest = this._seenRelayIds.values().next().value;
+      if (oldest) {
+        this._seenRelayIds.delete(oldest);
+      }
+    }
+
+    if (relay.targetPeerId === this.myPeerId) {
+      this.onMeshSignalRelay?.(viaPeerId, { ...relay, ttl: clampedTtl });
+      return;
+    }
+
+    if (clampedTtl > 1 && relay.targetPeerId !== viaPeerId) {
+      if (!this._isTrustedPeer(relay.targetPeerId)) {
+        return;
+      }
+      this.sendMeshSignalRelay(relay.targetPeerId, {
+        ...relay,
+        ttl: clampedTtl - 1,
+      });
+    }
+  }
+
   private _isTrustedPeer(remotePeerId: string): boolean {
     if (this.trustedPeerIds.size === 0) {
       return true;
@@ -1549,21 +2426,44 @@ export class PeerJsChannel implements Channel {
     return false;
   }
 
+  addTrustedPeer(peerId: string): void {
+    const clean = (peerId || "").trim();
+    if (clean) {
+      this.trustedPeerIds.add(clean);
+    }
+  }
+
+  isPeerBlocked(peerId: string): boolean {
+    return this._trustStore[peerId]?.level === "blocked";
+  }
+
   private _handleIncomingConnection(conn: DataConnection): void {
     const remotePeerId = conn.peer;
 
-    // Reject untrusted peers when a trusted list is configured
+    // Reject untrusted peers when a trusted list is configured, unless they
+    // present a valid mutual-acceptance invite token in connection metadata.
     if (!this._isTrustedPeer(remotePeerId)) {
-      console.warn(
-        `PeerJsChannel: rejecting connection from untrusted peer: ${remotePeerId}`,
-      );
-      try {
-        conn.close();
-      } catch {
-        // ignore
-      }
+      const inviteToken = (conn as { metadata?: { inviteToken?: unknown } })
+        ?.metadata?.inviteToken;
+      const tokenStr = typeof inviteToken === "string" ? inviteToken : "";
+      const redeemed = tokenStr
+        ? this.inviteTokens.redeemToken(tokenStr, remotePeerId)
+        : null;
+      if (redeemed?.ok) {
+        this.trustedPeerIds.add(remotePeerId);
+        this.onPeerTrustedByToken?.(remotePeerId);
+      } else {
+        console.warn(
+          `PeerJsChannel: rejecting connection from untrusted peer: ${remotePeerId}`,
+        );
+        try {
+          conn.close();
+        } catch {
+          // ignore
+        }
 
-      return;
+        return;
+      }
     }
 
     // Attach chunk progress interceptor to track inbound file transfers
@@ -1575,7 +2475,11 @@ export class PeerJsChannel implements Channel {
 
     conn.on("open", () => {
       console.log(`PeerJsChannel: connection opened with ${remotePeerId}`);
+      void this._startIdentityHandshake(remotePeerId, conn);
       this._exchangeAgentCards(remotePeerId, conn);
+      if (!this._mandatoryIdentityBinding) {
+        this._notifyPeerReady(remotePeerId);
+      }
     });
 
     conn.on("data", (data: unknown) => {
@@ -1588,6 +2492,9 @@ export class PeerJsChannel implements Channel {
       this.peerCards.delete(remotePeerId);
       this.peerCardsVersionSignal.set(this.peerCardsVersionSignal.get() + 1);
       this._taskManagers.delete(remotePeerId);
+      this._verifiedFingerprints.delete(remotePeerId);
+      this._pendingIdentityNonces.delete(remotePeerId);
+      this._pendingPreAuthMessages.delete(remotePeerId);
       this._updateConnectedPeersSignal();
     });
 
@@ -1718,11 +2625,20 @@ export class PeerJsChannel implements Channel {
     const { Peer } = await import("peerjs");
     const opts: Record<string, unknown> = {};
 
-    // Only override defaults when explicitly configured
-    const host = this.serverConfig.host ?? PEERJS_DEFAULT_HOST;
-    const port = this.serverConfig.port ?? PEERJS_DEFAULT_PORT;
-    const path = this.serverConfig.path ?? PEERJS_DEFAULT_PATH;
-    const secure = this.serverConfig.secure ?? PEERJS_DEFAULT_SECURE;
+    // Only override defaults when explicitly configured and not in public roaming fallback
+    const usePublicFallback = this._usingPublicPeerJsFallback;
+    const host = usePublicFallback
+      ? PEERJS_DEFAULT_HOST
+      : (this.serverConfig.host ?? PEERJS_DEFAULT_HOST);
+    const port = usePublicFallback
+      ? PEERJS_DEFAULT_PORT
+      : (this.serverConfig.port ?? PEERJS_DEFAULT_PORT);
+    const path = usePublicFallback
+      ? PEERJS_DEFAULT_PATH
+      : (this.serverConfig.path ?? PEERJS_DEFAULT_PATH);
+    const secure = usePublicFallback
+      ? PEERJS_DEFAULT_SECURE
+      : (this.serverConfig.secure ?? PEERJS_DEFAULT_SECURE);
 
     opts.host = host;
     opts.port = port;
@@ -1730,11 +2646,10 @@ export class PeerJsChannel implements Channel {
     opts.secure = secure;
     opts.debug = 3; // Verbose PeerJS logging for connection diagnostics
 
-    // ICE servers for WebRTC connectivity (STUN for NAT traversal)
-    const iceServers: RTCIceServer[] = this.serverConfig.iceServers ?? [
-      { urls: "stun:stun.l.google.com:19302" },
-      { urls: "stun:stun1.l.google.com:19302" },
-    ];
+    // ICE servers for WebRTC connectivity (multi-STUN defaults + custom STUN/TURN)
+    const iceServers: RTCIceServer[] = buildResilientIceServers(
+      this.serverConfig.iceServers ?? [],
+    );
     opts.config = { iceServers };
 
     this.peer = new Peer(this.myPeerId, opts);
@@ -1745,10 +2660,38 @@ export class PeerJsChannel implements Channel {
       );
       // Reset backoff on successful connection
       this._reconnectAttempts = 0;
+      this._customServerFailures = 0;
+      this._refreshRendezvousStateSignal();
+      // Re-dial known swarm peers after reconnect / network roaming
+      for (const peerId of this._knownSwarmPeers) {
+        if (
+          peerId &&
+          peerId !== this.myPeerId &&
+          !this.connections.has(peerId)
+        ) {
+          try {
+            this.connectPeer(peerId);
+          } catch {
+            // ignore best-effort dial errors
+          }
+        }
+      }
     });
 
     this.peer.on("connection", (conn: DataConnection) => {
       this._handleIncomingConnection(conn);
+    });
+
+    this.peer.on("call", (call: MediaConnection) => {
+      if (!this._isTrustedPeer(call.peer) || !this._incomingMediaCallHandler) {
+        try {
+          call.close();
+        } catch {
+          // ignore close errors
+        }
+        return;
+      }
+      this._incomingMediaCallHandler(call);
     });
 
     this.peer.on("error", (err: PeerError<string>) => {
@@ -1768,8 +2711,19 @@ export class PeerJsChannel implements Channel {
       if (
         err.type === "peer-unavailable" ||
         err.type === "network" ||
-        err.type === "disconnected"
+        err.type === "disconnected" ||
+        err.type === "server-error"
       ) {
+        if (
+          (err.type === "network" || err.type === "server-error") &&
+          this.serverConfig.host &&
+          !this._usingPublicPeerJsFallback
+        ) {
+          this._customServerFailures++;
+          if (this._customServerFailures >= 2) {
+            this._activatePublicPeerJsFallback();
+          }
+        }
         return;
       }
 
@@ -1818,6 +2772,14 @@ export class PeerJsChannel implements Channel {
   private _scheduleReconnect(): void {
     if (this._reconnectTimer !== null) {
       return; // Already scheduled
+    }
+
+    if (this.serverConfig.host && !this._usingPublicPeerJsFallback) {
+      this._customServerFailures++;
+      if (this._customServerFailures >= 2) {
+        this._activatePublicPeerJsFallback();
+        return;
+      }
     }
 
     const delay = Math.min(
@@ -1968,8 +2930,402 @@ export class PeerJsChannel implements Channel {
     }
   }
 
+  private _activatePublicPeerJsFallback(): void {
+    if (!this.running || this._usingPublicPeerJsFallback) {
+      return;
+    }
+    this._usingPublicPeerJsFallback = true;
+    this._reconnectAttempts = 0;
+    if (this._reconnectTimer !== null) {
+      clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = null;
+    }
+    this._refreshRendezvousStateSignal();
+
+    const oldPeer = this.peer as any;
+    if (oldPeer) {
+      try {
+        oldPeer.destroy?.();
+      } catch {
+        // ignore
+      }
+      this.peer = null;
+    }
+
+    if (typeof window !== "undefined" && typeof CustomEvent === "function") {
+      window.dispatchEvent(
+        new CustomEvent("shadow-claw-peer-roaming", {
+          detail: {
+            reason: "custom-server-unreachable",
+            previousHost: this.serverConfig.host,
+            fallbackHost: PEERJS_DEFAULT_HOST,
+          },
+        }),
+      );
+    }
+
+    void this._initPeer();
+    if (
+      this._multiRendezvousConfig.enabled &&
+      this._activeRendezvousTopics.size > 0
+    ) {
+      for (const [topicId, secretK] of this._activeRendezvousTopics) {
+        void this.startRendezvousRace(topicId, secretK);
+      }
+    }
+  }
+
+  private _refreshRendezvousStateSignal(): void {
+    const resolved = this.getMultiRendezvousConfig();
+    const mode: PeerJsRendezvousState["mode"] = resolved.enabled
+      ? "multi-rendezvous"
+      : this._usingPublicPeerJsFallback
+        ? "public-fallback"
+        : "peerjs-only";
+    this.rendezvousStateSignal.set({
+      active: resolved.enabled || this._usingPublicPeerJsFallback,
+      mode,
+      trackers: resolved.trackers.length,
+      relays: resolved.relays.length,
+      usingDefaults: resolved.usingDefaults,
+      usingPublicPeerJsFallback: this._usingPublicPeerJsFallback,
+    });
+  }
+
+  private async _stopRendezvousAdapters(): Promise<void> {
+    const adapters = this._rendezvousAdapters;
+    this._rendezvousAdapters = [];
+    if (adapters.length === 0) {
+      return;
+    }
+    await Promise.allSettled(adapters.map((a) => a.stop()));
+  }
+
+  private _handleNetworkChange(): void {
+    if (!this.running) {
+      return;
+    }
+    this._reconnectAttempts = 0;
+    this.ensureConnected(true);
+    if (
+      this._multiRendezvousConfig.enabled &&
+      this._activeRendezvousTopics.size > 0
+    ) {
+      for (const [topicId, secretK] of this._activeRendezvousTopics) {
+        void this.startRendezvousRace(topicId, secretK);
+      }
+    }
+  }
+
+  private _attachNetworkListeners(): void {
+    this._detachNetworkListeners();
+    if (typeof window === "undefined") {
+      return;
+    }
+    const onOnline = () => this._handleNetworkChange();
+    window.addEventListener("online", onOnline);
+
+    const conn = (navigator as any)?.connection;
+    const hasConnEvents =
+      conn &&
+      typeof conn.addEventListener === "function" &&
+      typeof conn.removeEventListener === "function";
+    if (hasConnEvents) {
+      conn.addEventListener("change", onOnline);
+    }
+
+    this._networkListenersCleanup = () => {
+      window.removeEventListener("online", onOnline);
+      if (hasConnEvents) {
+        conn.removeEventListener("change", onOnline);
+      }
+    };
+  }
+
+  private _detachNetworkListeners(): void {
+    if (this._networkListenersCleanup) {
+      this._networkListenersCleanup();
+      this._networkListenersCleanup = null;
+    }
+  }
+
+  private _rejectIdentity(
+    remotePeerId: string,
+    reason: string,
+    expectedFingerprint = "",
+    actualFingerprint = "",
+  ): void {
+    const conn = this.connections.get(remotePeerId);
+    this._verifiedFingerprints.delete(remotePeerId);
+    this._pendingIdentityNonces.delete(remotePeerId);
+    this._pendingPreAuthMessages.delete(remotePeerId);
+    if (conn) {
+      try {
+        conn.close();
+      } catch {
+        // ignore close errors
+      }
+      this.connections.delete(remotePeerId);
+      this._updateConnectedPeersSignal();
+    }
+    if (expectedFingerprint && actualFingerprint) {
+      this._identityCallbacks.onIdentityMismatch?.({
+        peerId: remotePeerId,
+        expectedFingerprint,
+        actualFingerprint,
+      });
+    }
+    if (typeof window !== "undefined" && typeof CustomEvent === "function") {
+      window.dispatchEvent(
+        new CustomEvent("shadow-claw-peer-identity-error", {
+          detail: {
+            remotePeerId,
+            reason,
+            expectedFingerprint: expectedFingerprint || undefined,
+            actualFingerprint: actualFingerprint || undefined,
+          },
+        }),
+      );
+    }
+  }
+
+  private async _startIdentityHandshake(
+    remotePeerId: string,
+    conn: DataConnection,
+  ): Promise<void> {
+    try {
+      const identity = await this._getLocalIdentity();
+      const nonce = ulid();
+      this._pendingIdentityNonces.set(remotePeerId, nonce);
+      const localKeyId = this._peerKeyIds.get(remotePeerId);
+      const payload: PeerIdentityHelloPayload = {
+        nonce,
+        publicKey: identity.publicKey,
+        alg: identity.alg,
+        fingerprint: identity.fingerprint,
+        ...(identity.pqPublicKey ? { pqPublicKey: identity.pqPublicKey } : {}),
+        ...(localKeyId ? { keyId: localKeyId } : {}),
+      };
+      conn.send({
+        jsonrpc: "2.0",
+        method: PEER_IDENTITY_METHOD.HELLO,
+        params: payload,
+      });
+    } catch {
+      // Gracefully skip if WebCrypto identity generation is unavailable
+    }
+  }
+
+  private async _handleIdentityHello(
+    remotePeerId: string,
+    params: PeerIdentityHelloPayload | undefined,
+  ): Promise<void> {
+    if (
+      !params ||
+      typeof params.nonce !== "string" ||
+      !params.nonce ||
+      typeof params.publicKey !== "string" ||
+      typeof params.alg !== "string" ||
+      typeof params.fingerprint !== "string"
+    ) {
+      this._rejectIdentity(remotePeerId, "invalid-hello");
+      return;
+    }
+
+    const conn = this.connections.get(remotePeerId);
+    if (!conn) {
+      return;
+    }
+
+    try {
+      const computedFp = await computeIdentityFingerprint(
+        params.alg as any,
+        params.publicKey,
+        params.pqPublicKey,
+      );
+      if (computedFp !== params.fingerprint) {
+        this._rejectIdentity(
+          remotePeerId,
+          "fingerprint-self-mismatch",
+          computedFp,
+          params.fingerprint,
+        );
+        return;
+      }
+
+      const expectedFp =
+        this._pinnedFingerprints.get(remotePeerId) ??
+        this._trustStore[remotePeerId]?.fingerprint;
+      if (expectedFp && expectedFp !== computedFp) {
+        this._rejectIdentity(
+          remotePeerId,
+          "fingerprint-mismatch",
+          expectedFp,
+          computedFp,
+        );
+        return;
+      }
+      if (this._trustStore[remotePeerId]?.level === "blocked") {
+        this._rejectIdentity(remotePeerId, "peer-blocked");
+        return;
+      }
+
+      if (!this._peerSessionKeys.has(remotePeerId) && params.keyId) {
+        const pendingKey = this._pendingInviteSessionKeys.get(params.keyId);
+        if (pendingKey) {
+          this._peerSessionKeys.set(remotePeerId, pendingKey.key);
+          this._peerKeyIds.set(remotePeerId, params.keyId);
+        }
+      }
+
+      const identity = await this._getLocalIdentity();
+      const localNonce =
+        this._pendingIdentityNonces.get(remotePeerId) ?? ulid();
+      const canonical = `shadowclaw-id-v1:${this.myPeerId}:${remotePeerId}:${params.nonce}:${localNonce}`;
+      const sig = await signPeerEnvelope(
+        identity,
+        new TextEncoder().encode(canonical),
+      );
+      const sessionKey = this._peerSessionKeys.get(remotePeerId);
+      const keyId = this._peerKeyIds.get(remotePeerId);
+      const keyProof = sessionKey
+        ? await computeRoomAdmissionProof(
+            sessionKey,
+            "peer-session",
+            this.myPeerId,
+            params.nonce,
+          )
+        : undefined;
+      const verifyPayload: PeerIdentityVerifyPayload = {
+        challengeNonce: params.nonce,
+        localNonce,
+        fromPeerId: this.myPeerId,
+        toPeerId: remotePeerId,
+        sig,
+        ...(keyId ? { keyId } : {}),
+        ...(keyProof ? { keyProof } : {}),
+      };
+      conn.send({
+        jsonrpc: "2.0",
+        method: PEER_IDENTITY_METHOD.VERIFY,
+        params: verifyPayload,
+      });
+    } catch {
+      this._rejectIdentity(remotePeerId, "hello-error");
+    }
+  }
+
+  private async _handleIdentityVerify(
+    remotePeerId: string,
+    params: PeerIdentityVerifyPayload | undefined,
+  ): Promise<void> {
+    const expectedNonce = this._pendingIdentityNonces.get(remotePeerId);
+    if (
+      !params ||
+      !expectedNonce ||
+      params.challengeNonce !== expectedNonce ||
+      params.fromPeerId !== remotePeerId ||
+      params.toPeerId !== this.myPeerId ||
+      !params.sig
+    ) {
+      this._rejectIdentity(remotePeerId, "invalid-verify");
+      return;
+    }
+
+    const canonical = `shadowclaw-id-v1:${params.fromPeerId}:${params.toPeerId}:${params.challengeNonce}:${params.localNonce}`;
+    let ok = false;
+    try {
+      ok = await verifyPeerEnvelope(
+        params.sig,
+        new TextEncoder().encode(canonical),
+      );
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      this._rejectIdentity(remotePeerId, "invalid-signature");
+      return;
+    }
+
+    const actualFp = params.sig.fingerprint;
+    const expectedFp =
+      this._pinnedFingerprints.get(remotePeerId) ??
+      this._trustStore[remotePeerId]?.fingerprint;
+    if (expectedFp && expectedFp !== actualFp) {
+      this._rejectIdentity(
+        remotePeerId,
+        "fingerprint-mismatch",
+        expectedFp,
+        actualFp,
+      );
+      return;
+    }
+    if (this._trustStore[remotePeerId]?.level === "blocked") {
+      this._rejectIdentity(remotePeerId, "peer-blocked");
+      return;
+    }
+
+    if (!this._peerSessionKeys.has(remotePeerId) && params.keyId) {
+      const pendingKey = this._pendingInviteSessionKeys.get(params.keyId);
+      if (pendingKey) {
+        this._peerSessionKeys.set(remotePeerId, pendingKey.key);
+        this._peerKeyIds.set(remotePeerId, params.keyId);
+      }
+    }
+
+    const sessionKey = this._peerSessionKeys.get(remotePeerId);
+    if (sessionKey || this._requirePeerSessionKey) {
+      const proofOk =
+        sessionKey && typeof params.keyProof === "string"
+          ? await verifyRoomAdmissionProof(
+              sessionKey,
+              "peer-session",
+              remotePeerId,
+              expectedNonce,
+              params.keyProof,
+            )
+          : false;
+      if (!proofOk) {
+        this._rejectIdentity(remotePeerId, "invalid-session-key");
+        return;
+      }
+    }
+
+    this._verifiedFingerprints.set(remotePeerId, actualFp);
+    this._pendingIdentityNonces.delete(remotePeerId);
+
+    const existingLevel = this._trustStore[remotePeerId]?.level;
+    const nextLevel =
+      existingLevel === "pinned" || existingLevel === "verified"
+        ? existingLevel
+        : "tofu";
+    this._trustStore = setPeerTrustLevel(
+      this._trustStore,
+      remotePeerId,
+      nextLevel,
+      actualFp,
+    );
+    this._identityCallbacks.onTrustStoreUpdated?.({ ...this._trustStore });
+
+    // Flush any RPCs buffered while handshake completed
+    const buffered = this._pendingPreAuthMessages.get(remotePeerId);
+    this._pendingPreAuthMessages.delete(remotePeerId);
+    if (buffered) {
+      for (const msg of buffered) {
+        this._handleA2AJsonRpc(remotePeerId, msg);
+      }
+    }
+    this._notifyPeerReady(remotePeerId);
+  }
+
   private _updateConnectedPeersSignal(): void {
-    this.connectedPeersSignal.set(Array.from(this.connections.keys()));
+    const ids = Array.from(this.connections.keys());
+    for (const id of ids) {
+      if (id && id !== this.myPeerId) {
+        this._knownSwarmPeers.add(id);
+      }
+    }
+    this.connectedPeersSignal.set(ids);
   }
 
   /**

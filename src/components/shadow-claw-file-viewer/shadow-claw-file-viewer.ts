@@ -1730,6 +1730,10 @@ export class ShadowClawFileViewer extends ShadowClawElement {
       const groupId = file.groupId || orchestratorStore.activeGroupId;
 
       await writeGroupFile(this.db, groupId, filePath, newContent);
+      (orchestratorStore.orchestrator as any)?.folderSync?.notifyLocalChange?.(
+        groupId,
+        filePath,
+      );
       orchestratorStore.syncHostWorkspaceToVM?.(groupId);
 
       showSuccess(`Saved ${file.name}`);

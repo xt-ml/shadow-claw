@@ -8,6 +8,7 @@ jest.unstable_mockModule("../../utils/ulid.js", () => ({
 
 const {
   buildAgentCard,
+  CALL_MEDIA_EXTENSION_URI,
   createGetAgentCardRequest,
   createGetAgentCardResponse,
   parseAgentCardResponse,
@@ -108,6 +109,36 @@ describe("peer-agent-card", () => {
           capabilities: { streaming: true },
         }),
       ).toBe(false);
+    });
+
+    it("advertises media call capabilities while keeping A2UI extension first", () => {
+      const card = buildAgentCard({
+        peerId: "peer-media",
+        name: "Call Agent",
+        media: { media: true, audio: true, video: true, screen: false },
+      });
+      expect(card.capabilities.extensions?.[0].uri).toBe(
+        A2UI_A2A_EXTENSION_URI,
+      );
+      const mediaExt = card.capabilities.extensions?.find(
+        (e) => e.uri === CALL_MEDIA_EXTENSION_URI,
+      );
+      expect(mediaExt?.params).toEqual({
+        media: true,
+        audio: true,
+        video: true,
+        screen: false,
+      });
+
+      const disabledCard = buildAgentCard({
+        peerId: "peer-cli",
+        name: "CLI Agent",
+        media: false,
+      });
+      const disabledExt = disabledCard.capabilities.extensions?.find(
+        (e) => e.uri === CALL_MEDIA_EXTENSION_URI,
+      );
+      expect(disabledExt?.params?.media).toBe(false);
     });
   });
 

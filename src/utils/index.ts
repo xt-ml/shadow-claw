@@ -23,6 +23,7 @@ export * from "./page-swipe-guard.js";
 export * from "./parse-boolean-config.js";
 export * from "./parse-stored-string-list.js";
 export * from "./peer-alias.js";
+export * from "./peer-invite.js";
 export * from "./resolve-page-script-dependencies.js";
 export * from "./retry.js";
 export * from "./seo.js";

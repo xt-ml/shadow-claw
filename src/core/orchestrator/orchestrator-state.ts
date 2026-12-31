@@ -57,14 +57,18 @@ export interface OrchestratorState {
   imessageChatIds: string[];
   imessageServerUrl: string;
   peerjs: PeerJsChannel;
+  peerjsIceServers: RTCIceServer[];
+  peerjsMultiRendezvousEnabled?: boolean;
   peerjsMyAlias: string;
   peerjsMyPeerId: string;
+  peerjsNostrRelays?: string[];
   peerjsPeerAliases: Record<string, string>;
   peerjsServerHost: string;
   peerjsServerPath: string;
   peerjsServerPort: number;
   peerjsServerSecure: boolean;
   peerjsTrustedPeerIds: string[];
+  peerjsWebTorrentTrackers?: string[];
   roomChannel: RoomChannel;
   roomManager: RoomManager;
   telegram: TelegramChannel;

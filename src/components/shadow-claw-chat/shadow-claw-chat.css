@@ -1508,3 +1508,97 @@ dialog.chat__prompt-api-dialog::backdrop {
   outline: none;
   transform: translateY(-0.0625rem);
 }
+
+.shared-folder-card {
+  background: var(--shadow-claw-bg-secondary);
+  border: 0.0625rem solid var(--shadow-claw-border-color);
+  border-radius: var(--shadow-claw-radius-m, 0.5rem);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.625rem;
+  max-width: 28rem;
+  padding: 0.75rem;
+}
+
+.shared-folder-card__header {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: space-between;
+}
+
+.shared-folder-card__title {
+  color: var(--shadow-claw-text-primary);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.shared-folder-card__badge {
+  background: var(--shadow-claw-bg-tertiary);
+  border-radius: 999px;
+  color: var(--shadow-claw-text-secondary);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  padding: 0.125rem 0.5rem;
+}
+
+.shared-folder-card__meta,
+.shared-folder-card__status {
+  color: var(--shadow-claw-text-secondary);
+  font-size: 0.75rem;
+  margin: 0;
+}
+
+.shared-folder-card__actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.shared-folder-card__btn {
+  background: var(--shadow-claw-bg-primary);
+  border: 0.0625rem solid var(--shadow-claw-border-color);
+  border-radius: var(--shadow-claw-radius-s, 0.375rem);
+  color: var(--shadow-claw-text-primary);
+  cursor: pointer;
+  font-size: 0.75rem;
+  font-weight: 500;
+  min-height: 2rem;
+  padding: 0.25rem 0.625rem;
+}
+
+.shared-folder-card__btn--primary {
+  background: var(--shadow-claw-accent-primary);
+  border-color: var(--shadow-claw-accent-primary);
+  color: var(--shadow-claw-on-primary, #ffffff);
+}
+
+.shared-folder-card__btn:hover:not(:disabled),
+.shared-folder-card__btn:focus-visible:not(:disabled) {
+  border-color: var(--shadow-claw-accent-primary);
+  outline: none;
+}
+
+.shared-folder-card__btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.shared-folder-card__link {
+  color: var(--shadow-claw-accent-primary);
+  font-size: 0.75rem;
+  text-decoration: underline;
+}
+
+@media (pointer: coarse) {
+  .shared-folder-card__btn,
+  .shared-folder-card__link {
+    align-items: center;
+    display: inline-flex;
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+  }
+}

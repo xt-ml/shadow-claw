@@ -43,6 +43,22 @@ import {
 import { executeManageBlueskyTool } from "../tools/bluesky/bluesky.js";
 import { executeManageEmailTool } from "../tools/email/email.js";
 import { executeFetchFileTool } from "../tools/fetch-file/fetch-file.js";
+import {
+  executeEndCall,
+  executeGetCallStatus,
+  executeProposeCall,
+  executeShareCallInvite,
+} from "../tools/workspace/call-tools.js";
+import {
+  executeConnectSharedFolder,
+  executeCreateSharedFolder,
+  executeDisconnectSharedFolder,
+  executeListSharedFolders,
+  executeResolveSharedFolderConflict,
+  executeShareFolderLink,
+  executeSyncSharedFolder,
+  executeUnshareSharedFolder,
+} from "../tools/workspace/shared-folder-tools.js";
 import { executeFetchUrlTool } from "../tools/fetch-url/fetch-url.js";
 import { executeGitTool } from "../tools/git/git.js";
 
@@ -364,6 +380,42 @@ TOOL_HANDLERS.set("prompt_peer", (db, input, groupId) =>
 );
 TOOL_HANDLERS.set("list_peers", (db, input, groupId) =>
   executeListPeers(db, input, groupId),
+);
+TOOL_HANDLERS.set("create_shared_folder", (db, input, groupId) =>
+  executeCreateSharedFolder(db, input, groupId),
+);
+TOOL_HANDLERS.set("get_call_status", (db, input, groupId) =>
+  executeGetCallStatus(db, input, groupId),
+);
+TOOL_HANDLERS.set("propose_call", (db, input, groupId) =>
+  executeProposeCall(db, input, groupId),
+);
+TOOL_HANDLERS.set("share_call_invite", (db, input, groupId) =>
+  executeShareCallInvite(db, input, groupId),
+);
+TOOL_HANDLERS.set("end_call", (db, input, groupId) =>
+  executeEndCall(db, input, groupId),
+);
+TOOL_HANDLERS.set("share_folder_link", (db, input, groupId) =>
+  executeShareFolderLink(db, input, groupId),
+);
+TOOL_HANDLERS.set("connect_shared_folder", (db, input, groupId) =>
+  executeConnectSharedFolder(db, input, groupId),
+);
+TOOL_HANDLERS.set("disconnect_shared_folder", (db, input) =>
+  executeDisconnectSharedFolder(db, input),
+);
+TOOL_HANDLERS.set("list_shared_folders", (db, input) =>
+  executeListSharedFolders(db, input),
+);
+TOOL_HANDLERS.set("sync_shared_folder", (db, input) =>
+  executeSyncSharedFolder(db, input),
+);
+TOOL_HANDLERS.set("resolve_shared_folder_conflict", (db, input) =>
+  executeResolveSharedFolderConflict(db, input),
+);
+TOOL_HANDLERS.set("unshare_shared_folder", (db, input) =>
+  executeUnshareSharedFolder(db, input),
 );
 
 // Bluesky (AT Protocol) tools

@@ -1,7 +1,10 @@
 import QRCode from "qrcode";
 
 import { effect } from "../../../core/effect.js";
-import { configurePeerJs } from "../../../core/orchestrator/utils/configure-peer-js.js";
+import {
+  configurePeerJs,
+  configurePeerJsMultiRendezvous,
+} from "../../../core/orchestrator/utils/configure-peer-js.js";
 
 import {
   getPeerJsConfig,
@@ -21,13 +24,46 @@ import {
 } from "../../../core/orchestrator/utils/operations/room.js";
 
 import { getDb } from "../../../db/db.js";
+import { getConfig } from "../../../db/get-config.js";
+import { setConfig } from "../../../db/set-config.js";
 import { roomGroupId } from "../../../db/rooms.js";
+import { CONFIG_KEYS } from "../../../config/config.js";
+import {
+  DEFAULT_NOSTR_RELAYS,
+  DEFAULT_WEBTORRENT_TRACKERS,
+  parseEndpointList,
+  resolveEffectiveRendezvousEndpoints,
+} from "../../../subsystems/channels/multi-rendezvous.js";
+import { validateWssUrls } from "../../../subsystems/channels/webtorrent-tracker-signaling.js";
+import {
+  formatShortFingerprint,
+  getOrCreateBrowserPeerIdentity,
+  parsePeerTrustStore,
+  type PeerIdentityPublic,
+  type PeerTrustStore,
+} from "../../../security/peer-identity.js";
+import {
+  computePeerInviteKeyId,
+  derivePeerSessionKey,
+  deriveRoomKeyBytes,
+  roomKeyToSecretString,
+} from "../../../security/room-crypto.js";
 import { orchestratorStore } from "../../../stores/orchestrator.js";
 import { showError, showSuccess } from "../../../ui/toast.js";
 import {
   findPeerAlias,
   resolvePeerDisplayName,
 } from "../../../utils/peer-alias.js";
+import {
+  buildPeerInviteUrl,
+  formatIceServersInput,
+  generateInviteSecret,
+  isPrivateOrLocalHost,
+  parseIceServersInput,
+  resolveShareBaseUrl,
+  type PeerInviteBundle,
+} from "../../../utils/peer-invite.js";
+import { getSiteConfig } from "../../../utils/site-config.js";
 import { ulid } from "../../../utils/ulid.js";
 
 import type { Orchestrator } from "../../../core/orchestrator/orchestrator.js";
@@ -35,6 +71,8 @@ import type { ShadowClawDatabase } from "../../../db/types.js";
 import type { RoomMeta } from "../../../subsystems/channels/types.js";
 
 import ShadowClawElement, { defineElement } from "../../shadow-claw-element.js";
+import "../shadow-claw-swarm-topology/shadow-claw-swarm-topology.js";
+import type { ShadowClawSwarmTopology } from "../shadow-claw-swarm-topology/shadow-claw-swarm-topology.js";
 import shadowClawPeerjsStyles from "./shadow-claw-peerjs.css" with { type: "css" };
 import shadowClawPeerjsTemplate from "./shadow-claw-peerjs.html" with { type: "html" };
 
@@ -60,8 +98,41 @@ export class ShadowClawPeerJs extends ShadowClawElement {
   /** Most recently rendered room share URL, kept in sync for "copy room link" */
   private _currentRoomUrl: string = "";
 
+  /** Cached local crypto-agile peer identity (public fields only) */
+  private _identityPublic: PeerIdentityPublic | null = null;
+
+  /** Cached progressive trust store */
+  private _trustStore: PeerTrustStore = {};
+
+  /** Ephemeral per-room invite secrets (never stores plaintext passphrases) */
+  private _roomInviteSecrets = new Map<string, string>();
+
+  /** True once disconnectedCallback has run (reset on connectedCallback) */
+  private _isDisconnected: boolean = false;
+
+  /** Monotonic token to abort stale async renders after disconnect or re-render */
+  private _renderVersion: number = 0;
+
   constructor() {
     super();
+  }
+
+  private _getDoc(): Document | null {
+    if (typeof document === "undefined" || !document) {
+      return null;
+    }
+
+    const doc = this.shadowRoot?.ownerDocument ?? document;
+    return doc && typeof doc.createElement === "function" ? doc : null;
+  }
+
+  private _isRenderStale(version: number): boolean {
+    return (
+      this._isDisconnected ||
+      version !== this._renderVersion ||
+      !this.shadowRoot ||
+      !this._getDoc()
+    );
   }
 
   async connectedCallback() {
@@ -70,7 +141,13 @@ export class ShadowClawPeerJs extends ShadowClawElement {
       throw new Error("shadowRoot not found");
     }
 
+    this._isDisconnected = false;
+
     this.db = await getDb();
+    if (this._isDisconnected || !this._getDoc()) {
+      return;
+    }
+
     this.orchestrator = orchestratorStore.orchestrator;
 
     this.bindEventListeners();
@@ -79,6 +156,8 @@ export class ShadowClawPeerJs extends ShadowClawElement {
   }
 
   disconnectedCallback() {
+    this._isDisconnected = true;
+    this._renderVersion++;
     super.disconnectedCallback();
   }
 
@@ -105,6 +184,18 @@ export class ShadowClawPeerJs extends ShadowClawElement {
       ?.addEventListener("click", () => this.copyPeerUrl());
 
     root
+      .querySelector('[data-action="copy-peer-join-url"]')
+      ?.addEventListener("click", () => void this.copyPeerJoinUrl());
+
+    root
+      .querySelector('[data-action="copy-identity-fingerprint"]')
+      ?.addEventListener("click", () => void this.copyIdentityFingerprint());
+
+    root
+      .querySelector('[data-action="fill-rendezvous-defaults"]')
+      ?.addEventListener("click", () => this.fillCommunityRendezvousDefaults());
+
+    root
       .querySelector('[data-action="add-trusted-peer"]')
       ?.addEventListener("click", () => {
         const idInput = root.querySelector(
@@ -129,10 +220,14 @@ export class ShadowClawPeerJs extends ShadowClawElement {
         }
       });
 
-    // Live-update QR when peer ID is typed
+    // Live-update QR when peer ID or optional connection password is typed
     root
       .querySelector('[data-setting="peerjs-my-peer-id-input"]')
       ?.addEventListener("input", () => this.updateQrCode());
+
+    root
+      .querySelector('[data-setting="peerjs-connection-passphrase-input"]')
+      ?.addEventListener("input", () => void this.updateQrCode());
 
     root
       .querySelector('[data-action="create-room"]')
@@ -153,7 +248,11 @@ export class ShadowClawPeerJs extends ShadowClawElement {
     const input = root.querySelector(
       '[data-setting="room-new-name-input"]',
     ) as HTMLInputElement | null;
+    const pwInput = root.querySelector(
+      '[data-setting="room-new-passphrase-input"]',
+    ) as HTMLInputElement | null;
     const name = (input?.value || "").trim();
+    const passphrase = pwInput?.value ?? "";
     if (!name) {
       showError("Enter a room name.", 3000);
 
@@ -165,9 +264,42 @@ export class ShadowClawPeerJs extends ShadowClawElement {
       if (input) {
         input.value = "";
       }
+      if (pwInput) {
+        pwInput.value = "";
+      }
+
+      const inviteKey = generateInviteSecret();
+      this._roomInviteSecrets.set(room.roomId, inviteKey);
+      const hasPassphrase = passphrase.length > 0;
+      const roomWithFlags: RoomMeta = {
+        ...room,
+        encrypted: true,
+        hasPassphrase,
+      };
+
+      void deriveRoomKeyBytes({
+        roomId: room.roomId,
+        inviteKey,
+        ...(hasPassphrase ? { passphrase } : {}),
+      })
+        .then((roomKey) => {
+          orchestrator.roomManager?.setRoomKey?.(room.roomId, roomKey, {
+            hasPassphrase,
+          });
+          if (orchestrator.peerjs?.getMultiRendezvousConfig?.()?.enabled) {
+            void orchestrator.peerjs?.registerRendezvousTopic?.(
+              room.roomId,
+              roomKeyToSecretString(roomKey),
+            );
+          }
+          void this.showRoomQr(roomWithFlags);
+        })
+        .catch(() => {
+          void this.showRoomQr(room);
+        });
 
       showSuccess(`Room "${room.name}" created.`, 2500);
-      void this.showRoomQr(room);
+      void this.showRoomQr(roomWithFlags);
     } catch (error) {
       showError(
         `Failed to create room: ${error instanceof Error ? error.message : String(error)}`,
@@ -221,7 +353,8 @@ export class ShadowClawPeerJs extends ShadowClawElement {
 
   renderRooms() {
     const root = this.shadowRoot;
-    if (!root) {
+    const doc = this._getDoc();
+    if (!root || !doc) {
       return;
     }
 
@@ -241,7 +374,7 @@ export class ShadowClawPeerJs extends ShadowClawElement {
     listEl.textContent = "";
 
     if (!rooms.length) {
-      const empty = document.createElement("div");
+      const empty = doc.createElement("div");
       empty.className = "form-status";
       empty.textContent = "No rooms yet.";
       listEl.appendChild(empty);
@@ -254,30 +387,37 @@ export class ShadowClawPeerJs extends ShadowClawElement {
     rooms.forEach((room) => {
       const isHost = room.hostPeerId === myPeerId;
 
-      const card = document.createElement("div");
+      const card = doc.createElement("div");
       card.className = "peerjs-room-card";
 
-      const header = document.createElement("div");
+      const header = doc.createElement("div");
       header.className = "peerjs-room-header";
 
-      const title = document.createElement("strong");
+      const title = doc.createElement("strong");
       title.textContent = room.name;
       header.appendChild(title);
 
       if (isHost) {
-        const badge = document.createElement("span");
+        const badge = doc.createElement("span");
         badge.className = "peerjs-room-badge";
         badge.textContent = "Host";
         header.appendChild(badge);
       }
 
+      if (room.encrypted || room.hasPassphrase) {
+        const encBadge = doc.createElement("span");
+        encBadge.className = "peerjs-room-badge";
+        encBadge.textContent = room.hasPassphrase ? "🔒 Password" : "🔒 E2EE";
+        header.appendChild(encBadge);
+      }
+
       card.appendChild(header);
 
       // Member roster
-      const roster = document.createElement("div");
+      const roster = doc.createElement("div");
       roster.className = "peerjs-room-roster";
       room.members.forEach((m) => {
-        const chip = document.createElement("span");
+        const chip = doc.createElement("span");
         chip.className = "peerjs-room-member";
         const online = m.peerId === myPeerId || connectedPeers.has(m.peerId);
         const icon = m.kind === "agent" ? "🤖" : "🧑";
@@ -293,15 +433,15 @@ export class ShadowClawPeerJs extends ShadowClawElement {
       card.appendChild(roster);
 
       // Actions
-      const actions = document.createElement("div");
+      const actions = doc.createElement("div");
       actions.className = "peerjs-room-actions";
 
-      const openBtn = document.createElement("button");
+      const openBtn = doc.createElement("button");
       openBtn.type = "button";
       openBtn.className = "save-btn save-btn--secondary";
       openBtn.textContent = "Open";
       openBtn.addEventListener("click", () => {
-        document.dispatchEvent(
+        this._getDoc()?.dispatchEvent(
           new CustomEvent("shadow-claw-navigate", {
             detail: { page: "chat", groupId: roomGroupId(room.roomId) },
             bubbles: true,
@@ -312,9 +452,9 @@ export class ShadowClawPeerJs extends ShadowClawElement {
       actions.appendChild(openBtn);
 
       if (isHost) {
-        const select = document.createElement("select");
+        const select = doc.createElement("select");
         select.className = "form-input peerjs-room-invite-select";
-        const placeholder = document.createElement("option");
+        const placeholder = doc.createElement("option");
         placeholder.value = "";
         placeholder.textContent = trusted.length
           ? "Invite trusted peer…"
@@ -323,14 +463,14 @@ export class ShadowClawPeerJs extends ShadowClawElement {
         trusted
           .filter((t) => !room.members.some((m) => m.peerId === t.id))
           .forEach((t) => {
-            const opt = document.createElement("option");
+            const opt = doc.createElement("option");
             opt.value = t.id;
             opt.textContent = t.label;
             select.appendChild(opt);
           });
         actions.appendChild(select);
 
-        const inviteBtn = document.createElement("button");
+        const inviteBtn = doc.createElement("button");
         inviteBtn.type = "button";
         inviteBtn.className = "save-btn save-btn--secondary";
         inviteBtn.textContent = "Invite";
@@ -347,7 +487,7 @@ export class ShadowClawPeerJs extends ShadowClawElement {
         });
         actions.appendChild(inviteBtn);
 
-        const linkBtn = document.createElement("button");
+        const linkBtn = doc.createElement("button");
         linkBtn.type = "button";
         linkBtn.className = "save-btn save-btn--secondary";
         linkBtn.textContent = "🔗 Link / QR";
@@ -357,7 +497,7 @@ export class ShadowClawPeerJs extends ShadowClawElement {
         actions.appendChild(linkBtn);
       }
 
-      const leaveBtn = document.createElement("button");
+      const leaveBtn = doc.createElement("button");
       leaveBtn.type = "button";
       leaveBtn.className = "save-btn save-btn--danger";
       leaveBtn.textContent = isHost ? "Disband" : "Leave";
@@ -384,6 +524,8 @@ export class ShadowClawPeerJs extends ShadowClawElement {
         if (orchestrator) {
           // Track connected peers so that this effect re-runs when connections change
           orchestrator.peerjs?.connectedPeersSignal?.get();
+          // Track rendezvous / roaming fallback state
+          orchestrator.peerjs?.rendezvousStateSignal?.get();
           // Track rooms so the rooms list re-renders on membership changes
           orchestrator.roomManager?.roomsSignal?.get();
         }
@@ -433,6 +575,258 @@ export class ShadowClawPeerJs extends ShadowClawElement {
     }
   }
 
+  async copyIdentityFingerprint() {
+    const fp = this._identityPublic?.fingerprint;
+    if (!fp) {
+      showError("Identity fingerprint not ready yet.", 3000);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(fp);
+      showSuccess("Identity fingerprint copied to clipboard", 2500);
+    } catch {
+      showError("Failed to copy identity fingerprint.", 3000);
+    }
+  }
+
+  fillCommunityRendezvousDefaults() {
+    const root = this.shadowRoot;
+    if (!root) {
+      return;
+    }
+
+    const wtInput = root.querySelector(
+      '[data-setting="peerjs-webtorrent-trackers-input"]',
+    ) as HTMLTextAreaElement | null;
+    const nostrInput = root.querySelector(
+      '[data-setting="peerjs-nostr-relays-input"]',
+    ) as HTMLTextAreaElement | null;
+    const mrToggle = root.querySelector(
+      '[data-setting="peerjs-multi-rendezvous-toggle"]',
+    ) as HTMLInputElement | null;
+    const mrStatus = root.querySelector(
+      '[data-info="peerjs-rendezvous-status"]',
+    );
+
+    if (wtInput) {
+      wtInput.value = DEFAULT_WEBTORRENT_TRACKERS.join("\n");
+    }
+    if (nostrInput) {
+      nostrInput.value = DEFAULT_NOSTR_RELAYS.join("\n");
+    }
+    if (mrStatus) {
+      mrStatus.textContent = mrToggle?.checked
+        ? `Loaded community defaults (${DEFAULT_WEBTORRENT_TRACKERS.length} trackers, ${DEFAULT_NOSTR_RELAYS.length} relays). Save to apply.`
+        : "Loaded community defaults. Check Enable and save to activate.";
+    }
+    showSuccess(
+      "Loaded community WebTorrent & Nostr defaults. Click Save to apply.",
+      3000,
+    );
+  }
+
+  private async _shouldShareIceInJoin(): Promise<boolean> {
+    const shareIceToggle = this.shadowRoot?.querySelector(
+      '[data-setting="peerjs-share-ice-in-join-toggle"]',
+    ) as HTMLInputElement | null;
+    if (shareIceToggle) {
+      return Boolean(shareIceToggle.checked);
+    }
+    if (!this.db) {
+      return false;
+    }
+    const raw = await getConfig(
+      this.db,
+      CONFIG_KEYS.PEERJS_SHARE_ICE_IN_JOIN,
+    ).catch(() => undefined);
+    return raw === "true";
+  }
+
+  private _getShareBaseUrl(): string {
+    const currentHref =
+      typeof window !== "undefined" && window.location
+        ? window.location.href
+        : "";
+    const configuredSiteUrl = getSiteConfig(this)?.branding?.siteUrl ?? null;
+    return resolveShareBaseUrl(currentHref, configuredSiteUrl);
+  }
+
+  private async _buildPortableJoinBundle(
+    peerId: string,
+  ): Promise<PeerInviteBundle> {
+    const orchestrator = this.getOrchestrator();
+    const cfg = orchestrator ? getPeerJsConfig(orchestrator) : null;
+    const baseUrl = this._getShareBaseUrl();
+    let shareHostIsPublic = false;
+    try {
+      const parsed = new URL(baseUrl);
+      shareHostIsPublic =
+        parsed.protocol === "https:" && !isPrivateOrLocalHost(parsed.hostname);
+    } catch {
+      shareHostIsPublic = false;
+    }
+
+    const usingPublicFallback = Boolean(
+      orchestrator?.peerjs?.isUsingPublicPeerJsFallback?.(),
+    );
+    const includeServer =
+      Boolean(cfg?.serverHost) &&
+      !usingPublicFallback &&
+      !(shareHostIsPublic && isPrivateOrLocalHost(cfg!.serverHost));
+
+    const mrState = orchestrator?.peerjs?.getMultiRendezvousConfig?.();
+    let wt: string[] = [];
+    let nostr: string[] = [];
+    if (mrState?.enabled) {
+      wt = mrState.trackers.slice(0, 6);
+      nostr = mrState.relays.slice(0, 6);
+    } else if (this.db) {
+      const mrEnabledRaw = await getConfig(
+        this.db,
+        CONFIG_KEYS.PEERJS_MULTI_RENDEZVOUS_ENABLED,
+      ).catch(() => undefined);
+      if (mrEnabledRaw === "true") {
+        const [wtRaw, nostrRaw] = await Promise.all([
+          getConfig(this.db, CONFIG_KEYS.PEERJS_WEBTORRENT_TRACKERS).catch(
+            () => undefined,
+          ),
+          getConfig(this.db, CONFIG_KEYS.PEERJS_NOSTR_RELAYS).catch(
+            () => undefined,
+          ),
+        ]);
+        try {
+          const resolved = resolveEffectiveRendezvousEndpoints({
+            enabled: true,
+            webtorrentTrackers: wtRaw,
+            nostrRelays: nostrRaw,
+          });
+          wt = resolved.trackers.slice(0, 6);
+          nostr = resolved.relays.slice(0, 6);
+        } catch {
+          // ignore invalid stored URLs when assembling bundle
+        }
+      }
+    }
+
+    const swarmPeers = (
+      orchestrator?.peerjs?.getSwarmBootstrapPeers?.(6) ?? []
+    ).filter((id) => id && id !== peerId);
+
+    const shareIce =
+      (cfg?.iceServers?.length ?? 0) > 0 &&
+      (await this._shouldShareIceInJoin());
+
+    const pwInput = this.shadowRoot?.querySelector(
+      '[data-setting="peerjs-connection-passphrase-input"]',
+    ) as HTMLInputElement | null;
+    const passphrase = pwInput?.value ?? "";
+    const hasPassphrase = passphrase.length > 0;
+
+    const secretK = generateInviteSecret();
+    let derivedSessionKey: Uint8Array | null = null;
+    try {
+      derivedSessionKey = await derivePeerSessionKey({
+        hostPeerId: peerId,
+        inviteKey: secretK,
+        ...(hasPassphrase ? { passphrase } : {}),
+      });
+      const keyId = await computePeerInviteKeyId(secretK);
+      orchestrator?.peerjs?.registerPendingInviteSessionKey?.(
+        keyId,
+        derivedSessionKey,
+        { hasPassphrase, requireKey: hasPassphrase },
+      );
+      (orchestrator as any)?.peerMedia?.setMediaEncryptionKey?.(
+        derivedSessionKey,
+      );
+    } catch {
+      // Gracefully continue if WebCrypto is unavailable in this environment
+    }
+
+    const bundle: PeerInviteBundle = {
+      v: 1,
+      type: "peer",
+      id: peerId,
+      k: secretK,
+      ...(hasPassphrase ? { pw: true } : {}),
+      ...(cfg?.myAlias ? { name: cfg.myAlias } : {}),
+      ...(this._identityPublic
+        ? {
+            pubkey: this._identityPublic.publicKey,
+            alg: this._identityPublic.alg,
+          }
+        : {}),
+      ...(includeServer && cfg?.serverHost
+        ? {
+            server: {
+              host: cfg.serverHost,
+              ...(cfg.serverPort ? { port: cfg.serverPort } : {}),
+              ...(cfg.serverPath ? { path: cfg.serverPath } : {}),
+              secure: cfg.serverSecure,
+            },
+          }
+        : {}),
+      ...(shareIce && cfg?.iceServers
+        ? { ice: cfg.iceServers.slice(0, 8) }
+        : {}),
+      ...(wt.length > 0 ? { wt } : {}),
+      ...(nostr.length > 0 ? { nostr } : {}),
+      ...(swarmPeers.length > 0 ? { peers: swarmPeers } : {}),
+    };
+
+    if (
+      cfg &&
+      cfg.trustedPeerIds.length > 0 &&
+      orchestrator?.peerjs?.inviteTokens
+    ) {
+      const issued = orchestrator.peerjs.inviteTokens.issueToken({
+        scope: "peer",
+        targetId: peerId,
+      });
+      bundle.token = issued.token;
+    }
+
+    if (wt.length > 0 || nostr.length > 0) {
+      const rvSecret = derivedSessionKey
+        ? roomKeyToSecretString(derivedSessionKey)
+        : secretK;
+      void orchestrator?.peerjs?.registerRendezvousTopic?.(peerId, rvSecret);
+    }
+
+    return bundle;
+  }
+
+  async copyPeerJoinUrl() {
+    const orchestrator = this.getOrchestrator();
+    const cfg = orchestrator ? getPeerJsConfig(orchestrator) : null;
+    const root = this.shadowRoot;
+    const myPeerIdInput = root?.querySelector(
+      '[data-setting="peerjs-my-peer-id-input"]',
+    ) as HTMLInputElement | null;
+    const peerId = (myPeerIdInput?.value || cfg?.myPeerId || "").trim();
+    if (!peerId) {
+      showError(
+        "No Peer ID available. Enter or generate a Peer ID first.",
+        3000,
+      );
+      return;
+    }
+
+    const bundle = await this._buildPortableJoinBundle(peerId);
+
+    try {
+      const baseUrl = this._getShareBaseUrl();
+      const url = await buildPeerInviteUrl(baseUrl, bundle);
+      await navigator.clipboard.writeText(url);
+      showSuccess("Compact ?join= link copied to clipboard", 2500);
+    } catch (err) {
+      showError(
+        `Failed to build ?join= link: ${err instanceof Error ? err.message : String(err)}`,
+        4000,
+      );
+    }
+  }
+
   async copyRoomUrl() {
     if (!this._currentRoomUrl) {
       showError("Create or select a room first.", 3000);
@@ -449,6 +843,7 @@ export class ShadowClawPeerJs extends ShadowClawElement {
   }
 
   async render() {
+    const renderVersion = ++this._renderVersion;
     const orchestrator = this.getOrchestrator();
     const root = this.shadowRoot;
     if (!root) {
@@ -459,7 +854,57 @@ export class ShadowClawPeerJs extends ShadowClawElement {
       return;
     }
 
+    if (this._isRenderStale(renderVersion)) {
+      return;
+    }
+
     const cfg = getPeerJsConfig(orchestrator);
+
+    if (this.db) {
+      try {
+        const rawTrust = await getConfig(
+          this.db,
+          CONFIG_KEYS.PEERJS_TRUST_STORE,
+        );
+        this._trustStore = parsePeerTrustStore(rawTrust);
+      } catch {
+        // leave existing trust store cache
+      }
+      if (this._isRenderStale(renderVersion)) {
+        return;
+      }
+    }
+
+    const fpEl = root.querySelector(
+      '[data-info="peerjs-identity-fingerprint"]',
+    );
+    if (fpEl) {
+      if (!this._identityPublic) {
+        try {
+          const identity = await getOrCreateBrowserPeerIdentity("ecdsa-p384");
+          this._identityPublic = {
+            v: 1,
+            alg: identity.alg,
+            publicKey: identity.publicKey,
+            ...(identity.pqPublicKey
+              ? { pqPublicKey: identity.pqPublicKey }
+              : {}),
+            fingerprint: identity.fingerprint,
+          };
+        } catch {
+          this._identityPublic = null;
+        }
+        if (this._isRenderStale(renderVersion)) {
+          return;
+        }
+      }
+      fpEl.textContent = this._identityPublic
+        ? `${this._identityPublic.alg} · ${formatShortFingerprint(this._identityPublic.fingerprint)}`
+        : "Unavailable in this environment";
+      if (this._identityPublic) {
+        fpEl.setAttribute("title", this._identityPublic.fingerprint);
+      }
+    }
 
     // Enabled toggle
     const enabledToggle = root.querySelector(
@@ -495,6 +940,11 @@ export class ShadowClawPeerJs extends ShadowClawElement {
       myAliasInput.value = cfg.myAlias;
     }
 
+    const doc = this._getDoc();
+    if (!doc) {
+      return;
+    }
+
     // Trusted Peer IDs & Aliases List
     const trustedListEl = root.querySelector(
       '[data-info="peerjs-trusted-peers-list"]',
@@ -518,19 +968,19 @@ export class ShadowClawPeerJs extends ShadowClawElement {
       trustedStatus.innerHTML = "";
       if (cfg.trustedPeerIds.length) {
         trustedStatus.appendChild(
-          document.createTextNode("Connect to Trusted Peers: "),
+          doc.createTextNode("Connect to Trusted Peers: "),
         );
         cfg.trustedPeerIds.forEach((id) => {
           const btnText = findPeerAlias(id, cfg.peerAliases) || id;
 
-          const btn = document.createElement("button");
+          const btn = doc.createElement("button");
           btn.className = "save-btn save-btn--secondary";
           btn.style.padding = "0.25rem 0.5rem";
           btn.style.fontSize = "0.75rem";
           btn.style.margin = "0.25rem 0.25rem 0.25rem 0";
           btn.textContent = btnText;
           btn.addEventListener("click", () => {
-            document.dispatchEvent(
+            this._getDoc()?.dispatchEvent(
               new CustomEvent("shadow-claw-navigate", {
                 detail: {
                   page: "chat",
@@ -577,11 +1027,95 @@ export class ShadowClawPeerJs extends ShadowClawElement {
       serverSecureToggle.checked = cfg.serverSecure;
     }
 
+    const iceServersInput = root.querySelector(
+      '[data-setting="peerjs-ice-servers-input"]',
+    ) as HTMLTextAreaElement | null;
+    if (iceServersInput) {
+      iceServersInput.value = formatIceServersInput(cfg.iceServers ?? []);
+    }
+
+    // Opt-in multi-rendezvous settings
+    const mrToggle = root.querySelector(
+      '[data-setting="peerjs-multi-rendezvous-toggle"]',
+    ) as HTMLInputElement | null;
+    const wtInput = root.querySelector(
+      '[data-setting="peerjs-webtorrent-trackers-input"]',
+    ) as HTMLTextAreaElement | null;
+    const nostrInput = root.querySelector(
+      '[data-setting="peerjs-nostr-relays-input"]',
+    ) as HTMLTextAreaElement | null;
+    const mrStatus = root.querySelector(
+      '[data-info="peerjs-rendezvous-status"]',
+    );
+    const shareIceToggle = root.querySelector(
+      '[data-setting="peerjs-share-ice-in-join-toggle"]',
+    ) as HTMLInputElement | null;
+    if (this.db) {
+      const [mrEnabledRaw, wtRaw, nostrRaw, shareIceRaw] = await Promise.all([
+        getConfig(this.db, CONFIG_KEYS.PEERJS_MULTI_RENDEZVOUS_ENABLED).catch(
+          () => undefined,
+        ),
+        getConfig(this.db, CONFIG_KEYS.PEERJS_WEBTORRENT_TRACKERS).catch(
+          () => undefined,
+        ),
+        getConfig(this.db, CONFIG_KEYS.PEERJS_NOSTR_RELAYS).catch(
+          () => undefined,
+        ),
+        getConfig(this.db, CONFIG_KEYS.PEERJS_SHARE_ICE_IN_JOIN).catch(
+          () => undefined,
+        ),
+      ]);
+      if (this._isRenderStale(renderVersion)) {
+        return;
+      }
+      if (shareIceToggle) shareIceToggle.checked = shareIceRaw === "true";
+      const mrEnabled = mrEnabledRaw === "true";
+      if (mrToggle) mrToggle.checked = mrEnabled;
+      if (wtInput) wtInput.value = wtRaw ?? "";
+      if (nostrInput) nostrInput.value = nostrRaw ?? "";
+      if (mrStatus) {
+        const usingPublicFallback = Boolean(
+          orchestrator?.peerjs?.isUsingPublicPeerJsFallback?.(),
+        );
+        if (mrEnabled) {
+          try {
+            const resolved = resolveEffectiveRendezvousEndpoints({
+              enabled: true,
+              webtorrentTrackers: wtRaw,
+              nostrRelays: nostrRaw,
+            });
+            const defaultNote = resolved.usingDefaults
+              ? " (community defaults)"
+              : "";
+            const roamNote = usingPublicFallback
+              ? " · Roaming on public PeerJS"
+              : "";
+            mrStatus.textContent = `Multi-rendezvous active${defaultNote} (${resolved.trackers.length} tracker${resolved.trackers.length === 1 ? "" : "s"}, ${resolved.relays.length} relay${resolved.relays.length === 1 ? "" : "s"})${roamNote}.`;
+          } catch {
+            mrStatus.textContent =
+              "Multi-rendezvous enabled, but one or more URLs are invalid.";
+          }
+        } else if (usingPublicFallback) {
+          mrStatus.textContent =
+            "Roaming on public PeerJS fallback (multi-rendezvous disabled).";
+        } else {
+          mrStatus.textContent =
+            "PeerJS primary only (multi-rendezvous disabled).";
+        }
+      }
+    }
+
     // Connection status
     await this.updateConnectionStatus();
+    if (this._isRenderStale(renderVersion)) {
+      return;
+    }
 
     // QR code
     await this.updateQrCode();
+    if (this._isRenderStale(renderVersion)) {
+      return;
+    }
 
     // Rooms list
     this.renderRooms();
@@ -631,6 +1165,29 @@ export class ShadowClawPeerJs extends ShadowClawElement {
       '[data-setting="peerjs-enabled-toggle"]',
     ) as HTMLInputElement | null;
 
+    const iceServersInput = root.querySelector(
+      '[data-setting="peerjs-ice-servers-input"]',
+    ) as HTMLTextAreaElement | null;
+    const rawIceServers = iceServersInput?.value ?? "";
+
+    const shareIceToggle = root.querySelector(
+      '[data-setting="peerjs-share-ice-in-join-toggle"]',
+    ) as HTMLInputElement | null;
+    const shareIceInJoin = Boolean(shareIceToggle?.checked);
+
+    const mrToggle = root.querySelector(
+      '[data-setting="peerjs-multi-rendezvous-toggle"]',
+    ) as HTMLInputElement | null;
+    const wtInput = root.querySelector(
+      '[data-setting="peerjs-webtorrent-trackers-input"]',
+    ) as HTMLTextAreaElement | null;
+    const nostrInput = root.querySelector(
+      '[data-setting="peerjs-nostr-relays-input"]',
+    ) as HTMLTextAreaElement | null;
+    const mrEnabled = Boolean(mrToggle?.checked);
+    const rawWtTrackers = wtInput?.value ?? "";
+    const rawNostrRelays = nostrInput?.value ?? "";
+
     let myPeerId = (myPeerIdInput?.value || "").trim();
 
     // Auto-generate a Peer ID if the field is empty
@@ -665,22 +1222,91 @@ export class ShadowClawPeerJs extends ShadowClawElement {
     const serverSecure = !!serverSecureToggle?.checked;
     const enabled = !!enabledToggle?.checked;
 
+    let iceServers: RTCIceServer[] | undefined;
+    if (iceServersInput) {
+      const existingIce = getPeerJsConfig(orchestrator).iceServers ?? [];
+      if (rawIceServers.trim() !== "" || existingIce.length > 0) {
+        try {
+          iceServers = parseIceServersInput(rawIceServers);
+        } catch (err) {
+          showError(
+            err instanceof Error
+              ? err.message
+              : "Invalid ICE server configuration",
+            5000,
+          );
+          return;
+        }
+      }
+    }
+
     // ── Persist ─────────────────────────────────────────────────────────────
     try {
-      await configurePeerJs(
-        orchestrator,
-        this.db,
-        myPeerId,
-        trustedPeerIds,
-        serverHost,
-        serverPort,
-        serverPath,
-        serverSecure,
-      );
+      if (iceServers !== undefined) {
+        await configurePeerJs(
+          orchestrator,
+          this.db,
+          myPeerId,
+          trustedPeerIds,
+          serverHost,
+          serverPort,
+          serverPath,
+          serverSecure,
+          iceServers,
+        );
+      } else {
+        await configurePeerJs(
+          orchestrator,
+          this.db,
+          myPeerId,
+          trustedPeerIds,
+          serverHost,
+          serverPort,
+          serverPath,
+          serverSecure,
+        );
+      }
 
       await setPeerjsMyAlias(orchestrator, this.db, myAlias);
       await setPeerjsPeerAliases(orchestrator, this.db, peerAliases);
       await setChannelEnabled(orchestrator, this.db, "peerjs", enabled);
+
+      if (shareIceToggle) {
+        await setConfig(
+          this.db,
+          CONFIG_KEYS.PEERJS_SHARE_ICE_IN_JOIN,
+          String(shareIceInJoin),
+        ).catch(() => {});
+      }
+
+      if (wtInput || nostrInput || mrToggle) {
+        let wtUrls: string[] = [];
+        let nostrUrls: string[] = [];
+        try {
+          wtUrls = validateWssUrls(
+            parseEndpointList(rawWtTrackers),
+            "WebTorrent tracker",
+          );
+          nostrUrls = validateWssUrls(
+            parseEndpointList(rawNostrRelays),
+            "Nostr relay",
+          );
+        } catch (err) {
+          showError(
+            err instanceof Error
+              ? err.message
+              : "Invalid multi-rendezvous wss:// URL",
+            5000,
+          );
+          return;
+        }
+        await configurePeerJsMultiRendezvous(orchestrator, this.db, {
+          enabled: mrEnabled,
+          webtorrentTrackers: wtUrls,
+          nostrRelays: nostrUrls,
+        });
+      }
+
       await this.render();
       showSuccess("PeerJS settings saved", 3000);
     } catch (error) {
@@ -697,7 +1323,50 @@ export class ShadowClawPeerJs extends ShadowClawElement {
       return;
     }
 
-    const url = this._buildRoomUrl(room);
+    let url = this._buildRoomUrl(room);
+    const baseUrl = this._getShareBaseUrl();
+    const orchestrator = this.getOrchestrator();
+    const inviteKey = this._roomInviteSecrets.get(room.roomId);
+    const mrState = orchestrator?.peerjs?.getMultiRendezvousConfig?.();
+    if (baseUrl && (inviteKey || room.hasPassphrase || mrState?.enabled)) {
+      try {
+        const swarmPeers = (
+          orchestrator?.peerjs?.getSwarmBootstrapPeers?.(6) ?? []
+        ).filter((id) => id && id !== room.hostPeerId);
+        const cfg = orchestrator ? getPeerJsConfig(orchestrator) : null;
+        const shareIce =
+          (cfg?.iceServers?.length ?? 0) > 0 &&
+          (await this._shouldShareIceInJoin());
+        const bundle: PeerInviteBundle = {
+          v: 1,
+          type: "room",
+          id: room.roomId,
+          host: room.hostPeerId,
+          name: room.name,
+          ...(inviteKey ? { k: inviteKey } : {}),
+          ...(room.hasPassphrase ? { pw: true } : {}),
+          ...(this._identityPublic
+            ? {
+                pubkey: this._identityPublic.publicKey,
+                alg: this._identityPublic.alg,
+              }
+            : {}),
+          ...(shareIce && cfg?.iceServers
+            ? { ice: cfg.iceServers.slice(0, 8) }
+            : {}),
+          ...(mrState?.enabled && mrState.trackers.length > 0
+            ? { wt: mrState.trackers.slice(0, 6) }
+            : {}),
+          ...(mrState?.enabled && mrState.relays.length > 0
+            ? { nostr: mrState.relays.slice(0, 6) }
+            : {}),
+          ...(swarmPeers.length > 0 ? { peers: swarmPeers } : {}),
+        };
+        url = await buildPeerInviteUrl(baseUrl, bundle);
+      } catch {
+        // Gracefully degrade to legacy room URL
+      }
+    }
     this._currentRoomUrl = url;
 
     const group = root.querySelector(
@@ -722,6 +1391,9 @@ export class ShadowClawPeerJs extends ShadowClawElement {
     }
 
     if (canvas) {
+      if (this._isDisconnected || !this._getDoc()) {
+        return;
+      }
       try {
         await QRCode.toCanvas(canvas, url, {
           width: 180,
@@ -762,11 +1434,39 @@ export class ShadowClawPeerJs extends ShadowClawElement {
       const peers = connectedPeers.join(", ");
       statusEl.textContent = `Connected to: ${peers}`;
     }
+
+    const topoEl = root.querySelector(
+      '[data-info="peerjs-swarm-topology"]',
+    ) as ShadowClawSwarmTopology | null;
+    if (topoEl) {
+      const myPeerId = orchestrator.peerjs?.myPeerId || "local";
+      topoEl.data = {
+        nodes: [
+          { id: myPeerId, label: "You", role: "self" },
+          ...connectedPeers.map((id) => ({
+            id,
+            label: id.slice(0, 10),
+            role: "peer" as const,
+          })),
+        ],
+        edges: connectedPeers.map((id) => ({
+          from: myPeerId,
+          to: id,
+          kind: "direct" as const,
+        })),
+      };
+    }
   }
 
   async updateQrCode() {
     const root = this.shadowRoot;
-    if (!root) {
+    if (
+      !root ||
+      this._isDisconnected ||
+      !this._getDoc() ||
+      typeof window === "undefined" ||
+      !window.location
+    ) {
       return;
     }
 
@@ -796,8 +1496,22 @@ export class ShadowClawPeerJs extends ShadowClawElement {
       return;
     }
 
-    // Build shareable URL: current origin + ?peer=<id>
-    const peerUrl = `${window.location.origin}${window.location.pathname}?peer=${encodeURIComponent(peerId)}`;
+    // Build shareable URL: prefer portable ?join= URL when multi-rendezvous is enabled,
+    // otherwise keep legacy ?peer=<id> for 100% backwards compatibility.
+    const baseUrl = this._getShareBaseUrl();
+    let peerUrl = `${baseUrl}?peer=${encodeURIComponent(peerId)}`;
+    const orchestrator = this.getOrchestrator();
+    const mrEnabled = Boolean(
+      orchestrator?.peerjs?.getMultiRendezvousConfig?.()?.enabled,
+    );
+    if (mrEnabled && baseUrl) {
+      try {
+        const bundle = await this._buildPortableJoinBundle(peerId);
+        peerUrl = await buildPeerInviteUrl(baseUrl, bundle);
+      } catch {
+        // Gracefully degrade to legacy ?peer=<id>
+      }
+    }
     this._currentPeerUrl = peerUrl;
 
     if (qrGroup) {
@@ -809,6 +1523,9 @@ export class ShadowClawPeerJs extends ShadowClawElement {
     }
 
     if (canvas) {
+      if (this._isDisconnected || !this._getDoc()) {
+        return;
+      }
       try {
         await QRCode.toCanvas(canvas, peerUrl, {
           width: 180,
@@ -823,7 +1540,8 @@ export class ShadowClawPeerJs extends ShadowClawElement {
 
   private _appendTrustedPeerRow(id: string, alias: string) {
     const root = this.shadowRoot;
-    if (!root) {
+    const doc = this._getDoc();
+    if (!root || !doc) {
       return;
     }
 
@@ -838,21 +1556,71 @@ export class ShadowClawPeerJs extends ShadowClawElement {
       return;
     }
 
-    const row = document.createElement("div");
+    const row = doc.createElement("div");
     row.style.display = "flex";
     row.style.gap = "0.5rem";
     row.style.alignItems = "center";
     row.className = "peerjs-trusted-peer-row";
 
-    row.innerHTML = `
-      <input type="text" class="form-input" style="margin-bottom: 0" value="${id}" data-id="${id}" disabled />
-      <input type="text" class="form-input alias-input" style="margin-bottom: 0" value="${alias}" placeholder="Alias (optional)" />
-      <button type="button" class="save-btn save-btn--danger" style="padding: 0.25rem 0.5rem; font-size: 0.75rem; white-space: nowrap; height: 38px;">Remove</button>
-    `;
+    const idInput = doc.createElement("input");
+    idInput.type = "text";
+    idInput.className = "form-input";
+    idInput.style.marginBottom = "0";
+    idInput.value = id;
+    idInput.setAttribute("data-id", id);
+    idInput.disabled = true;
 
-    row.querySelector("button")?.addEventListener("click", () => {
+    const aliasInput = doc.createElement("input");
+    aliasInput.type = "text";
+    aliasInput.className = "form-input alias-input";
+    aliasInput.style.marginBottom = "0";
+    aliasInput.value = alias;
+    aliasInput.placeholder = "Alias (optional)";
+
+    const trustEntry = this._trustStore[id];
+    const trustLevel = trustEntry?.level ?? "tofu";
+    const hasFingerprint = Boolean(trustEntry?.fingerprint);
+    let trustLabel = "Unpinned";
+    let trustTitle =
+      "Unpinned — identity key will be locked on first connection";
+    if (trustLevel === "pinned") {
+      trustLabel = "Pinned";
+      trustTitle = "Pinned — cryptographic identity locked from invite link";
+    } else if (trustLevel === "verified") {
+      trustLabel = "Verified";
+      trustTitle = "Verified — cryptographic identity verified out-of-band";
+    } else if (trustLevel === "blocked") {
+      trustLabel = "Blocked";
+      trustTitle = "Blocked — connections from this peer are rejected";
+    } else if (hasFingerprint) {
+      trustLabel = "First Use";
+      trustTitle =
+        "Trust on first use — identity locked from first connection (not pre-pinned via invite link)";
+    }
+
+    const badge = doc.createElement("span");
+    badge.className = "peerjs-trust-badge";
+    badge.setAttribute("data-trust-level", trustLevel);
+    badge.textContent = trustLabel;
+    badge.title = trustTitle;
+    badge.setAttribute("aria-label", trustTitle);
+
+    const removeBtn = doc.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "save-btn save-btn--danger";
+    removeBtn.style.padding = "0.25rem 0.5rem";
+    removeBtn.style.fontSize = "0.75rem";
+    removeBtn.style.whiteSpace = "nowrap";
+    removeBtn.style.height = "38px";
+    removeBtn.textContent = "Remove";
+    removeBtn.addEventListener("click", () => {
       row.remove();
     });
+
+    row.appendChild(idInput);
+    row.appendChild(aliasInput);
+    row.appendChild(badge);
+    row.appendChild(removeBtn);
 
     list.appendChild(row);
   }
@@ -864,7 +1632,12 @@ export class ShadowClawPeerJs extends ShadowClawElement {
       name: room.name,
     });
 
-    return `${window.location.origin}${window.location.pathname}?${params.toString()}`;
+    const baseUrl =
+      typeof window !== "undefined" && window.location
+        ? `${window.location.origin}${window.location.pathname}`
+        : "";
+
+    return `${baseUrl}?${params.toString()}`;
   }
 
   private _trustedPeerOptions(): Array<{ id: string; label: string }> {

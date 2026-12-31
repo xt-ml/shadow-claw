@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 
 const mockGetConfig = jest.fn() as any;
+const mockSetConfig = jest.fn<any>().mockResolvedValue(undefined);
 const mockInferAttachmentMimeType = jest.fn() as any;
 const mockReadGroupFileBytes = jest.fn() as any;
 const mockParseStoredStringList = jest.fn() as any;
@@ -21,6 +22,11 @@ jest.unstable_mockModule("../../../config/config.js", () => ({
     PEERJS_SERVER_SECURE: "PEERJS_SERVER_SECURE",
     PEERJS_PEER_ALIASES: "PEERJS_PEER_ALIASES",
     PEERJS_MY_ALIAS: "PEERJS_MY_ALIAS",
+    PEERJS_ICE_SERVERS: "PEERJS_ICE_SERVERS",
+    PEERJS_MULTI_RENDEZVOUS_ENABLED: "PEERJS_MULTI_RENDEZVOUS_ENABLED",
+    PEERJS_WEBTORRENT_TRACKERS: "PEERJS_WEBTORRENT_TRACKERS",
+    PEERJS_NOSTR_RELAYS: "PEERJS_NOSTR_RELAYS",
+    PEERJS_TRUST_STORE: "PEERJS_TRUST_STORE",
   },
   getModelMaxTokens: jest.fn(),
 }));
@@ -35,6 +41,10 @@ jest.unstable_mockModule("../../../content/message-attachments.js", () => ({
 
 jest.unstable_mockModule("../../../db/get-config.js", () => ({
   getConfig: mockGetConfig,
+}));
+
+jest.unstable_mockModule("../../../db/set-config.js", () => ({
+  setConfig: mockSetConfig,
 }));
 
 jest.unstable_mockModule("../../../storage/read-group-file-bytes.js", () => ({
@@ -61,7 +71,7 @@ describe("loadChannelConfigurations", () => {
       loadSecretConfig: (jest.fn() as any).mockResolvedValue("secret"),
       telegram: { configure: jest.fn(), fileReader: null },
       imessage: { configure: jest.fn(), fileReader: null },
-      peerjs: { configure: jest.fn() },
+      peerjs: { configure: jest.fn(), setIdentityBindingOptions: jest.fn() },
     };
 
     mockGetConfig.mockImplementation(async (_db: any, key: string) => {
@@ -245,5 +255,90 @@ describe("loadChannelConfigurations", () => {
     const blob = await fileReader("group1", "");
 
     expect(blob).toBeInstanceOf(Blob);
+  });
+
+  it("should hydrate multi-rendezvous config only when enabled", async () => {
+    mockGetConfig.mockImplementation(async (_db: any, key: string) => {
+      if (key === "PEERJS_MULTI_RENDEZVOUS_ENABLED") return "true";
+      if (key === "PEERJS_WEBTORRENT_TRACKERS")
+        return "wss://tracker.openwebtorrent.com";
+      if (key === "PEERJS_NOSTR_RELAYS") return "wss://relay.damus.io";
+      return null;
+    });
+
+    await loadChannelConfigurations(mockOrchestrator, mockDb);
+
+    expect(mockOrchestrator.peerjsMultiRendezvousEnabled).toBe(true);
+    expect(mockOrchestrator.peerjs.configure).toHaveBeenCalledWith(
+      "",
+      ["id1", "id2"],
+      {
+        multiRendezvous: {
+          enabled: true,
+          webtorrentTrackers: ["wss://tracker.openwebtorrent.com/"],
+          nostrRelays: ["wss://relay.damus.io/"],
+        },
+      },
+    );
+  });
+
+  it("enables mandatory identity-fingerprint binding with persisted trustStore", async () => {
+    const storedTrust = {
+      "peer-alice": {
+        level: "pinned",
+        fingerprint: "fp-alice",
+        updatedAt: 123,
+      },
+    };
+    mockGetConfig.mockImplementation(async (_db: any, key: string) => {
+      if (key === "PEERJS_TRUST_STORE") return JSON.stringify(storedTrust);
+      return null;
+    });
+
+    await loadChannelConfigurations(mockOrchestrator, mockDb);
+
+    expect(
+      mockOrchestrator.peerjs.setIdentityBindingOptions,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mandatory: true,
+        trustStore: storedTrust,
+        onTrustStoreUpdated: expect.any(Function),
+      }),
+    );
+
+    const opts =
+      mockOrchestrator.peerjs.setIdentityBindingOptions.mock.calls[0][0];
+    opts.onTrustStoreUpdated(storedTrust);
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      mockDb,
+      "PEERJS_TRUST_STORE",
+      JSON.stringify(storedTrust),
+    );
+  });
+
+  it("persists token-admitted peers via onPeerTrustedByToken without duplicates", async () => {
+    await loadChannelConfigurations(mockOrchestrator, mockDb);
+
+    expect(typeof mockOrchestrator.peerjs.onPeerTrustedByToken).toBe(
+      "function",
+    );
+    mockSetConfig.mockClear();
+
+    // "id1" is already in the mocked allowlist ["id1", "id2"]
+    mockOrchestrator.peerjs.onPeerTrustedByToken("id1");
+    expect(mockSetConfig).not.toHaveBeenCalled();
+
+    mockOrchestrator.peerjs.onPeerTrustedByToken("new-token-peer");
+    expect(mockOrchestrator.peerjsTrustedPeerIds).toEqual([
+      "id1",
+      "id2",
+      "new-token-peer",
+    ]);
+    expect(mockSetConfig).toHaveBeenCalledWith(
+      mockDb,
+      "PEERJS_TRUSTED_PEER_IDS",
+      JSON.stringify(["id1", "id2", "new-token-peer"]),
+    );
   });
 });

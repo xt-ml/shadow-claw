@@ -69,6 +69,10 @@ export async function startServer(
   });
 
   const upgradedSockets = new Set<any>();
+  let mdnsService: { stop: () => void } | null = null;
+  let dhtBackbone: { stop: () => Promise<void> } | null = null;
+  let holepunchBridge: { stop: () => Promise<void> } | null = null;
+
   if (typeof (httpServer as any).on === "function") {
     httpServer.on("upgrade", (_req, socket) => {
       upgradedSockets.add(socket);
@@ -92,6 +96,21 @@ export async function startServer(
       if (serverPeer) {
         try {
           serverPeer.close();
+        } catch (_) {}
+      }
+      if (mdnsService) {
+        try {
+          mdnsService.stop();
+        } catch (_) {}
+      }
+      if (dhtBackbone) {
+        try {
+          void dhtBackbone.stop();
+        } catch (_) {}
+      }
+      if (holepunchBridge) {
+        try {
+          void holepunchBridge.stop();
         } catch (_) {}
       }
     });
@@ -149,6 +168,64 @@ export async function startServer(
     });
   }
 
+  if (config.mdns) {
+    try {
+      const { MdnsDiscoveryService } = await import("./mdns-discovery.js");
+      const svc = new MdnsDiscoveryService({
+        peerId: serverPeer?.peerId || `server-${config.port}`,
+        port: config.port,
+        path: "/peerjs",
+        secure: config.https,
+      });
+      await svc.start();
+      mdnsService = svc;
+    } catch (err) {
+      console.warn(
+        `[mdns] Could not initialize LAN discovery: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  if (config.dht) {
+    try {
+      const { Libp2pBackbone } = await import("./libp2p-backbone.js");
+      const backbone = new Libp2pBackbone();
+      await backbone.start();
+      dhtBackbone = backbone;
+    } catch (err) {
+      console.warn(
+        `[dht] Could not initialize optional libp2p backbone: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  if (config.cacheDir) {
+    try {
+      const { registerPkgCacheRoutes } = await import("./routes/pkg-cache.js");
+      registerPkgCacheRoutes(app, {
+        cacheDir: config.cacheDir,
+        resolver: (dhtBackbone as any) ?? undefined,
+      });
+    } catch (err) {
+      console.warn(
+        `[pkg-cache] Could not register package cache routes: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  if (config.holepunch) {
+    try {
+      const { HolepunchBridge } = await import("./holepunch-bridge.js");
+      const bridge = new HolepunchBridge();
+      await bridge.start();
+      holepunchBridge = bridge;
+    } catch (err) {
+      console.warn(
+        `[holepunch] Could not initialize optional holepunch bridge: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
   if (typeof (httpServer as any).close === "function") {
     const originalClose = httpServer.close.bind(httpServer);
     (httpServer as any).close = function (
@@ -166,6 +243,11 @@ export async function startServer(
       if (serverPeer) {
         try {
           serverPeer.close();
+        } catch (_) {}
+      }
+      if (mdnsService) {
+        try {
+          mdnsService.stop();
         } catch (_) {}
       }
       for (const socket of upgradedSockets) {

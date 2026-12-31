@@ -20,6 +20,8 @@ import type {
   A2UIAnyAgentMessage,
   A2UIAnyRendererMessage,
 } from "../../ui/a2ui/types.js";
+import type { SignedPeerEnvelope } from "../../security/peer-identity.js";
+import type { EncryptedRoomEnvelope } from "../../security/room-crypto.js";
 import type { RoomMember } from "./types.js";
 
 // =============================================================================
@@ -511,6 +513,10 @@ export const ROOM_METHOD = {
   A2UI: "room/a2ui",
   /** any member → all members: a user action fired on a shared A2UI surface. */
   A2UI_ACTION: "room/a2ui-action",
+  /** host → joining peer: challenge nonce requiring HMAC room-key proof. */
+  CHALLENGE: "room/challenge",
+  /** member ↔ member: AES-256-GCM layer-2 encrypted room notification. */
+  ENCRYPTED: "room/encrypted",
 } as const;
 
 /** A file attachment reference within a room message. */
@@ -536,6 +542,54 @@ export interface RoomMessageEnvelope {
 export interface RoomJoinPayload {
   roomId: string;
   member: RoomMember;
+  authNonce?: string;
+  authProof?: string;
+}
+
+/** Payload for {@link ROOM_METHOD.CHALLENGE}. */
+export interface RoomChallengePayload {
+  roomId: string;
+  nonce: string;
+  requiresPassphrase?: boolean;
+}
+
+/** Payload for {@link ROOM_METHOD.ENCRYPTED}. */
+export interface RoomEncryptedEnvelope {
+  roomId: string;
+  envelope: EncryptedRoomEnvelope;
+}
+
+/**
+ * Mandatory PeerJS DataChannel identity-fingerprint challenge/response methods.
+ */
+export const PEER_IDENTITY_METHOD = {
+  HELLO: "peer/identity-hello",
+  VERIFY: "peer/identity-verify",
+  ENCRYPTED: "peer/encrypted",
+} as const;
+
+export interface PeerIdentityHelloPayload {
+  nonce: string;
+  publicKey: string;
+  alg: string;
+  fingerprint: string;
+  pqPublicKey?: string;
+  keyId?: string;
+}
+
+export interface PeerIdentityVerifyPayload {
+  challengeNonce: string;
+  localNonce: string;
+  fromPeerId: string;
+  toPeerId: string;
+  sig: SignedPeerEnvelope;
+  keyId?: string;
+  keyProof?: string;
+}
+
+/** Layer-2 AES-256-GCM encrypted 1-on-1 JSON-RPC envelope. */
+export interface PeerEncryptedEnvelope {
+  envelope: EncryptedRoomEnvelope;
 }
 
 /** Payload for {@link ROOM_METHOD.ROSTER}. */
@@ -665,6 +719,235 @@ export function isJsonRpcNotification(
     typeof (msg as any).method === "string" &&
     !("id" in (msg as any))
   );
+}
+
+/**
+ * Shared synced folder JSON-RPC notification methods (`folder/*`).
+ */
+export const FOLDER_METHOD = {
+  INVITE: "folder/invite",
+  CONNECT: "folder/connect",
+  DISCONNECT: "folder/disconnect",
+  MANIFEST: "folder/manifest",
+  DIFF_REQUEST: "folder/diff-request",
+  BLOB_REQUEST: "folder/blob-request",
+  BLOB_CHUNK: "folder/blob-chunk",
+  DELETE: "folder/delete",
+  ACK: "folder/ack",
+} as const;
+
+export interface FolderManifestEntry {
+  path: string;
+  sha256: string;
+  size: number;
+  mtime: number;
+  rev: number;
+  deleted?: boolean;
+}
+
+export interface FolderInvitePayload {
+  folderId: string;
+  name: string;
+  scope: string;
+  mode: "read-write" | "read-only";
+  totalFiles?: number;
+  totalBytes?: number;
+  token?: string;
+}
+
+export interface FolderConnectPayload {
+  folderId: string;
+  peerId: string;
+  mode?: "read-write" | "read-only";
+}
+
+export interface FolderDisconnectPayload {
+  folderId: string;
+  peerId: string;
+}
+
+export interface FolderManifestPayload {
+  folderId: string;
+  manifestHash: string;
+  entries: FolderManifestEntry[];
+}
+
+export interface FolderDiffRequestPayload {
+  folderId: string;
+  wantedPaths: string[];
+}
+
+export interface FolderBlobRequestPayload {
+  folderId: string;
+  path: string;
+  sha256: string;
+  chunkSize?: number;
+}
+
+export interface FolderBlobChunkPayload {
+  folderId: string;
+  path: string;
+  sha256: string;
+  size: number;
+  index: number;
+  totalChunks: number;
+  data: string; // base64
+  rev?: number;
+  mtime?: number;
+}
+
+export interface FolderDeletePayload {
+  folderId: string;
+  path: string;
+  rev: number;
+  mtime: number;
+}
+
+export interface FolderAckPayload {
+  folderId: string;
+  path: string;
+  sha256: string;
+  ok: boolean;
+  error?: string;
+}
+
+/**
+ * Mesh signaling relay notification method (`mesh/signal-relay`).
+ * Allows connected peers A↔B and B↔C to broker direct A↔C WebRTC handshakes
+ * without relying on a central signaling server.
+ */
+export const MESH_METHOD = {
+  SIGNAL_RELAY: "mesh/signal-relay",
+} as const;
+
+export interface MeshSignalRelayPayload {
+  relayId: string;
+  fromPeerId: string;
+  targetPeerId: string;
+  signalKind: "offer" | "answer" | "candidate" | "intro";
+  payload: unknown;
+  ttl: number;
+}
+
+/**
+ * Voice, video, and screenshare call signaling methods (`call/*` and `room/call-*`).
+ * Layered over DataChannels so peers must explicitly consent before answering
+ * any PeerJS `MediaConnection`.
+ */
+export const CALL_METHOD = {
+  INVITE: "call/invite",
+  ACCEPT: "call/accept",
+  DECLINE: "call/decline",
+  HANGUP: "call/hangup",
+  MEDIA_STATE: "call/media-state",
+  RENEGOTIATE: "call/renegotiate",
+  ROOM_JOIN: "room/call-join",
+  ROOM_LEAVE: "room/call-leave",
+  ROOM_ROSTER: "room/call-roster",
+} as const;
+
+export type CallKind = "audio" | "video" | "screen";
+export type CallDeclineReason = "busy" | "declined" | "unsupported";
+
+export interface CallInvitePayload {
+  callId: string;
+  scope: string;
+  kind: CallKind;
+  callerAlias?: string;
+  audio?: boolean;
+  video?: boolean;
+  screen?: boolean;
+}
+
+export interface CallAcceptPayload {
+  callId: string;
+  peerId: string;
+  kind: CallKind;
+  audioOnlyFallback?: boolean;
+}
+
+export interface CallDeclinePayload {
+  callId: string;
+  peerId: string;
+  reason?: CallDeclineReason;
+}
+
+export interface CallHangupPayload {
+  callId: string;
+  peerId: string;
+  reason?: string;
+}
+
+export interface CallMediaStatePayload {
+  callId: string;
+  peerId: string;
+  audioMuted: boolean;
+  videoMuted: boolean;
+  screenSharing: boolean;
+  speaking?: boolean;
+}
+
+export interface CallRenegotiatePayload {
+  callId: string;
+  peerId: string;
+  kind: CallKind;
+  active: boolean;
+}
+
+export interface RoomCallJoinPayload {
+  callId: string;
+  roomId: string;
+  peerId: string;
+  alias?: string;
+  kind: CallKind;
+  audioOnlyFallback?: boolean;
+}
+
+export interface RoomCallLeavePayload {
+  callId: string;
+  roomId: string;
+  peerId: string;
+}
+
+export interface RoomCallRosterPayload {
+  callId: string;
+  roomId: string;
+  participants: Array<{
+    peerId: string;
+    alias?: string;
+    audioMuted?: boolean;
+    videoMuted?: boolean;
+    screenSharing?: boolean;
+    audioOnlyFallback?: boolean;
+  }>;
+}
+
+/**
+ * Browser edge bridge notification methods (`dht/*`).
+ * Lets lightweight browser peers query/announce content hashes through a
+ * connected CLI/local super-peer running `--dht`.
+ */
+export const DHT_METHOD = {
+  FIND_PROVIDERS: "dht/find-providers",
+  PROVIDE: "dht/provide",
+  PROVIDERS_RESULT: "dht/providers-result",
+} as const;
+
+export interface DhtFindProvidersPayload {
+  requestId: string;
+  sha256: string;
+}
+
+export interface DhtProvidePayload {
+  sha256: string;
+  size?: number;
+  mime?: string;
+}
+
+export interface DhtProvidersResultPayload {
+  requestId: string;
+  sha256: string;
+  providers: Array<{ peerId: string; size?: number; url?: string }>;
 }
 
 export function isTextPart(part: Part): part is TextPart {

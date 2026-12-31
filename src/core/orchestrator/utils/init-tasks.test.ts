@@ -667,6 +667,97 @@ describe("initTasks", () => {
 
       consoleErrorSpy.mockRestore();
     });
+
+    it("reconciles shared-folder peers into allowlist (skipping blocked) and calls connectPeer for connected folders", async () => {
+      const folders = [
+        {
+          folderId: "fld-1",
+          name: "TESTNG",
+          scope: "peer:scope-peer",
+          localPath: "TESTNG",
+          connected: true,
+          mode: "read-write",
+          conflictPolicy: "keep-both",
+          ignorePatterns: [],
+          peers: [
+            { peerId: "peer-joiner", mode: "read-write", lastSeenAt: 1 },
+            { peerId: "peer-blocked", mode: "read-write", lastSeenAt: 1 },
+          ],
+          syncState: "idle",
+          conflicts: [],
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          folderId: "fld-2",
+          name: "PAUSED",
+          scope: "peer:paused-peer",
+          localPath: "PAUSED",
+          connected: false,
+          mode: "read-write",
+          conflictPolicy: "keep-both",
+          ignorePatterns: [],
+          peers: [],
+          syncState: "disconnected",
+          conflicts: [],
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ];
+      mockGetConfig.mockImplementation(async (_db: any, key: string) =>
+        key === "shared_folders" ? JSON.stringify(folders) : undefined,
+      );
+      mockOrchestrator.peerjsMyPeerId = "host-me";
+      (mockOrchestrator as any).peerjsTrustedPeerIds = ["existing-allow"];
+      (mockOrchestrator.peerjs as any).addTrustedPeer = jest.fn();
+      (mockOrchestrator.peerjs as any).isPeerBlocked = jest.fn(
+        (id: string) => id === "peer-blocked",
+      );
+      (mockOrchestrator as any).folderSync = { loadFolders: jest.fn() };
+
+      await initChannelsAndRooms(
+        mockOrchestrator as unknown as Orchestrator,
+        mockDb,
+      );
+
+      expect(
+        (mockOrchestrator as any).folderSync.loadFolders,
+      ).toHaveBeenCalledWith(folders);
+      expect(
+        (mockOrchestrator.peerjs as any).addTrustedPeer,
+      ).toHaveBeenCalledWith("peer-joiner");
+      expect(
+        (mockOrchestrator.peerjs as any).addTrustedPeer,
+      ).toHaveBeenCalledWith("scope-peer");
+      expect(
+        (mockOrchestrator.peerjs as any).addTrustedPeer,
+      ).toHaveBeenCalledWith("paused-peer");
+      expect(
+        (mockOrchestrator.peerjs as any).addTrustedPeer,
+      ).not.toHaveBeenCalledWith("peer-blocked");
+      expect(mockSetConfig).toHaveBeenCalledWith(
+        mockDb,
+        "peerjs_trusted_peer_ids",
+        JSON.stringify([
+          "existing-allow",
+          "peer-joiner",
+          "scope-peer",
+          "paused-peer",
+        ]),
+      );
+      expect(mockOrchestrator.peerjs.connectPeer).toHaveBeenCalledWith(
+        "peer-joiner",
+      );
+      expect(mockOrchestrator.peerjs.connectPeer).toHaveBeenCalledWith(
+        "scope-peer",
+      );
+      expect(mockOrchestrator.peerjs.connectPeer).not.toHaveBeenCalledWith(
+        "paused-peer",
+      );
+      expect(mockOrchestrator.peerjs.connectPeer).not.toHaveBeenCalledWith(
+        "peer-blocked",
+      );
+    });
   });
 
   describe("initCoreConfig", () => {

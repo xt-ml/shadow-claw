@@ -1,6 +1,7 @@
 import {
   ASSISTANT_NAME,
   CONFIG_KEYS,
+  DEFAULT_GROUP_ID,
   DEFAULT_MAX_ITERATIONS,
   DEFAULT_PROMPT_API_FALLBACK_MODEL,
   DEFAULT_VM_BOOT_MODE,
@@ -10,11 +11,28 @@ import {
 } from "../../../config/config.js";
 
 import { getConfig } from "../../../db/get-config.js";
-import { deleteRoom, getRoomMetadata, upsertRoom } from "../../../db/rooms.js";
+import {
+  deleteRoom,
+  getRoomMetadata,
+  roomIdFromGroupId,
+  upsertRoom,
+} from "../../../db/rooms.js";
+import {
+  deleteSharedFolder,
+  getSharedFolders,
+  upsertSharedFolder,
+} from "../../../db/shared-folders.js";
 import { setConfig } from "../../../db/set-config.js";
 
 import { createModuleWorker } from "../../../utils/runtime-assets.js";
 import { orchestratorStore } from "../../../stores/orchestrator.js";
+import { getGroupDir } from "../../../storage/get-group-dir.js";
+import {
+  FolderSyncManager,
+  createDirectoryHandleStorageAdapter,
+  type FolderStorageAdapter,
+  type FolderSyncTransport,
+} from "../../../subsystems/channels/folder-sync.js";
 import { RoomManager } from "../../../subsystems/channels/room-manager.js";
 import { modelRegistry } from "../../../subsystems/providers/model-registry.js";
 import { isPromptApiSupported } from "../../../subsystems/providers/utils/is-prompt-api-supported.js";
@@ -94,6 +112,133 @@ export function createRoomManager(orchestrator: Orchestrator): RoomManager {
   });
 }
 
+function dispatchSharedFoldersChanged(detail: Record<string, unknown>): void {
+  if (typeof document !== "undefined") {
+    document.dispatchEvent(
+      new CustomEvent("shadow-claw-shared-folders-changed", {
+        detail,
+        bubbles: true,
+        composed: true,
+      }),
+    );
+  }
+}
+
+export function createFolderSyncManager(
+  orchestrator: Orchestrator,
+): FolderSyncManager {
+  let manager!: FolderSyncManager;
+
+  const transport: FolderSyncTransport = {
+    get myPeerId() {
+      return orchestrator.peerjs.myPeerId || orchestrator.peerjsMyPeerId;
+    },
+    sendFolderMessage: (peerId, method, params) => {
+      const sent =
+        orchestrator.peerjs.sendFolderNotification?.(peerId, method, params) ??
+        false;
+      if (!sent && peerId) {
+        orchestrator.peerjs.connectPeer?.(peerId);
+      }
+      return sent;
+    },
+    broadcastToScope: (scope, method, params) => {
+      if (scope.startsWith("peer:")) {
+        return transport.sendFolderMessage(scope.slice(5), method, params);
+      }
+      if (scope.startsWith("room:")) {
+        return Boolean(
+          orchestrator.roomManager.broadcastFolder(
+            roomIdFromGroupId(scope),
+            method,
+            params,
+          ),
+        );
+      }
+      const folderId =
+        params && typeof params === "object"
+          ? (params as { folderId?: string }).folderId
+          : undefined;
+      const folder = folderId ? manager?.getFolder(folderId) : null;
+      if (!folder || folder.peers.length === 0) {
+        return false;
+      }
+      let anySent = false;
+      for (const peer of folder.peers) {
+        if (transport.sendFolderMessage(peer.peerId, method, params)) {
+          anySent = true;
+        }
+      }
+      return anySent;
+    },
+  };
+
+  const getAdapter = async (
+    storageGroupId?: string,
+  ): Promise<FolderStorageAdapter> => {
+    if (!orchestrator.db) {
+      throw new Error("Database not initialized");
+    }
+    const groupDir = await getGroupDir(
+      orchestrator.db,
+      storageGroupId || DEFAULT_GROUP_ID,
+    );
+    return createDirectoryHandleStorageAdapter(groupDir);
+  };
+
+  const storage: FolderStorageAdapter = {
+    listFiles: async (localPath, storageGroupId) => {
+      const adapter = await getAdapter(storageGroupId);
+      return adapter.listFiles(localPath, storageGroupId);
+    },
+    readFile: async (localPath, relativePath, storageGroupId) => {
+      const adapter = await getAdapter(storageGroupId);
+      return adapter.readFile(localPath, relativePath, storageGroupId);
+    },
+    writeFile: async (localPath, relativePath, bytes, storageGroupId) => {
+      const adapter = await getAdapter(storageGroupId);
+      await adapter.writeFile(localPath, relativePath, bytes, storageGroupId);
+    },
+    deleteFile: async (localPath, relativePath, storageGroupId) => {
+      const adapter = await getAdapter(storageGroupId);
+      await adapter.deleteFile(localPath, relativePath, storageGroupId);
+    },
+  };
+
+  manager = new FolderSyncManager({
+    transport,
+    storage,
+    persistFolder: (folder) => {
+      if (orchestrator.db) {
+        void upsertSharedFolder(orchestrator.db, folder)
+          .then(() =>
+            dispatchSharedFoldersChanged({ folderId: folder.folderId }),
+          )
+          .catch((err) =>
+            console.error("Failed to persist shared folder:", err),
+          );
+      }
+    },
+    deleteFolder: (folderId) => {
+      if (orchestrator.db) {
+        void deleteSharedFolder(orchestrator.db, folderId)
+          .then(() => dispatchSharedFoldersChanged({ folderId, removed: true }))
+          .catch((err) =>
+            console.error("Failed to delete shared folder:", err),
+          );
+      }
+    },
+    onFilesChanged: (folder) => {
+      if (orchestrator.db) {
+        void orchestratorStore.loadFiles?.(orchestrator.db);
+      }
+      dispatchSharedFoldersChanged({ folderId: folder.folderId });
+    },
+  });
+
+  return manager;
+}
+
 export async function initChannelsAndRooms(
   orchestrator: Orchestrator,
   db: ShadowClawDatabase,
@@ -131,6 +276,69 @@ export async function initChannelsAndRooms(
     orchestrator.roomManager.loadRooms(rooms);
   } catch (err) {
     console.error("Failed to load rooms:", err);
+  }
+
+  // Restore persisted shared synced folders
+  try {
+    const folders = await getSharedFolders(db);
+    orchestrator.folderSync?.loadFolders?.(folders);
+
+    const hasAllowlist =
+      Array.isArray(orchestrator.peerjsTrustedPeerIds) &&
+      orchestrator.peerjsTrustedPeerIds.length > 0;
+    const trustedSet = new Set(orchestrator.peerjsTrustedPeerIds ?? []);
+    let trustedAdded = false;
+    const peersToConnect = new Set<string>();
+
+    for (const folder of folders) {
+      const folderPeerIds = new Set<string>();
+      for (const peer of folder.peers ?? []) {
+        const id = (peer?.peerId || "").trim();
+        if (id) {
+          folderPeerIds.add(id);
+        }
+      }
+      if (folder.scope?.startsWith("peer:")) {
+        const scopePeer = folder.scope.slice(5).trim();
+        if (scopePeer) {
+          folderPeerIds.add(scopePeer);
+        }
+      }
+
+      for (const peerId of folderPeerIds) {
+        if (!peerId || peerId === orchestrator.peerjsMyPeerId) {
+          continue;
+        }
+        if (orchestrator.peerjs.isPeerBlocked?.(peerId)) {
+          continue;
+        }
+        if (hasAllowlist && !trustedSet.has(peerId)) {
+          trustedSet.add(peerId);
+          orchestrator.peerjsTrustedPeerIds = [
+            ...orchestrator.peerjsTrustedPeerIds,
+            peerId,
+          ];
+          orchestrator.peerjs.addTrustedPeer?.(peerId);
+          trustedAdded = true;
+        }
+        if (folder.connected) {
+          peersToConnect.add(peerId);
+        }
+      }
+    }
+
+    if (trustedAdded) {
+      void setConfig(
+        db,
+        CONFIG_KEYS.PEERJS_TRUSTED_PEER_IDS,
+        JSON.stringify(orchestrator.peerjsTrustedPeerIds),
+      ).catch(() => {});
+    }
+    for (const peerId of peersToConnect) {
+      orchestrator.peerjs.connectPeer?.(peerId);
+    }
+  } catch (err) {
+    console.error("Failed to load shared folders:", err);
   }
 }
 

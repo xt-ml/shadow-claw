@@ -14,6 +14,8 @@ import { runSendFileCommand } from "./commands/send-file.js";
 import { runBackupCommand } from "./commands/backup.js";
 import { runTasksCommand } from "./commands/tasks.js";
 import { runPeerIdCommand } from "./commands/peer-id.js";
+import { runJoinCommand } from "./commands/join.js";
+import { runDoctorCommand } from "./commands/doctor.js";
 import { runWebRtcListenCommand } from "./commands/webrtc-listen.js";
 import { runMcpCommand } from "./commands/mcp.js";
 import { runSkillsIndexCommand } from "./commands/skills-index.js";
@@ -1125,6 +1127,58 @@ program
       opts.set = customId;
     }
     await runPeerIdCommand(action, opts);
+  });
+
+program
+  .command("doctor")
+  .description(
+    "Diagnose WebRTC, STUN/NAT, mDNS, and post-quantum crypto readiness",
+  )
+  .option("--cache-dir <dir>", "Override cache directory for CLI peer config")
+  .option("--stun <host:port>", "Custom STUN server for NAT probe")
+  .option("--skip-network", "Skip outbound STUN reachability probe", false)
+  .option("--json", "Output diagnostic report as JSON", false)
+  .option("-q, --quiet", "Suppress non-error output", false)
+  .action(async (options) => {
+    try {
+      await runDoctorCommand({
+        ...options,
+        cacheDir: resolveCacheDir(options),
+      });
+    } catch (err: any) {
+      console.error(err?.message || String(err));
+      process.exit(1);
+    }
+  });
+
+program
+  .command("join <url>")
+  .description(
+    "Parse and apply a ShadowClaw ?join=, ?peer=, or ?room= invite URL",
+  )
+  .option(
+    "--accept-server",
+    "Accept a custom PeerJS signaling server specified in the invite URL",
+    false,
+  )
+  .option("--cache-dir <dir>", "Override cache directory for CLI peer config")
+  .option(
+    "--dry-run",
+    "Parse and display the invite without writing config",
+    false,
+  )
+  .option("--json", "Output parsed result as JSON", false)
+  .option("-q, --quiet", "Suppress non-error output", false)
+  .action(async (url, options) => {
+    try {
+      await runJoinCommand(url, {
+        ...options,
+        cacheDir: resolveCacheDir(options),
+      });
+    } catch (err: any) {
+      console.error(err?.message || String(err));
+      process.exit(1);
+    }
   });
 
 program

@@ -49,6 +49,10 @@ jest.unstable_mockModule("../../db/get-config.js", () => ({
   getConfig: jest.fn<any>().mockResolvedValue(undefined),
 }));
 
+jest.unstable_mockModule("../../db/set-config.js", () => ({
+  setConfig: jest.fn<any>().mockResolvedValue(undefined),
+}));
+
 jest.unstable_mockModule("../../utils/ulid.js", () => ({
   ulid: jest.fn(() => "mock-ulid"),
 }));
@@ -129,6 +133,7 @@ jest.unstable_mockModule("../../db/db.js", () => ({
 
 const { CONFIG_KEYS } = await import("../../config/config.js");
 const { getConfig } = await import("../../db/get-config.js");
+const { setConfig } = await import("../../db/set-config.js");
 const { uploadGroupFile } = await import("../../storage/upload-group-file.js");
 const { ShadowClawFiles } = await import("./shadow-claw-files.js");
 const { deleteGroupFile } = await import("../../storage/delete-group-file.js");
@@ -2999,6 +3004,306 @@ describe("shadow-claw-files", () => {
       );
 
       document.body.removeChild(component);
+    });
+  });
+
+  describe("Shared synced folders integration", () => {
+    it("renders Share Folder action on directories only and includes the shared folders panel", async () => {
+      (orchestratorStore as any).activeGroupId = "peer:alice";
+      (orchestratorStore as any).currentPath = ".";
+      (orchestratorStore as any).files = ["specs/", "readme.md"];
+
+      const component = new ShadowClawFiles();
+      document.body.appendChild(component);
+      await component.connectedCallback();
+
+      const panel = component.shadowRoot?.querySelector(
+        "shadow-claw-shared-folders-panel.files__shared-folders",
+      );
+      expect(panel).not.toBeNull();
+
+      const items =
+        component.shadowRoot?.querySelectorAll(".files__item") ?? [];
+      expect(items.length).toBe(2);
+
+      // Directory row has .files__share-folder and NOT .files__send-peer
+      const dirItem = Array.from(items).find((el) =>
+        el.textContent?.includes("specs"),
+      );
+      const fileItem = Array.from(items).find((el) =>
+        el.textContent?.includes("readme.md"),
+      );
+
+      expect(dirItem?.querySelector(".files__share-folder")).not.toBeNull();
+      expect(dirItem?.querySelector(".files__send-peer")).toBeNull();
+
+      // Regular file row has .files__send-peer (in peer: chat) and NOT .files__share-folder
+      expect(fileItem?.querySelector(".files__share-folder")).toBeNull();
+      expect(fileItem?.querySelector(".files__send-peer")).not.toBeNull();
+
+      document.body.removeChild(component);
+    });
+
+    const waitFor = async (
+      predicate: () => boolean,
+      timeoutMs = 5000,
+    ): Promise<void> => {
+      const start = Date.now();
+      while (!predicate()) {
+        if (Date.now() - start >= timeoutMs) {
+          throw new Error(`waitFor timed out after ${timeoutMs}ms`);
+        }
+        await new Promise((r) => setTimeout(r, 5));
+      }
+    };
+
+    it("unshares a folder only after confirmation and preserves local files", async () => {
+      const folderRecord = {
+        folderId: "fld-unshare",
+        name: "specs",
+        scope: "peer:alice",
+        localPath: "specs",
+        connected: true,
+        mode: "read-write",
+        conflictPolicy: "keep-both",
+        ignorePatterns: [".git/**", ".shadowclaw-sync/**", "*.tmp"],
+        peers: [],
+        syncState: "idle",
+        conflicts: [],
+        createdAt: 1,
+        updatedAt: 2,
+      };
+      let storedJson = JSON.stringify([folderRecord]);
+
+      (getConfig as jest.Mock<any>).mockImplementation(
+        async (_db: any, key: string) =>
+          key === CONFIG_KEYS.SHARED_FOLDERS ? storedJson : undefined,
+      );
+      (setConfig as jest.Mock<any>).mockImplementation(
+        async (_db: any, key: string, value: string) => {
+          if (key === CONFIG_KEYS.SHARED_FOLDERS) {
+            storedJson = value;
+          }
+        },
+      );
+
+      (orchestratorStore as any).activeGroupId = "peer:alice";
+      (orchestratorStore as any).currentPath = ".";
+      (orchestratorStore as any).files = ["specs/"];
+
+      const component = new ShadowClawFiles();
+      document.body.appendChild(component);
+      // Wait for connectedCallback() and initial async refreshSharedFoldersPanel
+      const panel = component.shadowRoot?.querySelector(
+        "shadow-claw-shared-folders-panel.files__shared-folders",
+      ) as HTMLElement;
+      await waitFor(() =>
+        Boolean(panel.shadowRoot?.textContent?.includes("specs")),
+      );
+      expect(panel.shadowRoot?.textContent).toContain("specs");
+
+      const confirmSpy = jest
+        .spyOn(component, "requestConfirmation")
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true);
+
+      const changedListener = jest.fn();
+      document.addEventListener(
+        "shadow-claw-shared-folders-changed",
+        changedListener,
+      );
+
+      try {
+        // Cancel confirmation -> nothing removed
+        panel.dispatchEvent(
+          new CustomEvent("shared-folder-unshare", {
+            detail: {
+              folderId: "fld-unshare",
+              name: "specs",
+              localPath: "specs",
+            },
+            bubbles: true,
+            composed: true,
+          }),
+        );
+        await waitFor(() => confirmSpy.mock.calls.length === 1);
+        await Promise.resolve();
+
+        expect(confirmSpy).toHaveBeenCalledTimes(1);
+        expect(setConfig).not.toHaveBeenCalled();
+        expect(panel.shadowRoot?.textContent).toContain("specs");
+
+        // Confirm unshare -> removed from SHARED_FOLDERS without deleting local directory
+        panel.dispatchEvent(
+          new CustomEvent("shared-folder-unshare", {
+            detail: {
+              folderId: "fld-unshare",
+              name: "specs",
+              localPath: "specs",
+            },
+            bubbles: true,
+            composed: true,
+          }),
+        );
+        await waitFor(() => changedListener.mock.calls.length === 1);
+
+        expect(confirmSpy).toHaveBeenCalledTimes(2);
+        expect(setConfig).toHaveBeenCalledWith(
+          expect.anything(),
+          CONFIG_KEYS.SHARED_FOLDERS,
+          "[]",
+        );
+        expect(deleteGroupDirectory).not.toHaveBeenCalled();
+        expect(changedListener).toHaveBeenCalledTimes(1);
+        expect(showSuccess).toHaveBeenCalledWith(
+          expect.stringContaining("specs"),
+          3000,
+        );
+        expect(
+          panel.shadowRoot?.querySelector("section")?.hasAttribute("hidden"),
+        ).toBe(true);
+      } finally {
+        document.removeEventListener(
+          "shadow-claw-shared-folders-changed",
+          changedListener,
+        );
+        document.body.removeChild(component);
+      }
+    });
+
+    it("embeds host peerId and registers pending invite key when sharing a folder link, and delegates sync to folderSync", async () => {
+      const folderRecord = {
+        folderId: "fld-host-1",
+        name: "TESTNG",
+        scope: "shared:fld-host-1",
+        localPath: "TESTNG",
+        storageGroupId: "br:main",
+        connected: true,
+        mode: "read-write",
+        conflictPolicy: "keep-both",
+        ignorePatterns: [".git/**", ".shadowclaw-sync/**", "*.tmp"],
+        peers: [],
+        syncState: "idle",
+        conflicts: [],
+        createdAt: 1,
+        updatedAt: 2,
+      };
+      (getConfig as jest.Mock<any>).mockImplementation(
+        async (_db: any, key: string) =>
+          key === CONFIG_KEYS.SHARED_FOLDERS
+            ? JSON.stringify([folderRecord])
+            : undefined,
+      );
+
+      let copiedUrl = "";
+      const originalClipboard = navigator.clipboard;
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: jest.fn(async (text: string) => {
+            copiedUrl = text;
+          }),
+        },
+        configurable: true,
+      });
+
+      const registerPendingInviteSessionKey = jest.fn();
+      const registerFolder = jest.fn();
+      const syncFolder = jest.fn<any>().mockResolvedValue(true);
+      const prevOrchestrator = orchestratorStore.orchestrator;
+      (orchestratorStore as any).orchestrator = {
+        ...prevOrchestrator,
+        channelEnabledByType: { peerjs: true },
+        peerjsMyPeerId: "host-peer-abc",
+        peerjsTrustedPeerIds: [],
+        peerjsServerHost: "",
+        peerjsServerPort: 0,
+        peerjsServerPath: "",
+        peerjsServerSecure: true,
+        peerjsIceServers: [],
+        peerjs: {
+          myPeerId: "host-peer-abc",
+          registerPendingInviteSessionKey,
+          getMultiRendezvousConfig: () => ({
+            enabled: false,
+            trackers: [],
+            relays: [],
+          }),
+        },
+        folderSync: {
+          registerFolder,
+          syncFolder,
+        },
+      };
+
+      (orchestratorStore as any).activeGroupId = "br:main";
+      (orchestratorStore as any).currentPath = ".";
+      (orchestratorStore as any).files = ["TESTNG/"];
+
+      const component = new ShadowClawFiles();
+      document.body.appendChild(component);
+
+      try {
+        const panel = component.shadowRoot?.querySelector(
+          "shadow-claw-shared-folders-panel.files__shared-folders",
+        ) as HTMLElement;
+        await waitFor(() =>
+          Boolean(panel.shadowRoot?.textContent?.includes("TESTNG")),
+        );
+
+        let shareDone = false;
+        document.addEventListener(
+          "shadow-claw-shared-folders-changed",
+          () => {
+            shareDone = true;
+          },
+          { once: true },
+        );
+
+        panel.dispatchEvent(
+          new CustomEvent("shared-folder-share", {
+            detail: { folderId: "fld-host-1" },
+            bubbles: true,
+            composed: true,
+          }),
+        );
+        await waitFor(
+          () =>
+            shareDone &&
+            copiedUrl.includes("?join=") &&
+            registerPendingInviteSessionKey.mock.calls.length > 0 &&
+            registerFolder.mock.calls.length > 0,
+        );
+
+        expect(copiedUrl).toContain("?join=");
+        const { parseJoinUrl } = await import("../../utils/peer-invite.js");
+        const decoded = await parseJoinUrl(copiedUrl);
+        expect(decoded).toMatchObject({
+          v: 1,
+          type: "folder",
+          id: "fld-host-1",
+          host: "host-peer-abc",
+          name: "TESTNG",
+        });
+        expect(registerPendingInviteSessionKey).toHaveBeenCalledTimes(1);
+        expect(registerFolder).toHaveBeenCalled();
+
+        panel.dispatchEvent(
+          new CustomEvent("shared-folder-sync", {
+            detail: { folderId: "fld-host-1" },
+            bubbles: true,
+            composed: true,
+          }),
+        );
+        await waitFor(() => syncFolder.mock.calls.length === 1);
+        expect(syncFolder).toHaveBeenCalledWith("fld-host-1");
+      } finally {
+        (orchestratorStore as any).orchestrator = prevOrchestrator;
+        Object.defineProperty(navigator, "clipboard", {
+          value: originalClipboard,
+          configurable: true,
+        });
+        document.body.removeChild(component);
+      }
     });
   });
 });

@@ -63,18 +63,74 @@
       </div>
     </div>
 
+    <div class="form-group peerjs-identity-group">
+      <label class="form-label">Identity Fingerprint</label>
+      <div class="peerjs-id-row">
+        <code
+          class="form-input peerjs-fingerprint"
+          data-info="peerjs-identity-fingerprint"
+          aria-live="polite"
+          >Generating…</code
+        >
+        <button
+          type="button"
+          class="peerjs-icon-btn"
+          data-action="copy-identity-fingerprint"
+          title="Copy identity fingerprint"
+          aria-label="Copy identity fingerprint"
+        >
+          🛡️
+        </button>
+      </div>
+      <div class="form-helper">
+        Crypto-agile identity key stored locally in
+        <code>shadowclaw-keystore</code>. Share out-of-band to verify peers.
+      </div>
+    </div>
+
     <div class="form-group peerjs-qr-group" data-info="peerjs-qr-group" hidden>
       <label class="form-label">QR Code — Share to Connect</label>
       <div class="peerjs-qr-wrapper">
         <canvas data-info="peerjs-qr-canvas" class="peerjs-qr-canvas"></canvas>
       </div>
       <div class="form-helper" data-info="peerjs-qr-url"></div>
-      <button
-        class="save-btn save-btn--inline save-btn--secondary"
-        data-action="copy-peer-url"
+      <div
+        class="form-group"
+        style="margin-top: 0.5rem; margin-bottom: 0.5rem; width: 100%"
       >
-        🔗 Copy Connection URL
-      </button>
+        <label class="form-label" for="peerjs-connection-passphrase-input"
+          >Connection Password (optional)</label
+        >
+        <input
+          id="peerjs-connection-passphrase-input"
+          class="form-input"
+          data-setting="peerjs-connection-passphrase-input"
+          type="password"
+          autocomplete="new-password"
+          placeholder="Optional extra passphrase (never placed in URLs/QR)"
+          aria-describedby="peerjs-connection-passphrase-help"
+        />
+        <div class="form-helper" id="peerjs-connection-passphrase-help">
+          Leave blank for one-click <code>?join=</code> pairing (auto-uses a
+          256-bit PQ-safe key). Adding a password layers PBKDF2-SHA-256 (600,000
+          iterations) protection — share the password separately.
+        </div>
+      </div>
+      <div class="peerjs-qr-actions">
+        <button
+          class="save-btn save-btn--inline save-btn--secondary"
+          data-action="copy-peer-url"
+        >
+          🔗 Copy Connection URL
+        </button>
+        <button
+          type="button"
+          class="save-btn save-btn--inline save-btn--secondary"
+          data-action="copy-peer-join-url"
+        >
+          📦 Copy Compact ?join= Link
+        </button>
+      </div>
     </div>
 
     <div class="form-group">
@@ -175,6 +231,123 @@
             Use TLS (secure WebSocket)
           </label>
         </div>
+        <div class="form-group">
+          <label class="form-label" for="peerjs-ice-servers-input"
+            >Custom ICE / STUN / TURN Servers (optional)</label
+          >
+          <textarea
+            id="peerjs-ice-servers-input"
+            class="form-input peerjs-ice-textarea"
+            data-setting="peerjs-ice-servers-input"
+            rows="3"
+            placeholder="stun:stun.l.google.com:19302&#10;or JSON RTCIceServer[] with username/credential"
+            spellcheck="false"
+          ></textarea>
+          <div class="form-helper">
+            Enter one <code>stun:</code>/<code>turn:</code> URL per line, or a
+            JSON array of <code>RTCIceServer</code> objects for TURN
+            credentials.
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="checkbox-row" for="peerjs-share-ice-in-join-toggle">
+            <input
+              id="peerjs-share-ice-in-join-toggle"
+              data-setting="peerjs-share-ice-in-join-toggle"
+              type="checkbox"
+              aria-describedby="peerjs-share-ice-in-join-help"
+            />
+            <span
+              >Include custom ICE / TURN servers in shared ?join= links</span
+            >
+          </label>
+          <div class="form-helper" id="peerjs-share-ice-in-join-help">
+            Off by default. Only enable with short-lived or guest TURN
+            credentials. Recipients must explicitly confirm before applying
+            shared ICE / TURN servers.
+          </div>
+        </div>
+      </div>
+    </details>
+
+    <details class="peerjs-advanced">
+      <summary>🌐 Multi-Rendezvous Fallback (Opt-In)</summary>
+      <div class="peerjs-advanced-content">
+        <div class="form-group">
+          <label class="checkbox-row" for="peerjs-multi-rendezvous-toggle">
+            <input
+              id="peerjs-multi-rendezvous-toggle"
+              data-setting="peerjs-multi-rendezvous-toggle"
+              type="checkbox"
+              aria-describedby="peerjs-multi-rendezvous-help"
+            />
+            <span
+              >Enable parallel WebTorrent WSS tracker &amp; Nostr WSS relay
+              fallback</span
+            >
+          </label>
+          <div class="form-helper" id="peerjs-multi-rendezvous-help">
+            Off by default (zero third-party signaling traffic on boot). PeerJS
+            remains the primary transport; when enabled, opaque SHA-256 topics
+            and E2E-encrypted envelopes race in parallel. Leave both lists blank
+            to use built-in community defaults automatically.
+          </div>
+        </div>
+        <div class="peerjs-rendezvous-actions">
+          <button
+            type="button"
+            class="save-btn save-btn--secondary"
+            data-action="fill-rendezvous-defaults"
+          >
+            Load Community Defaults
+          </button>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="peerjs-webtorrent-trackers-input"
+            >WebTorrent Trackers (<code>wss://</code>, one per line)</label
+          >
+          <textarea
+            id="peerjs-webtorrent-trackers-input"
+            class="form-input peerjs-ice-textarea"
+            data-setting="peerjs-webtorrent-trackers-input"
+            rows="3"
+            placeholder="wss://tracker.openwebtorrent.com&#10;wss://tracker.webtorrent.dev&#10;wss://tracker.btorrent.xyz"
+            aria-describedby="peerjs-webtorrent-trackers-help"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+          ></textarea>
+          <div class="form-helper" id="peerjs-webtorrent-trackers-help">
+            Only secure <code>wss://</code> tracker URLs are accepted.
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="peerjs-nostr-relays-input"
+            >Nostr Relays (<code>wss://</code>, one per line)</label
+          >
+          <textarea
+            id="peerjs-nostr-relays-input"
+            class="form-input peerjs-ice-textarea"
+            data-setting="peerjs-nostr-relays-input"
+            rows="3"
+            placeholder="wss://relay.damus.io&#10;wss://nos.lol&#10;wss://relay.nostr.band"
+            aria-describedby="peerjs-nostr-relays-help"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+          ></textarea>
+          <div class="form-helper" id="peerjs-nostr-relays-help">
+            Only secure <code>wss://</code> relay URLs are accepted.
+          </div>
+        </div>
+        <div
+          class="form-status"
+          data-info="peerjs-rendezvous-status"
+          role="status"
+          aria-live="polite"
+        >
+          PeerJS primary only (multi-rendezvous disabled).
+        </div>
       </div>
     </details>
 
@@ -183,6 +356,12 @@
       <div class="form-status" data-info="peerjs-connection-status">
         Not connected.
       </div>
+    </div>
+
+    <div class="form-group">
+      <shadow-claw-swarm-topology
+        data-info="peerjs-swarm-topology"
+      ></shadow-claw-swarm-topology>
     </div>
 
     <button class="save-btn save-btn--inline" data-action="save-peerjs-config">
@@ -199,10 +378,11 @@
     </div>
 
     <div class="form-group">
-      <label class="form-label">Create a Room</label>
+      <label class="form-label" for="room-new-name-input">Create a Room</label>
       <div class="peerjs-row" style="align-items: flex-start">
         <div class="form-group" style="margin-bottom: 0; flex: 1">
           <input
+            id="room-new-name-input"
             class="form-input"
             data-setting="room-new-name-input"
             placeholder="Room name (e.g. Design Review)"
@@ -219,6 +399,25 @@
         >
           Create
         </button>
+      </div>
+      <div class="form-group" style="margin-top: 0.5rem; margin-bottom: 0">
+        <label class="form-label" for="room-new-passphrase-input"
+          >Room Password (optional)</label
+        >
+        <input
+          id="room-new-passphrase-input"
+          class="form-input"
+          data-setting="room-new-passphrase-input"
+          placeholder="Optional extra passphrase (never placed in URLs/QR)"
+          type="password"
+          autocomplete="new-password"
+          aria-describedby="room-new-passphrase-help"
+        />
+        <div class="form-helper" id="room-new-passphrase-help">
+          Rooms auto-generate a 256-bit PQ-safe key. Adding a password layers
+          PBKDF2-SHA-256 (600,000 iterations) protection — share the password
+          separately.
+        </div>
       </div>
     </div>
 

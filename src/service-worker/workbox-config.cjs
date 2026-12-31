@@ -10,6 +10,7 @@ module.exports = {
     "favicon.ico",
     "apple-touch-icon.png",
     "assets/icons/*.png",
+    "assets/audio/*.wav",
   ],
   globIgnores: [
     "**/bin/**",

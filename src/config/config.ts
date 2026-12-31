@@ -1108,6 +1108,12 @@ export const CONFIG_KEYS = {
   BEDROCK_REGION_FALLBACK: "bedrock_region_fallback",
   BUILTIN_AI_SUBAGENT_ROUTING: "builtin_ai_subagent_routing",
   BUILTIN_AI_TOOLS_BACKEND: "builtin_ai_tools_backend",
+  CALL_NOTIFICATIONS_ENABLED: "call_notifications_enabled",
+  CALL_RINGBACK_ENABLED: "call_ringback_enabled",
+  CALL_RINGTONE_ENABLED: "call_ringtone_enabled",
+  CALL_RINGTONE_NAME: "call_ringtone_name",
+  CALL_RINGTONE_URL: "call_ringtone_url",
+  CALL_RINGTONE_VOLUME: "call_ringtone_volume",
   CHANNEL_ENABLED_PREFIX: "channel_enabled:",
   CHAT_INPUT_AREA_HEIGHT: "chat_input_area_height",
   CHAT_SPLIT_VIEW_ENABLED: "chat_split_view_enabled",
@@ -1171,6 +1177,12 @@ export const CONFIG_KEYS = {
   PROMPT_API_FALLBACK_MODEL: "prompt_api_fallback_model",
   PROMPT_API_ONBOARDING_SEEN: "prompt_api_onboarding_seen",
   TRANSFORMERS_JS_ONBOARDING_SEEN: "transformers_js_onboarding_seen",
+  PEERJS_ICE_SERVERS: "peerjs_ice_servers",
+  PEERJS_SHARE_ICE_IN_JOIN: "peerjs_share_ice_in_join",
+  PEERJS_IDENTITY_ALG: "peerjs_identity_alg",
+  PEERJS_MULTI_RENDEZVOUS_ENABLED: "peerjs_multi_rendezvous_enabled",
+  PEERJS_NOSTR_RELAYS: "peerjs_nostr_relays",
+  PEERJS_WEBTORRENT_TRACKERS: "peerjs_webtorrent_trackers",
   PEERJS_MY_ALIAS: "peerjs_my_alias",
   PEERJS_MY_PEER_ID: "peerjs_my_peer_id",
   PEERJS_PEER_ALIASES: "peerjs_peer_aliases",
@@ -1178,6 +1190,7 @@ export const CONFIG_KEYS = {
   PEERJS_SERVER_PATH: "peerjs_server_path",
   PEERJS_SERVER_PORT: "peerjs_server_port",
   PEERJS_SERVER_SECURE: "peerjs_server_secure",
+  PEERJS_TRUST_STORE: "peerjs_trust_store",
   PEERJS_TRUSTED_PEER_IDS: "peerjs_trusted_peer_ids",
   PROVIDER: "provider",
   PROXY_URL: "proxy_url",
@@ -1188,6 +1201,7 @@ export const CONFIG_KEYS = {
   REMOTE_MCP_CONNECTIONS: "remote_mcp_connections",
   SERVICE_ACCOUNTS: "service_accounts",
   SERVICE_DEFAULT_ACCOUNT: "service_default_account",
+  SHARED_FOLDERS: "shared_folders",
   SIDEBAR_CHAT_HIDDEN: "sidebar_chat_hidden",
   SIDEBAR_DEFAULT_PAGE: "sidebar_default_page",
   SIDEBAR_FILES_HIDDEN: "sidebar_files_hidden",
@@ -1307,3 +1321,21 @@ export const DEFAULT_CONTROL_PLANE_ENABLED = false;
 
 /** Default Control Plane Transport ("sse" or "websocket") */
 export const DEFAULT_CONTROL_PLANE_TRANSPORT = "sse";
+
+/** Default bundled call ringtone audio asset path */
+export const DEFAULT_CALL_RINGTONE_ASSET = "assets/audio/ringtone.wav";
+
+/** Default enabled state for local Browser Notifications API call alerts */
+export const DEFAULT_CALL_NOTIFICATIONS_ENABLED = true;
+
+/** Default enabled state for audible incoming call ringtone */
+export const DEFAULT_CALL_RINGTONE_ENABLED = true;
+
+/** Default enabled state for audible outgoing call ringback tone */
+export const DEFAULT_CALL_RINGBACK_ENABLED = true;
+
+/** Default call ringtone volume (0..1) */
+export const DEFAULT_CALL_RINGTONE_VOLUME = 0.75;
+
+/** Maximum byte size for custom uploaded call ringtone audio files (2 MB) */
+export const MAX_CALL_RINGTONE_FILE_BYTES = 2 * 1024 * 1024;

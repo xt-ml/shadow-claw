@@ -10,6 +10,14 @@ const SCHEDULED_TASK_BLOCKED_TOOLS = new Set([
   "create_room",
   "invite_to_room",
   "leave_room",
+  "create_shared_folder",
+  "share_folder_link",
+  "connect_shared_folder",
+  "disconnect_shared_folder",
+  "unshare_shared_folder",
+  "propose_call",
+  "share_call_invite",
+  "end_call",
 ]);
 
 export function toAllowedToolNameSet(

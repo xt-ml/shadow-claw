@@ -1544,6 +1544,7 @@ describe("Orchestrator", () => {
 
       expect(getPeerJsConfig(o)).toEqual({
         enabled: false,
+        iceServers: [],
         myAlias: "",
         myPeerId: "",
         peerAliases: {},

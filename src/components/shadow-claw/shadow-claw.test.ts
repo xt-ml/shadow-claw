@@ -1132,4 +1132,53 @@ describe("shadow-claw", () => {
       globalThis.matchMedia = originalMatchMedia;
     }
   });
+
+  it("wires PeerMediaManager handlers on boot so inbound call/invite displays call stage", async () => {
+    let callNotificationHandler:
+      ((from: string, method: string, params: unknown) => void) | null = null;
+    const setCallNotificationHandler = jest.fn((cb: any) => {
+      callNotificationHandler = cb;
+    });
+    const setIncomingMediaCallHandler = jest.fn();
+    const stub = createOrchestratorStub();
+    stub.peerjs = {
+      ...stub.peerjs,
+      myPeerId: "receiver-peer",
+      setCallNotificationHandler,
+      setIncomingMediaCallHandler,
+      sendCallNotification: jest.fn(() => true),
+      callPeerMedia: jest.fn(() => null),
+    };
+
+    const component = new ShadowClaw();
+    component.orchestrator = stub;
+    document.body.appendChild(component);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    try {
+      expect(setCallNotificationHandler).toHaveBeenCalled();
+      expect(setIncomingMediaCallHandler).toHaveBeenCalled();
+      expect(callNotificationHandler).not.toBeNull();
+
+      callNotificationHandler!("sender-peer", "call/invite", {
+        callId: "inbound-screen-1",
+        scope: "peer:sender-peer",
+        kind: "screen",
+        callerAlias: "Sender",
+        audio: true,
+        video: false,
+        screen: true,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+
+      const stage = component.shadowRoot?.querySelector(
+        "shadow-claw-call-stage",
+      ) as any;
+      expect(stage?.snapshot?.status).toBe("incoming");
+      expect(stage?.snapshot?.kind).toBe("screen");
+      expect(stage?.snapshot?.incomingInvite?.fromPeerId).toBe("sender-peer");
+    } finally {
+      document.body.removeChild(component);
+    }
+  });
 });

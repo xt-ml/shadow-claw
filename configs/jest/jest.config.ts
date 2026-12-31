@@ -94,6 +94,20 @@ export default {
       ],
     },
     {
+      displayName: "call-alerts",
+      rootDir: projectRoot,
+      testEnvironment: "jsdom",
+      setupFilesAfterEnv: ["<rootDir>/configs/jest/jest-setup.ts"],
+      roots: ["<rootDir>/src"],
+      resolver: "<rootDir>/configs/jest/jest-ts-resolver.cjs",
+      coveragePathIgnorePatterns,
+      extensionsToTreatAsEsm: [".ts"],
+      transform: {
+        "^.+\\.ts$": "<rootDir>/configs/jest/jest-ts-transform.cjs",
+      },
+      testMatch: ["<rootDir>/src/subsystems/notifications/call-alerts.test.ts"],
+    },
+    {
       displayName: "task-schedule",
       rootDir: projectRoot,
       testEnvironment: "node",

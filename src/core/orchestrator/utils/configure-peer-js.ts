@@ -1,10 +1,62 @@
 import { CONFIG_KEYS } from "../../../config/config.js";
 import { setConfig } from "../../../db/set-config.js";
+import { parseEndpointList } from "../../../subsystems/channels/multi-rendezvous.js";
+import { validateWssUrls } from "../../../subsystems/channels/webtorrent-tracker-signaling.js";
 import { normalizeStringList } from "../../../utils/normalize-string-list.js";
 import { getChannelEnabled } from "./operations/channel.js";
 
 import type { ShadowClawDatabase } from "../../../db/db.js";
 import type { Orchestrator } from "../orchestrator.js";
+
+export interface ConfigureMultiRendezvousOptions {
+  enabled: boolean;
+  webtorrentTrackers?: string | string[];
+  nostrRelays?: string | string[];
+}
+
+export async function configurePeerJsMultiRendezvous(
+  orchestrator: Orchestrator,
+  db: ShadowClawDatabase,
+  options: ConfigureMultiRendezvousOptions,
+): Promise<{
+  enabled: boolean;
+  webtorrentTrackers: string[];
+  nostrRelays: string[];
+}> {
+  const enabled = Boolean(options.enabled);
+  const webtorrentTrackers = validateWssUrls(
+    parseEndpointList(options.webtorrentTrackers),
+    "WebTorrent tracker",
+  );
+  const nostrRelays = validateWssUrls(
+    parseEndpointList(options.nostrRelays),
+    "Nostr relay",
+  );
+
+  orchestrator.peerjsMultiRendezvousEnabled = enabled;
+  orchestrator.peerjsWebTorrentTrackers = webtorrentTrackers;
+  orchestrator.peerjsNostrRelays = nostrRelays;
+
+  await setConfig(
+    db,
+    CONFIG_KEYS.PEERJS_MULTI_RENDEZVOUS_ENABLED,
+    String(enabled),
+  );
+  await setConfig(
+    db,
+    CONFIG_KEYS.PEERJS_WEBTORRENT_TRACKERS,
+    webtorrentTrackers.join("\n"),
+  );
+  await setConfig(db, CONFIG_KEYS.PEERJS_NOSTR_RELAYS, nostrRelays.join("\n"));
+
+  orchestrator.peerjs.configureMultiRendezvous?.({
+    enabled,
+    webtorrentTrackers,
+    nostrRelays,
+  });
+
+  return { enabled, webtorrentTrackers, nostrRelays };
+}
 
 export async function configurePeerJs(
   orchestrator: Orchestrator,
@@ -15,6 +67,7 @@ export async function configurePeerJs(
   serverPort = 0,
   serverPath = "",
   serverSecure = true,
+  iceServers?: RTCIceServer[],
 ): Promise<void> {
   const normalizedMyPeerId = myPeerId.trim();
   const normalizedTrustedPeerIds = normalizeStringList(trustedPeerIds);
@@ -54,14 +107,38 @@ export async function configurePeerJs(
     normalizedServerSecure ? "true" : "false",
   );
 
-  const serverConfig = normalizedServerHost
-    ? {
-        host: normalizedServerHost,
-        path: normalizedServerPath || undefined,
-        port: normalizedServerPort || undefined,
-        secure: normalizedServerSecure,
-      }
-    : {};
+  if (iceServers !== undefined) {
+    const normalizedIceServers = Array.isArray(iceServers) ? iceServers : [];
+    orchestrator.peerjsIceServers = normalizedIceServers;
+    await setConfig(
+      db,
+      CONFIG_KEYS.PEERJS_ICE_SERVERS,
+      normalizedIceServers.length > 0
+        ? JSON.stringify(normalizedIceServers)
+        : "",
+    );
+  }
+
+  const effectiveIceServers =
+    iceServers !== undefined
+      ? orchestrator.peerjsIceServers
+      : Array.isArray(orchestrator.peerjsIceServers)
+        ? orchestrator.peerjsIceServers
+        : [];
+
+  const serverConfig = {
+    ...(normalizedServerHost
+      ? {
+          host: normalizedServerHost,
+          path: normalizedServerPath || undefined,
+          port: normalizedServerPort || undefined,
+          secure: normalizedServerSecure,
+        }
+      : {}),
+    ...(effectiveIceServers.length > 0
+      ? { iceServers: effectiveIceServers }
+      : {}),
+  };
 
   orchestrator.peerjs.stop();
   orchestrator.peerjs.configure(

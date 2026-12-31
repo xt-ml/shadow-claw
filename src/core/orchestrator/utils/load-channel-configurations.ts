@@ -2,8 +2,15 @@ import { CONFIG_KEYS } from "../../../config/config.js";
 
 import { inferAttachmentMimeType } from "../../../content/message-attachments.js";
 import { getConfig } from "../../../db/get-config.js";
+import { setConfig } from "../../../db/set-config.js";
+import {
+  parsePeerTrustStore,
+  serializePeerTrustStore,
+} from "../../../security/peer-identity.js";
 import { readGroupFileBytes } from "../../../storage/read-group-file-bytes.js";
 import { loadChannelEnabled } from "./operations/channel.js";
+import { parseEndpointList } from "../../../subsystems/channels/multi-rendezvous.js";
+import { validateWssUrls } from "../../../subsystems/channels/webtorrent-tracker-signaling.js";
 import { parseStoredStringList } from "../../../utils/parse-stored-string-list.js";
 
 import type { ShadowClawDatabase } from "../../../db/db.js";
@@ -129,6 +136,43 @@ export async function loadChannelConfigurations(
 
   const peerjsServerSecure = peerjsServerSecureRaw !== "false";
 
+  let peerjsIceServers: RTCIceServer[] = [];
+  const storedIceRaw = await getConfig(db, CONFIG_KEYS.PEERJS_ICE_SERVERS);
+  if (storedIceRaw) {
+    try {
+      const parsed = JSON.parse(storedIceRaw);
+      if (Array.isArray(parsed)) {
+        peerjsIceServers = parsed;
+      }
+    } catch (err) {
+      console.warn("Failed to parse peerjs_ice_servers", err);
+    }
+  }
+
+  const peerjsMultiRendezvousEnabled =
+    (await getConfig(db, CONFIG_KEYS.PEERJS_MULTI_RENDEZVOUS_ENABLED)) ===
+    "true";
+  let peerjsWebTorrentTrackers: string[] = [];
+  try {
+    const wtRaw = await getConfig(db, CONFIG_KEYS.PEERJS_WEBTORRENT_TRACKERS);
+    peerjsWebTorrentTrackers = validateWssUrls(
+      parseEndpointList(wtRaw || undefined),
+      "WebTorrent tracker",
+    );
+  } catch (err) {
+    console.warn("Failed to parse peerjs_webtorrent_trackers", err);
+  }
+  let peerjsNostrRelays: string[] = [];
+  try {
+    const nostrRaw = await getConfig(db, CONFIG_KEYS.PEERJS_NOSTR_RELAYS);
+    peerjsNostrRelays = validateWssUrls(
+      parseEndpointList(nostrRaw || undefined),
+      "Nostr relay",
+    );
+  } catch (err) {
+    console.warn("Failed to parse peerjs_nostr_relays", err);
+  }
+
   let peerjsPeerAliases: Record<string, string> = {};
 
   const storedAliasesRaw = await getConfig(db, CONFIG_KEYS.PEERJS_PEER_ALIASES);
@@ -152,21 +196,64 @@ export async function loadChannelConfigurations(
   orchestrator.peerjsServerPort = peerjsServerPort;
   orchestrator.peerjsServerPath = peerjsServerPath;
   orchestrator.peerjsServerSecure = peerjsServerSecure;
+  orchestrator.peerjsIceServers = peerjsIceServers;
+  orchestrator.peerjsMultiRendezvousEnabled = peerjsMultiRendezvousEnabled;
+  orchestrator.peerjsWebTorrentTrackers = peerjsWebTorrentTrackers;
+  orchestrator.peerjsNostrRelays = peerjsNostrRelays;
 
-  const peerjsServerConfig = peerjsServerHost
-    ? {
-        host: peerjsServerHost,
-        port: peerjsServerPort || undefined,
-        path: peerjsServerPath || undefined,
-        secure: peerjsServerSecure,
-      }
-    : {};
+  const peerjsServerConfig = {
+    ...(peerjsServerHost
+      ? {
+          host: peerjsServerHost,
+          port: peerjsServerPort || undefined,
+          path: peerjsServerPath || undefined,
+          secure: peerjsServerSecure,
+        }
+      : {}),
+    ...(peerjsIceServers.length > 0 ? { iceServers: peerjsIceServers } : {}),
+    ...(peerjsMultiRendezvousEnabled
+      ? {
+          multiRendezvous: {
+            enabled: true,
+            webtorrentTrackers: peerjsWebTorrentTrackers,
+            nostrRelays: peerjsNostrRelays,
+          },
+        }
+      : {}),
+  };
 
   orchestrator.peerjs.configure(
     peerjsMyPeerId,
     peerjsTrustedPeerIds,
     peerjsServerConfig,
   );
+  const storedTrustRaw = await getConfig(db, CONFIG_KEYS.PEERJS_TRUST_STORE);
+  orchestrator.peerjs.setIdentityBindingOptions?.({
+    mandatory: true,
+    trustStore: parsePeerTrustStore(storedTrustRaw),
+    onTrustStoreUpdated: (nextStore) => {
+      void setConfig(
+        db,
+        CONFIG_KEYS.PEERJS_TRUST_STORE,
+        serializePeerTrustStore(nextStore),
+      ).catch(() => {});
+    },
+  });
+  orchestrator.peerjs.onPeerTrustedByToken = (peerId: string) => {
+    const clean = (peerId || "").trim();
+    if (!clean || orchestrator.peerjsTrustedPeerIds.includes(clean)) {
+      return;
+    }
+    orchestrator.peerjsTrustedPeerIds = [
+      ...orchestrator.peerjsTrustedPeerIds,
+      clean,
+    ];
+    void setConfig(
+      db,
+      CONFIG_KEYS.PEERJS_TRUSTED_PEER_IDS,
+      JSON.stringify(orchestrator.peerjsTrustedPeerIds),
+    ).catch(() => {});
+  };
   orchestrator.peerjs.setMyAlias?.(orchestrator.peerjsMyAlias);
   orchestrator.events?.emit("peerjs-aliases-changed", {
     myAlias: orchestrator.peerjsMyAlias,

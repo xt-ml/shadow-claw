@@ -242,3 +242,16 @@ To prevent task cascades:
   - `send-notification` → warning toast instead of push broadcast
 - The guard set `schedulerTriggeredGroups` tracks in-flight scheduled task groups
 - Guard is cleared when the task invocation completes
+
+---
+
+## Call Alerts & Browser Notifications (No Push Server)
+
+**Files:** `src/subsystems/notifications/call-alerts.ts` · `src/components/settings/shadow-claw-notifications/` · `assets/audio/ringtone.wav`
+
+For live PeerJS voice, video, and screenshare calls, ShadowClaw provides local Browser Notifications API alerts and audible ringing that work entirely client-side (including static GitHub Pages deployments) with no Push server or VAPID setup required:
+
+- **Default Bundled Ringtone:** `assets/audio/ringtone.wav` (`16 kHz` mono PCM, `2.4 s` double-ring cadence), precached offline by the Service Worker (`assets/audio/*.wav`).
+- **Incoming Ringtone & Outgoing Ringback:** `CallAlertController` loops the ringtone on `status: "incoming"` (with one-shot user-gesture retry on autoplay `NotAllowedError` and Web Audio dual-tone synthesis fallback if audio playback fails) and synthesizes a softer ringback cadence via `AudioHost` on `status: "outgoing"`.
+- **Browser Notifications API:** Fires a local `new Notification(...)` once per `callId` when permission is `"granted"` (`requireInteraction: true`, `silent: ringtoneEnabled` to avoid double-chiming, focuses window on click, closes automatically when answered/declined/ended). Permission is never requested unsolicited on boot or incoming call — only when the user enables **Browser Notifications** or clicks **Test Notification** in Settings.
+- **Settings Controls (**Settings → Notifications**):** Toggle Browser Notifications (with live permission badge and **Test Notification**), toggle Incoming Ringtone and Outgoing Ringback, adjust Ringtone Volume (`0–100%`), preview via **Test Ringtone / Stop Ringtone**, enter a custom audio URL, upload a local audio file (up to 2 MB), or **Reset to Default**. Configured via `CONFIG_KEYS.CALL_NOTIFICATIONS_ENABLED`, `CALL_RINGTONE_ENABLED`, `CALL_RINGBACK_ENABLED`, `CALL_RINGTONE_VOLUME`, `CALL_RINGTONE_URL`, and `CALL_RINGTONE_NAME`.

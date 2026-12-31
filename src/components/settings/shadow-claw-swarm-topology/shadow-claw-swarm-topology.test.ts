@@ -42,4 +42,36 @@ describe("<shadow-claw-swarm-topology>", () => {
     expect(el.shadowRoot?.textContent).toContain("3 nodes");
     el.remove();
   });
+
+  it("renders SVG <title> tooltips using explicit title or fallback label/id", () => {
+    const el = new ShadowClawSwarmTopology();
+    document.body.appendChild(el);
+    el.data = {
+      nodes: [
+        { id: "me-peer-id", label: "You", role: "self" },
+        {
+          id: "01mb5hc3vheg7skkana0vt2j7k",
+          label: "clawpadpwa",
+          title: "clawpadpwa (01mb5hc3vheg7skkana0vt2j7k)",
+          role: "peer",
+        },
+        {
+          id: "01mb5gx69ch85j9bcyf8z5fcy7",
+          label: "01mb5gx69c",
+          role: "peer",
+        },
+      ],
+      edges: [],
+    };
+
+    const titles = Array.from(
+      el.shadowRoot?.querySelectorAll("svg g title") ?? [],
+    ).map((t) => t.textContent);
+    expect(titles).toEqual([
+      "You (me-peer-id)",
+      "clawpadpwa (01mb5hc3vheg7skkana0vt2j7k)",
+      "01mb5gx69c (01mb5gx69ch85j9bcyf8z5fcy7)",
+    ]);
+    el.remove();
+  });
 });

@@ -14,6 +14,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 export interface SwarmTopologyNode {
   id: string;
   label: string;
+  title?: string;
   role: "self" | "peer" | "relay" | "dht" | "seeder";
   hasFolderSync?: boolean;
   inCall?: boolean;
@@ -137,6 +138,13 @@ export class ShadowClawSwarmTopology extends ShadowClawElement {
       if (!pos) continue;
 
       const g = doc.createElementNS(SVG_NS, "g");
+      const nodeTitle = doc.createElementNS(SVG_NS, "title");
+      nodeTitle.textContent =
+        node.title ??
+        (node.label && node.label !== node.id
+          ? `${node.label} (${node.id})`
+          : node.id);
+      g.appendChild(nodeTitle);
       const circle = doc.createElementNS(SVG_NS, "circle");
       circle.setAttribute("cx", String(pos.x));
       circle.setAttribute("cy", String(pos.y));

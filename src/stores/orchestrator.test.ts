@@ -4342,5 +4342,55 @@ describe("OrchestratorStore", () => {
       ]);
       expect(mockSaveGroupMetadata).toHaveBeenCalledTimes(1);
     });
+
+    it("proactively dials peerjs peers and room members on setActiveGroup", () => {
+      const store = new OrchestratorStore();
+      const connectPeer = jest.fn();
+      (store as any).orchestrator = {
+        channelEnabledByType: { peerjs: true },
+        peerjs: {
+          myPeerId: "me-peer",
+          connectPeer,
+        },
+        roomManager: {
+          get: jest.fn((roomId: string) =>
+            roomId === "room-1"
+              ? {
+                  roomId: "room-1",
+                  members: [
+                    { peerId: "me-peer", kind: "human" },
+                    { peerId: "peer-r1", kind: "human" },
+                    { peerId: "peer-r2", kind: "agent" },
+                  ],
+                }
+              : undefined,
+          ),
+        },
+      };
+      jest.spyOn(store, "loadHistory").mockResolvedValue(undefined);
+      jest.spyOn(store, "loadTasks").mockResolvedValue(undefined);
+      jest.spyOn(store, "loadFiles").mockResolvedValue(undefined);
+
+      // Default browser group does not dial
+      store.setActiveGroup({} as any, "br:main");
+      expect(connectPeer).not.toHaveBeenCalled();
+
+      // Direct peer chat dials remote peer proactively
+      store.setActiveGroup({} as any, "peer:peer-abc");
+      expect(connectPeer).toHaveBeenCalledWith("peer-abc");
+
+      // Room chat dials all non-self members proactively
+      connectPeer.mockClear();
+      store.setActiveGroup({} as any, "room:room-1");
+      expect(connectPeer).toHaveBeenCalledTimes(2);
+      expect(connectPeer).toHaveBeenCalledWith("peer-r1");
+      expect(connectPeer).toHaveBeenCalledWith("peer-r2");
+
+      // Disabled peerjs channel does not dial
+      connectPeer.mockClear();
+      (store as any).orchestrator.channelEnabledByType.peerjs = false;
+      store.setActiveGroup({} as any, "peer:peer-xyz");
+      expect(connectPeer).not.toHaveBeenCalled();
+    });
   });
 });

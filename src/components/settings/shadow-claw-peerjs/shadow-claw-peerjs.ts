@@ -524,6 +524,8 @@ export class ShadowClawPeerJs extends ShadowClawElement {
         if (orchestrator) {
           // Track connected peers so that this effect re-runs when connections change
           orchestrator.peerjs?.connectedPeersSignal?.get();
+          // Track remote AgentCard updates so peer names update reactively
+          orchestrator.peerjs?.peerCardsVersionSignal?.get?.();
           // Track rendezvous / roaming fallback state
           orchestrator.peerjs?.rendezvousStateSignal?.get();
           // Track rooms so the rooms list re-renders on membership changes
@@ -980,6 +982,11 @@ export class ShadowClawPeerJs extends ShadowClawElement {
           btn.style.margin = "0.25rem 0.25rem 0.25rem 0";
           btn.textContent = btnText;
           btn.addEventListener("click", () => {
+            try {
+              this.getOrchestrator()?.peerjs?.connectPeer?.(id);
+            } catch {
+              // ignore best-effort proactive dial errors
+            }
             this._getDoc()?.dispatchEvent(
               new CustomEvent("shadow-claw-navigate", {
                 detail: {
@@ -1428,10 +1435,35 @@ export class ShadowClawPeerJs extends ShadowClawElement {
 
     const connectedPeers =
       orchestrator.peerjs?.connectedPeersSignal?.get() || [];
-    if (connectedPeers.length === 0) {
+    const cfg = getPeerJsConfig(orchestrator);
+    const roomMembers = (listRooms(orchestrator) ?? []).flatMap(
+      (r) => r.members ?? [],
+    );
+    const peerCards = orchestrator.peerjs?.peerCards;
+
+    const resolvedPeers = connectedPeers.map((id) => {
+      const cardName =
+        typeof peerCards?.get === "function"
+          ? peerCards.get(id)?.name
+          : undefined;
+      const displayName = resolvePeerDisplayName(id, {
+        peerAliases: cfg?.peerAliases,
+        roomMembers,
+        peerCardName: cardName,
+      });
+      const hasAlias = Boolean(displayName && displayName !== id);
+      return {
+        id,
+        displayName,
+        nodeLabel: hasAlias ? displayName : id.slice(0, 10),
+        nodeTitle: hasAlias ? `${displayName} (${id})` : id,
+      };
+    });
+
+    if (resolvedPeers.length === 0) {
       statusEl.textContent = "Not connected.";
     } else {
-      const peers = connectedPeers.join(", ");
+      const peers = resolvedPeers.map((p) => p.displayName).join(", ");
       statusEl.textContent = `Connected to: ${peers}`;
     }
 
@@ -1443,15 +1475,16 @@ export class ShadowClawPeerJs extends ShadowClawElement {
       topoEl.data = {
         nodes: [
           { id: myPeerId, label: "You", role: "self" },
-          ...connectedPeers.map((id) => ({
-            id,
-            label: id.slice(0, 10),
+          ...resolvedPeers.map((p) => ({
+            id: p.id,
+            label: p.nodeLabel,
+            title: p.nodeTitle,
             role: "peer" as const,
           })),
         ],
-        edges: connectedPeers.map((id) => ({
+        edges: resolvedPeers.map((p) => ({
           from: myPeerId,
-          to: id,
+          to: p.id,
           kind: "direct" as const,
         })),
       };

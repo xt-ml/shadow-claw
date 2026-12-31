@@ -1572,4 +1572,151 @@ describe("shadow-claw-peerjs", () => {
       orchestratorStore.orchestrator.peerjs = origPeerjs;
     }
   });
+
+  it("proactively calls connectPeer when clicking a Connect to Trusted Peers chip", async () => {
+    const origPeerjs = orchestratorStore.orchestrator.peerjs;
+    const prevImpl = mockGetPeerJsConfig.getMockImplementation();
+    const connectPeerSpy = jest.fn();
+    orchestratorStore.orchestrator.peerjs = {
+      ...origPeerjs,
+      connectPeer: connectPeerSpy,
+    };
+    mockGetPeerJsConfig.mockReturnValue({
+      enabled: true,
+      myPeerId: "my-local-id",
+      trustedPeerIds: ["01mb5hc3vheg7skkana0vt2j7k"],
+      peerAliases: { clawpadpwa: "01mb5hc3vheg7skkana0vt2j7k" },
+      serverHost: "",
+      serverPort: 0,
+      serverPath: "",
+      serverSecure: true,
+      iceServers: [],
+    });
+
+    const el = new ShadowClawPeerJs() as any;
+    const navSpy = jest.fn();
+    document.addEventListener("shadow-claw-navigate", navSpy, { once: true });
+
+    try {
+      document.body.appendChild(el);
+      await el.connectedCallback();
+      const chip = el.shadowRoot?.querySelector(
+        '[data-info="peerjs-trusted-ids-status"] button',
+      ) as HTMLButtonElement | null;
+      expect(chip?.textContent).toBe("clawpadpwa");
+      chip?.click();
+      expect(connectPeerSpy).toHaveBeenCalledWith("01mb5hc3vheg7skkana0vt2j7k");
+      expect(navSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          detail: {
+            page: "chat",
+            groupId: "peer:01mb5hc3vheg7skkana0vt2j7k",
+          },
+        }),
+      );
+    } finally {
+      document.removeEventListener("shadow-claw-navigate", navSpy);
+      if (el.parentNode) document.body.removeChild(el);
+      orchestratorStore.orchestrator.peerjs = origPeerjs;
+      if (prevImpl) mockGetPeerJsConfig.mockImplementation(prevImpl);
+    }
+  });
+
+  it("displays resolved peer aliases instead of truncated IDs in status and Swarm Topology", async () => {
+    const { listRooms } =
+      await import("../../../core/orchestrator/utils/operations/room.js");
+
+    const origPeerjs = orchestratorStore.orchestrator.peerjs;
+    const prevImpl = mockGetPeerJsConfig.getMockImplementation();
+    const peerAliased = "01mb5hc3vheg7skkana0vt2j7k";
+    const peerRoomAlias = "01mb5roommember123456789ab";
+    const peerCardAlias = "01mb5cardpeer123456789abcd";
+    const peerUnknown = "01mb5unknown123456789abcde";
+
+    orchestratorStore.orchestrator.peerjs = {
+      ...origPeerjs,
+      myPeerId: "my-local-id",
+      connectedPeersSignal: {
+        get: jest.fn(() => [
+          peerAliased,
+          peerRoomAlias,
+          peerCardAlias,
+          peerUnknown,
+        ]),
+      },
+      peerCards: new Map([[peerCardAlias, { name: "card-bot" }]]),
+      peerCardsVersionSignal: { get: jest.fn(() => 1) },
+    };
+    mockGetPeerJsConfig.mockReturnValue({
+      enabled: true,
+      myPeerId: "my-local-id",
+      trustedPeerIds: [peerAliased],
+      peerAliases: { clawpadpwa: peerAliased },
+      serverHost: "",
+      serverPort: 0,
+      serverPath: "",
+      serverSecure: true,
+      iceServers: [],
+    });
+    (listRooms as jest.Mock<any>).mockReturnValue([
+      {
+        roomId: "r-1",
+        name: "Home",
+        hostPeerId: "my-local-id",
+        members: [
+          { peerId: peerRoomAlias, alias: "tablet-peer", kind: "human" },
+        ],
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ]);
+
+    const el = new ShadowClawPeerJs() as any;
+    try {
+      document.body.appendChild(el);
+      await el.updateConnectionStatus();
+
+      const statusText =
+        el.shadowRoot?.querySelector('[data-info="peerjs-connection-status"]')
+          ?.textContent ?? "";
+      expect(statusText).toBe(
+        `Connected to: clawpadpwa, tablet-peer, card-bot, ${peerUnknown}`,
+      );
+
+      const topoEl = el.shadowRoot?.querySelector(
+        '[data-info="peerjs-swarm-topology"]',
+      ) as any;
+      expect(topoEl.data.nodes).toEqual([
+        { id: "my-local-id", label: "You", role: "self" },
+        {
+          id: peerAliased,
+          label: "clawpadpwa",
+          title: `clawpadpwa (${peerAliased})`,
+          role: "peer",
+        },
+        {
+          id: peerRoomAlias,
+          label: "tablet-peer",
+          title: `tablet-peer (${peerRoomAlias})`,
+          role: "peer",
+        },
+        {
+          id: peerCardAlias,
+          label: "card-bot",
+          title: `card-bot (${peerCardAlias})`,
+          role: "peer",
+        },
+        {
+          id: peerUnknown,
+          label: peerUnknown.slice(0, 10),
+          title: peerUnknown,
+          role: "peer",
+        },
+      ]);
+    } finally {
+      if (el.parentNode) document.body.removeChild(el);
+      orchestratorStore.orchestrator.peerjs = origPeerjs;
+      if (prevImpl) mockGetPeerJsConfig.mockImplementation(prevImpl);
+    }
+  });
 });

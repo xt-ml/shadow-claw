@@ -871,6 +871,37 @@ export class OrchestratorStore {
     this.loadHistory();
     this.loadTasks(db);
     this.loadFiles(db);
+    this._proactivelyConnectForGroup(groupId);
+  }
+
+  private _proactivelyConnectForGroup(groupId: string): void {
+    try {
+      const orch = this.orchestrator as any;
+      const peerjs = orch?.peerjs;
+      if (!peerjs || typeof peerjs.connectPeer !== "function") {
+        return;
+      }
+      if (orch.channelEnabledByType?.peerjs === false) {
+        return;
+      }
+      if (groupId.startsWith("peer:")) {
+        const remotePeerId = groupId.slice("peer:".length).trim();
+        if (remotePeerId) {
+          peerjs.connectPeer(remotePeerId);
+        }
+      } else if (groupId.startsWith("room:")) {
+        const roomId = groupId.slice("room:".length).trim();
+        const members = orch.roomManager?.get?.(roomId)?.members ?? [];
+        const myPeerId = peerjs.myPeerId;
+        for (const member of members) {
+          if (member?.peerId && member.peerId !== myPeerId) {
+            peerjs.connectPeer(member.peerId);
+          }
+        }
+      }
+    } catch {
+      // ignore best-effort proactive dial errors
+    }
   }
 
   setReady(ready: boolean = true): void {

@@ -1,15 +1,17 @@
 /**
- * ARIA-compliant native `<dialog>` prompt for entering an optional room passphrase.
+ * ARIA-compliant native `<dialog>` prompt for entering an optional connection or room passphrase.
  *
  * Uses `showModal()` for native focus trapping and Escape handling, explicit
- * `<label for>` association, `autocomplete="current-password"`, and an accessible
- * Show/Hide toggle button with `aria-pressed`. Degrades gracefully to `null`
+ * `<label for>` association, `autocomplete="current-password"`, `autofocus`, and an
+ * accessible Show/Hide toggle button with `aria-pressed`. Degrades gracefully to `null`
  * when `<dialog>` / DOM APIs are unavailable.
  */
 
 export interface PassphraseDialogOptions {
   title: string;
   message: string;
+  label?: string;
+  placeholder?: string;
   confirmLabel?: string;
   cancelLabel?: string;
 }
@@ -23,6 +25,10 @@ export async function requestPassphraseDialog(
     return null;
   }
 
+  for (const existing of shadow.querySelectorAll(".app-dialog--passphrase")) {
+    existing.remove();
+  }
+
   const dialog = doc.createElement("dialog");
   dialog.className = "app-dialog app-dialog--passphrase";
   dialog.setAttribute("aria-labelledby", "sc-pw-dialog-title");
@@ -30,9 +36,7 @@ export async function requestPassphraseDialog(
 
   const form = doc.createElement("form");
   form.method = "dialog";
-  form.style.display = "flex";
-  form.style.flexDirection = "column";
-  form.style.gap = "0.75rem";
+  form.className = "app-passphrase-dialog__form";
 
   const titleEl = doc.createElement("h2");
   titleEl.id = "sc-pw-dialog-title";
@@ -44,30 +48,34 @@ export async function requestPassphraseDialog(
   msgEl.className = "app-dialog__message";
   msgEl.textContent = options.message;
 
+  const field = doc.createElement("div");
+  field.className = "app-passphrase-dialog__field";
+
   const label = doc.createElement("label");
+  label.className = "app-passphrase-dialog__label";
   label.setAttribute("for", "sc-pw-dialog-input");
-  label.textContent = "Room password";
+  label.textContent = options.label || "Password";
 
   const row = doc.createElement("div");
-  row.style.display = "flex";
-  row.style.gap = "0.5rem";
-  row.style.alignItems = "center";
+  row.className = "app-passphrase-dialog__input-row";
 
   const input = doc.createElement("input");
   input.id = "sc-pw-dialog-input";
+  input.className = "app-prompt-dialog__input app-passphrase-dialog__input";
   input.type = "password";
   input.autocomplete = "current-password";
   input.required = true;
-  input.style.flex = "1";
-  input.style.minHeight = "44px";
-  input.style.padding = "0.5rem 0.75rem";
+  input.autofocus = true;
+  if (options.placeholder) {
+    input.placeholder = options.placeholder;
+  }
 
   const toggleBtn = doc.createElement("button");
   toggleBtn.type = "button";
+  toggleBtn.className =
+    "app-dialog__btn app-dialog__btn--cancel app-passphrase-dialog__toggle";
   toggleBtn.setAttribute("aria-pressed", "false");
   toggleBtn.setAttribute("aria-label", "Show password");
-  toggleBtn.style.minHeight = "44px";
-  toggleBtn.style.padding = "0.5rem 0.75rem";
   toggleBtn.textContent = "Show";
   toggleBtn.addEventListener("click", () => {
     const showing = input.type === "text";
@@ -82,23 +90,21 @@ export async function requestPassphraseDialog(
 
   row.appendChild(input);
   row.appendChild(toggleBtn);
+  field.appendChild(label);
+  field.appendChild(row);
 
   const actions = doc.createElement("div");
-  actions.className = "app-dialog__actions";
-  actions.style.display = "flex";
-  actions.style.gap = "0.5rem";
-  actions.style.justifyContent = "flex-end";
+  actions.className =
+    "app-confirm-dialog__actions app-passphrase-dialog__actions";
 
   const cancelBtn = doc.createElement("button");
   cancelBtn.type = "button";
   cancelBtn.className = "app-dialog__btn app-dialog__btn--cancel";
-  cancelBtn.style.minHeight = "44px";
   cancelBtn.textContent = options.cancelLabel || "Cancel";
 
   const confirmBtn = doc.createElement("button");
   confirmBtn.type = "submit";
   confirmBtn.className = "app-dialog__btn app-dialog__btn--confirm";
-  confirmBtn.style.minHeight = "44px";
   confirmBtn.textContent = options.confirmLabel || "Unlock & Join";
 
   actions.appendChild(cancelBtn);
@@ -106,8 +112,7 @@ export async function requestPassphraseDialog(
 
   form.appendChild(titleEl);
   form.appendChild(msgEl);
-  form.appendChild(label);
-  form.appendChild(row);
+  form.appendChild(field);
   form.appendChild(actions);
   dialog.appendChild(form);
   shadow.appendChild(dialog);
@@ -119,6 +124,8 @@ export async function requestPassphraseDialog(
         return;
       }
       settled = true;
+      input.value = "";
+      dialog.returnValue = "";
       if (dialog.open && typeof dialog.close === "function") {
         dialog.close();
       }
@@ -127,10 +134,15 @@ export async function requestPassphraseDialog(
     };
 
     cancelBtn.addEventListener("click", () => finish(null));
-    dialog.addEventListener("cancel", () => finish(null));
+    dialog.addEventListener("cancel", (ev) => {
+      ev.preventDefault();
+      finish(null);
+    });
+    dialog.addEventListener("close", () => finish(null));
     form.addEventListener("submit", (ev) => {
       ev.preventDefault();
-      finish(input.value);
+      const entered = input.value;
+      finish(entered);
     });
 
     if (typeof dialog.showModal === "function") {

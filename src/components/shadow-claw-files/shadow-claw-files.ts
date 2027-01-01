@@ -38,6 +38,7 @@ import { deleteGroupFile } from "../../storage/delete-group-file.js";
 import { downloadAllGroupFilesAsZip } from "../../storage/download-all-group-files-as-zip.js";
 import { downloadGroupDirectoryAsZip } from "../../storage/download-group-directory-as-zip.js";
 import { downloadGroupFile } from "../../storage/download-group-file.js";
+import { listGroupFiles } from "../../storage/list-group-files.js";
 import { moveGroupEntry } from "../../storage/move-group-entry.js";
 import { renameGroupEntry } from "../../storage/rename-group-entry.js";
 import { restoreAllGroupFilesFromZip } from "../../storage/restore-all-group-files-from-zip.js";
@@ -59,6 +60,14 @@ import "../shadow-claw-dialog/shadow-claw-dialog.js";
 import "../shadow-claw-page-header/shadow-claw-page-header.js";
 import "./shadow-claw-shared-folders-panel.js";
 import type { ShadowClawSharedFoldersPanel } from "./shadow-claw-shared-folders-panel.js";
+import {
+  extractFromDirectoryHandle,
+  extractFromRelativeFiles,
+  resolveDropSnapshot,
+  snapshotDataTransfer,
+  suggestUniqueName,
+  type ExtractedDropPayload,
+} from "./utils/extract-dropped-entries.js";
 
 import type { ShadowClawDatabase } from "../../db/types.js";
 
@@ -190,6 +199,29 @@ export class ShadowClawFiles extends ShadowClawElement {
     uploadInput?.addEventListener("change", (e) => {
       if (e.target instanceof HTMLInputElement) {
         this.handleUpload(db, e.target);
+      }
+    });
+
+    // Upload Folder button (feature-detected with graceful degradation)
+    const uploadFolderBtn = root.querySelector(".files__upload-folder-btn");
+    const uploadFolderInput = root.querySelector(
+      ".files__hidden-upload-folder",
+    );
+    const supportsFolderUpload =
+      typeof (window as any).showDirectoryPicker === "function" ||
+      (uploadFolderInput instanceof HTMLInputElement &&
+        "webkitdirectory" in uploadFolderInput);
+    if (uploadFolderBtn instanceof HTMLElement) {
+      uploadFolderBtn.hidden = !supportsFolderUpload;
+    }
+    uploadFolderBtn?.addEventListener("click", () => {
+      if (uploadFolderInput instanceof HTMLInputElement) {
+        void this.handleUploadFolderClick(db, uploadFolderInput);
+      }
+    });
+    uploadFolderInput?.addEventListener("change", (e) => {
+      if (e.target instanceof HTMLInputElement) {
+        void this.handleFolderInputUpload(db, e.target);
       }
     });
 
@@ -1345,12 +1377,20 @@ export class ShadowClawFiles extends ShadowClawElement {
     event.preventDefault();
     filesUiStore.setDragActive(false);
 
-    const dropped = event.dataTransfer?.files;
-    if (!dropped || dropped.length === 0) {
+    // Synchronously capture DataTransfer entries/handles before any await.
+    const snapshot = snapshotDataTransfer(event.dataTransfer);
+    if (!snapshot.hasDirectoryOrStructuredItems) {
+      const dropped = event.dataTransfer?.files;
+      if (!dropped || dropped.length === 0) {
+        return;
+      }
+
+      await this.uploadFileList(db, dropped);
       return;
     }
 
-    await this.uploadFileList(db, dropped);
+    const payload = await resolveDropSnapshot(snapshot);
+    await this.uploadDroppedPayload(db, payload);
   }
 
   async handlePasteEntry(db: ShadowClawDatabase, overwrite: boolean) {
@@ -1676,11 +1716,63 @@ export class ShadowClawFiles extends ShadowClawElement {
     input.value = "";
   }
 
+  async handleUploadFolderClick(
+    db: ShadowClawDatabase,
+    input: HTMLInputElement,
+  ) {
+    const picker = (window as any).showDirectoryPicker;
+    if (typeof picker === "function") {
+      try {
+        const dirHandle: FileSystemDirectoryHandle = await picker();
+        const payload = await extractFromDirectoryHandle(dirHandle);
+        await this.uploadDroppedPayload(db, payload);
+        return;
+      } catch (err) {
+        const name = (err as { name?: string } | null)?.name;
+        if (name === "AbortError") {
+          return;
+        }
+        if (name === "SecurityError" || name === "NotSupportedError") {
+          input.click();
+          return;
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        showError(`Failed to open folder: ${message}`, 5000);
+        return;
+      }
+    }
+
+    input.click();
+  }
+
+  async handleFolderInputUpload(
+    db: ShadowClawDatabase,
+    input: HTMLInputElement,
+  ) {
+    const files = input.files;
+    if (!files || files.length === 0) {
+      return;
+    }
+
+    const payload = extractFromRelativeFiles(files);
+    input.value = "";
+    await this.uploadDroppedPayload(db, payload);
+  }
+
   async promptUploadConflict(
     fileName: string,
     existingNames: Set<string>,
+    options?: {
+      isDirectory?: boolean;
+      existingIsDirectory?: boolean;
+      targetDirLabel?: string;
+    },
   ): Promise<
-    { action: "overwrite" } | { action: "rename"; name: string } | null
+    | { action: "overwrite" }
+    | { action: "merge" }
+    | { action: "replace" }
+    | { action: "rename"; name: string }
+    | null
   > {
     const root = this.shadowRoot;
     if (!root) {
@@ -1688,12 +1780,14 @@ export class ShadowClawFiles extends ShadowClawElement {
     }
 
     const dialog = root.querySelector(".files__upload-conflict-dialog");
+    const titleEl = root.querySelector(".files__upload-conflict-title");
     const messageEl = root.querySelector(".files__upload-conflict-message");
     const renameInput = root.querySelector(
       ".files__upload-conflict-rename-input",
     );
     const form = root.querySelector(".files__upload-conflict-form");
     const cancelBtn = root.querySelector(".files__upload-conflict-cancel");
+    const mergeBtn = root.querySelector(".files__upload-conflict-merge");
     const overwriteBtn = root.querySelector(
       ".files__upload-conflict-overwrite",
     );
@@ -1706,16 +1800,66 @@ export class ShadowClawFiles extends ShadowClawElement {
       return null;
     }
 
+    dialog.setAttribute("aria-describedby", "files-upload-conflict-message");
+
+    const isDirectory = Boolean(options?.isDirectory);
+    const existingIsDirectory = Boolean(options?.existingIsDirectory);
     const targetDirName =
-      orchestratorStore.currentPath === "."
+      options?.targetDirLabel ||
+      (orchestratorStore.currentPath === "."
         ? "Root"
-        : orchestratorStore.currentPath;
+        : orchestratorStore.currentPath);
 
-    if (messageEl instanceof HTMLElement) {
-      messageEl.textContent = `"${fileName}" already exists in "${targetDirName}". Please rename or choose to overwrite.`;
+    if (isDirectory) {
+      if (existingIsDirectory) {
+        if (titleEl instanceof HTMLElement) {
+          titleEl.textContent = "Folder Already Exists";
+        }
+        if (messageEl instanceof HTMLElement) {
+          messageEl.textContent = `Folder "${fileName}" already exists in "${targetDirName}". Choose Merge to combine contents, Replace to overwrite the existing folder, or enter a new name.`;
+        }
+        if (mergeBtn instanceof HTMLButtonElement) {
+          mergeBtn.hidden = false;
+        }
+      } else {
+        if (titleEl instanceof HTMLElement) {
+          titleEl.textContent = "Name Conflict";
+        }
+        if (messageEl instanceof HTMLElement) {
+          messageEl.textContent = `A file named "${fileName}" already exists in "${targetDirName}". Rename the folder or replace the existing file.`;
+        }
+        if (mergeBtn instanceof HTMLButtonElement) {
+          mergeBtn.hidden = true;
+        }
+      }
+      if (overwriteBtn instanceof HTMLButtonElement) {
+        overwriteBtn.textContent = "Replace";
+      }
+      renameInput.value = suggestUniqueName(fileName, existingNames);
+    } else {
+      if (mergeBtn instanceof HTMLButtonElement) {
+        mergeBtn.hidden = true;
+      }
+      if (overwriteBtn instanceof HTMLButtonElement) {
+        overwriteBtn.textContent = "Overwrite";
+      }
+      if (existingIsDirectory) {
+        if (titleEl instanceof HTMLElement) {
+          titleEl.textContent = "Name Conflict";
+        }
+        if (messageEl instanceof HTMLElement) {
+          messageEl.textContent = `A folder named "${fileName}" already exists in "${targetDirName}". Please rename or overwrite it.`;
+        }
+      } else {
+        if (titleEl instanceof HTMLElement) {
+          titleEl.textContent = "File Already Exists";
+        }
+        if (messageEl instanceof HTMLElement) {
+          messageEl.textContent = `"${fileName}" already exists in "${targetDirName}". Please rename or choose to overwrite.`;
+        }
+      }
+      renameInput.value = fileName;
     }
-
-    renameInput.value = fileName;
 
     return new Promise((resolve) => {
       let resolved = false;
@@ -1723,6 +1867,7 @@ export class ShadowClawFiles extends ShadowClawElement {
       const cleanup = () => {
         form.removeEventListener("submit", handleSubmit);
         cancelBtn?.removeEventListener("click", handleCancel);
+        mergeBtn?.removeEventListener("click", handleMerge);
         overwriteBtn?.removeEventListener("click", handleOverwrite);
         dialog.removeEventListener("cancel", handleCancel);
         dialog.removeEventListener("close", handleClose);
@@ -1730,7 +1875,11 @@ export class ShadowClawFiles extends ShadowClawElement {
 
       const finish = (
         result:
-          { action: "overwrite" } | { action: "rename"; name: string } | null,
+          | { action: "overwrite" }
+          | { action: "merge" }
+          | { action: "replace" }
+          | { action: "rename"; name: string }
+          | null,
       ) => {
         if (resolved) {
           return;
@@ -1770,9 +1919,14 @@ export class ShadowClawFiles extends ShadowClawElement {
         finish({ action: "rename", name: nextName });
       };
 
+      const handleMerge = (event: Event) => {
+        event.preventDefault();
+        finish({ action: "merge" });
+      };
+
       const handleOverwrite = (event: Event) => {
         event.preventDefault();
-        finish({ action: "overwrite" });
+        finish({ action: isDirectory ? "replace" : "overwrite" });
       };
 
       const handleCancel = (event: Event) => {
@@ -1786,6 +1940,7 @@ export class ShadowClawFiles extends ShadowClawElement {
 
       form.addEventListener("submit", handleSubmit);
       cancelBtn?.addEventListener("click", handleCancel);
+      mergeBtn?.addEventListener("click", handleMerge);
       overwriteBtn?.addEventListener("click", handleOverwrite);
       dialog.addEventListener("cancel", handleCancel);
       dialog.addEventListener("close", handleClose);
@@ -1797,6 +1952,282 @@ export class ShadowClawFiles extends ShadowClawElement {
       }
       renameInput.select();
     });
+  }
+
+  async removePageAssignmentsUnderPath(
+    db: ShadowClawDatabase,
+    folderPath: string,
+  ): Promise<void> {
+    const groupId = orchestratorStore.activeGroupId;
+    const normalized = folderPath.replace(/\/+$/, "");
+    const matches = orchestratorStore.pages.filter((page) => {
+      return (
+        page.groupId === groupId &&
+        (page.path === normalized || page.path.startsWith(`${normalized}/`))
+      );
+    });
+
+    for (const page of matches) {
+      await orchestratorStore.removePage(db, page.path, groupId);
+    }
+  }
+
+  async uploadDroppedPayload(
+    db: ShadowClawDatabase,
+    payload: ExtractedDropPayload,
+  ) {
+    const folders = payload.folders ?? [];
+    const looseFiles = payload.files ?? [];
+    const totalUnits =
+      folders.reduce(
+        (sum, folder) => sum + Math.max(1, folder.files.length),
+        0,
+      ) + looseFiles.length;
+
+    if (totalUnits === 0) {
+      if (payload.skippedCount > 0) {
+        showWarning(
+          `Skipped ${payload.skippedCount} unsafe entr${payload.skippedCount === 1 ? "y" : "ies"}`,
+          4500,
+        );
+      }
+      return;
+    }
+
+    const appendUlid = await getConfig(db, CONFIG_KEYS.FILES_UPLOAD_APPEND_ULID)
+      .then((val) => isTruthyConfigValue(val, false))
+      .catch(() => false);
+
+    const groupId = orchestratorStore.activeGroupId;
+    const currentPath = orchestratorStore.currentPath;
+    const joinPath = (rel: string) =>
+      currentPath === "." ? rel : `${currentPath}/${rel}`;
+
+    filesUiStore.startUpload(totalUnits);
+
+    const existingNames = new Set(orchestratorStore.files);
+    const dirListingCache = new Map<string, Set<string>>();
+    const getDirEntries = async (dirPath: string): Promise<Set<string>> => {
+      const cached = dirListingCache.get(dirPath);
+      if (cached) {
+        return cached;
+      }
+      const listed = await listGroupFiles(db, groupId, dirPath).catch(
+        () => [] as string[],
+      );
+      const set = new Set(listed);
+      dirListingCache.set(dirPath, set);
+      return set;
+    };
+
+    let completed = 0;
+    let uploadedFolders = 0;
+    let uploadedFolderFiles = 0;
+    let uploadedLooseFiles = 0;
+
+    try {
+      for (const folder of folders) {
+        const folderUnits = Math.max(1, folder.files.length);
+        let targetFolderName = folder.name;
+        const existingIsDirectory = existingNames.has(`${targetFolderName}/`);
+        const existingIsFile = existingNames.has(targetFolderName);
+        let isMerge = false;
+
+        if (existingIsDirectory || existingIsFile) {
+          const decision = await this.promptUploadConflict(
+            targetFolderName,
+            existingNames,
+            {
+              isDirectory: true,
+              existingIsDirectory,
+            },
+          );
+          if (!decision) {
+            completed += folderUnits;
+            filesUiStore.setUploadCompleted(completed);
+            continue;
+          }
+
+          if (decision.action === "rename") {
+            targetFolderName = decision.name;
+          } else if (decision.action === "replace") {
+            const targetPath = joinPath(targetFolderName);
+            if (existingIsDirectory) {
+              await deleteGroupDirectory(db, groupId, targetPath);
+              await this.removePageAssignmentsUnderPath(db, targetPath);
+            } else {
+              await this.removePageAssignmentIfNeeded(db, targetPath);
+              await deleteGroupFile(db, groupId, targetPath);
+              existingNames.delete(targetFolderName);
+            }
+          } else if (decision.action === "merge") {
+            isMerge = true;
+          }
+        }
+
+        const rootFolderPath = joinPath(targetFolderName);
+        await createGroupDirectory(db, groupId, rootFolderPath);
+        for (const subdir of folder.subdirectories) {
+          await createGroupDirectory(
+            db,
+            groupId,
+            `${rootFolderPath}/${subdir}`,
+          );
+        }
+
+        if (folder.files.length === 0) {
+          completed += 1;
+          filesUiStore.setUploadCompleted(completed);
+        } else {
+          for (const entry of folder.files) {
+            const parts = entry.relativePath.split("/");
+            const rawFileName = parts.pop() as string;
+            const relDir = parts.join("/");
+            const parentDirPath = relDir
+              ? `${rootFolderPath}/${relDir}`
+              : rootFolderPath;
+            let finalFileName = rawFileName;
+
+            if (isMerge) {
+              const dirEntries = await getDirEntries(parentDirPath);
+              const collidesDir = dirEntries.has(`${finalFileName}/`);
+              const collidesFile = dirEntries.has(finalFileName);
+              if (collidesDir || collidesFile) {
+                const fileDecision = await this.promptUploadConflict(
+                  finalFileName,
+                  dirEntries,
+                  {
+                    isDirectory: false,
+                    existingIsDirectory: collidesDir,
+                    targetDirLabel: relDir
+                      ? `${targetFolderName}/${relDir}`
+                      : targetFolderName,
+                  },
+                );
+                if (!fileDecision) {
+                  completed += 1;
+                  filesUiStore.setUploadCompleted(completed);
+                  continue;
+                }
+                if (fileDecision.action === "rename") {
+                  finalFileName = fileDecision.name;
+                } else if (fileDecision.action === "overwrite") {
+                  const conflictTarget = `${parentDirPath}/${finalFileName}`;
+                  if (collidesDir) {
+                    await deleteGroupDirectory(db, groupId, conflictTarget);
+                    await this.removePageAssignmentsUnderPath(
+                      db,
+                      conflictTarget,
+                    );
+                    dirEntries.delete(`${finalFileName}/`);
+                  } else {
+                    await this.removePageAssignmentIfNeeded(db, conflictTarget);
+                  }
+                }
+              }
+              dirEntries.add(finalFileName);
+            }
+
+            await uploadGroupFile(
+              db,
+              groupId,
+              `${parentDirPath}/${finalFileName}`,
+              entry.file,
+            );
+            uploadedFolderFiles++;
+            completed += 1;
+            filesUiStore.setUploadCompleted(completed);
+          }
+        }
+
+        existingNames.add(`${targetFolderName}/`);
+        uploadedFolders++;
+      }
+
+      for (const file of looseFiles) {
+        let filename = appendUlid ? `${ulid()}-${file.name}` : file.name;
+        const collidesDir = existingNames.has(`${filename}/`);
+        const collidesFile = existingNames.has(filename);
+
+        if (collidesDir || collidesFile) {
+          const decision = await this.promptUploadConflict(
+            filename,
+            existingNames,
+            {
+              isDirectory: false,
+              existingIsDirectory: collidesDir,
+            },
+          );
+          if (!decision) {
+            completed += 1;
+            filesUiStore.setUploadCompleted(completed);
+            continue;
+          }
+
+          if (decision.action === "rename") {
+            filename = decision.name;
+          } else if (decision.action === "overwrite") {
+            const targetPath = joinPath(filename);
+            if (collidesDir) {
+              await deleteGroupDirectory(db, groupId, targetPath);
+              await this.removePageAssignmentsUnderPath(db, targetPath);
+              existingNames.delete(`${filename}/`);
+            } else {
+              await this.removePageAssignmentIfNeeded(db, targetPath);
+            }
+          }
+        }
+
+        await uploadGroupFile(db, groupId, joinPath(filename), file);
+        existingNames.add(filename);
+        uploadedLooseFiles++;
+        completed += 1;
+        filesUiStore.setUploadCompleted(completed);
+      }
+
+      const anyUploaded = uploadedFolders > 0 || uploadedLooseFiles > 0;
+      if (anyUploaded) {
+        orchestratorStore.syncHostWorkspaceToVM?.(groupId);
+        (
+          orchestratorStore.orchestrator as any
+        )?.folderSync?.notifyLocalChange?.(
+          groupId,
+          currentPath === "." ? "" : currentPath,
+        );
+      }
+      await orchestratorStore.loadFiles(db);
+
+      if (anyUploaded) {
+        const parts: string[] = [];
+        if (uploadedFolders > 0) {
+          const folderLabel = `${uploadedFolders} folder${uploadedFolders === 1 ? "" : "s"}`;
+          parts.push(
+            uploadedFolderFiles > 0
+              ? `${folderLabel} (${uploadedFolderFiles} file${uploadedFolderFiles === 1 ? "" : "s"})`
+              : folderLabel,
+          );
+        }
+        if (uploadedLooseFiles > 0) {
+          parts.push(
+            `${uploadedLooseFiles} file${uploadedLooseFiles === 1 ? "" : "s"}`,
+          );
+        }
+        showSuccess(`Uploaded ${parts.join(" and ")}`, 3000);
+      }
+
+      if (payload.skippedCount > 0) {
+        showWarning(
+          `Skipped ${payload.skippedCount} unsafe entr${payload.skippedCount === 1 ? "y" : "ies"}`,
+          4500,
+        );
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      showError(`Failed to upload files: ${message}`, 6000);
+      console.error("Upload error:", err);
+    } finally {
+      filesUiStore.resetUpload();
+    }
   }
 
   async removePageAssignmentIfNeeded(

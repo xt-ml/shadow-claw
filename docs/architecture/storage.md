@@ -150,10 +150,14 @@ This fallback is applied to both single-file writes/copies and recursive directo
 | Delete file | `deleteGroupFile()`      | Deletes file from workspace (surfaced to agent via `delete_file` tool)                             |
 | Delete dir  | `deleteGroupDirectory()` | Recursive directory removal (surfaced to agent via `delete_file` tool)                             |
 | Delete all  | `deleteAllGroupFiles()`  | Complete workspace wipe (for restore ops)                                                          |
-| Upload file | `uploadGroupFile()`      | Accepts `File` from `<input>`, reads as text or bytes                                              |
+| Upload file | `uploadGroupFile()`      | Accepts `File` from `<input>` or recursive folder drops, reads as text or bytes                    |
 | File exists | `groupFileExists()`      | Non-throwing existence check                                                                       |
 | Seed site   | `seedStaticMainSite()`   | Seeds static pages from manifest into main group workspace, skipping suppressed pages              |
 | Suppress    | `suppressPage()`         | Records page in `SUPPRESSED_PAGES_LIST` to prevent auto-re-seeding upon deletion                   |
+
+### Folder Drag-and-Drop & Upload
+
+In `<shadow-claw-files>`, dropped or picked directories are traversed via `src/components/shadow-claw-files/utils/extract-dropped-entries.ts` (`snapshotDataTransfer()` / `resolveDropSnapshot()` using `webkitGetAsEntry()` with looped `readEntries()`, `getAsFileSystemHandle()`, and `webkitRelativePath` fallbacks; `extractFromDirectoryHandle()` for `showDirectoryPicker()`). `uploadDroppedPayload()` preserves empty folders and nested subfolders via `createGroupDirectory()`, uploads files via `uploadGroupFile()`, skips unsafe entry names (`.`, `..`, slashes, NUL bytes), and resolves folder collisions with **Merge**, **Replace**, **Rename** (unique name suggestion), or **Cancel** (skip). The **Upload Folder** action degrades gracefully by hiding when neither `showDirectoryPicker` nor `webkitdirectory` is supported.
 
 ## Zip Export/Import
 

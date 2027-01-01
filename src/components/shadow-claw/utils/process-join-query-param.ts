@@ -53,10 +53,12 @@ import type { ShadowClaw } from "../shadow-claw.js";
 export interface ProcessJoinQueryParamOptions {
   /** Timeout (ms) before warning that the target peer is not yet connected. 0 disables. */
   ackTimeoutMs?: number;
-  /** Optional override for prompting room passphrases (used in tests). */
+  /** Optional override for prompting connection or room passphrases (used in tests). */
   promptPassphrase?: (opts: {
     title: string;
     message: string;
+    label?: string;
+    placeholder?: string;
   }) => Promise<string | null>;
 }
 
@@ -300,12 +302,19 @@ export async function processJoinQueryParam(
       if (bundle.pw) {
         const promptFn =
           options.promptPassphrase ??
-          ((opts: { title: string; message: string }) =>
+          ((opts: {
+            title: string;
+            message: string;
+            label?: string;
+            placeholder?: string;
+          }) =>
             requestPassphraseDialog(win.document || document, shadow, opts));
         const entered = await promptFn({
-          title: `Enter password for "${bundle.name || bundle.id}"`,
+          title: `Enter room password for "${bundle.name || bundle.id}"`,
           message:
             "This room requires a pre-shared password in addition to the invite link. The password is never sent in the URL.",
+          label: "Room password",
+          placeholder: "Enter room password",
         });
         if (!entered) {
           showError("Room password required to join.", 5_000);
@@ -334,12 +343,19 @@ export async function processJoinQueryParam(
       if (bundle.pw) {
         const promptFn =
           options.promptPassphrase ??
-          ((opts: { title: string; message: string }) =>
+          ((opts: {
+            title: string;
+            message: string;
+            label?: string;
+            placeholder?: string;
+          }) =>
             requestPassphraseDialog(win.document || document, shadow, opts));
         const entered = await promptFn({
-          title: `Enter password for "${bundle.name || targetPeerId}"`,
+          title: `Enter connection password for "${bundle.name || targetPeerId}"`,
           message:
             "This connection requires a pre-shared password in addition to the invite link. The password is never sent in the URL.",
+          label: "Connection password",
+          placeholder: "Enter connection password",
         });
         if (!entered) {
           showError("Connection password required to join.", 5_000);

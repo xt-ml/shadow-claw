@@ -65,6 +65,10 @@ jest.unstable_mockModule("../../storage/create-group-directory.js", () => ({
   createGroupDirectory: jest.fn(),
 }));
 
+jest.unstable_mockModule("../../storage/list-group-files.js", () => ({
+  listGroupFiles: jest.fn<any>().mockResolvedValue([]),
+}));
+
 jest.unstable_mockModule("../../storage/rename-group-entry.js", () => ({
   renameGroupEntry: jest.fn(),
 }));
@@ -142,6 +146,7 @@ const { renameGroupEntry } =
 const { writeGroupFile } = await import("../../storage/write-group-file.js");
 const { createGroupDirectory } =
   await import("../../storage/create-group-directory.js");
+const { listGroupFiles } = await import("../../storage/list-group-files.js");
 const { copyGroupEntry } = await import("../../storage/copy-group-entry.js");
 const { moveGroupEntry } = await import("../../storage/move-group-entry.js");
 const { showSuccess, showWarning, showError } =
@@ -173,6 +178,7 @@ describe("shadow-claw-files", () => {
     (mockRemovePage as any).mockResolvedValue(undefined);
     (writeGroupFile as any).mockResolvedValue(undefined);
     (createGroupDirectory as any).mockResolvedValue(undefined);
+    (listGroupFiles as any).mockResolvedValue([]);
     (renameGroupEntry as any).mockResolvedValue(undefined);
     (copyGroupEntry as any).mockResolvedValue(undefined);
     (moveGroupEntry as any).mockResolvedValue(undefined);
@@ -3302,6 +3308,471 @@ describe("shadow-claw-files", () => {
           value: originalClipboard,
           configurable: true,
         });
+        document.body.removeChild(component);
+      }
+    });
+  });
+
+  describe("folder drag-and-drop and folder upload", () => {
+    beforeEach(() => {
+      (orchestratorStore as any).activeGroupId = "default";
+      (orchestratorStore as any).currentPath = ".";
+      (orchestratorStore as any).files = [];
+      (orchestratorStore as any).pages = [];
+      (orchestratorStore as any).removePage = mockRemovePage;
+    });
+
+    function makeFileEntry(name: string, content = "hello") {
+      const file = new File([content], name, { type: "text/plain" });
+      return {
+        isFile: true,
+        isDirectory: false,
+        name,
+        fullPath: `/${name}`,
+        file: (cb: (f: File) => void) => cb(file),
+      } as unknown as FileSystemFileEntry;
+    }
+
+    function makeDirEntry(name: string, children: FileSystemEntry[]) {
+      return {
+        isFile: false,
+        isDirectory: true,
+        name,
+        fullPath: `/${name}`,
+        createReader: () => {
+          let sent = false;
+          return {
+            readEntries: (cb: (entries: FileSystemEntry[]) => void) => {
+              if (sent) {
+                cb([]);
+                return;
+              }
+              sent = true;
+              cb(children);
+            },
+          };
+        },
+      } as unknown as FileSystemDirectoryEntry;
+    }
+
+    it("includes Upload Folder button, hidden folder input, Merge button, ARIA dialog labels, and updated drop hint", () => {
+      const html = ShadowClawFiles.template
+        .map((e: Element) => e.outerHTML)
+        .join("");
+      expect(html).toContain("files__upload-folder-btn");
+      expect(html).toContain("files__hidden-upload-folder");
+      expect(html).toContain("files__upload-conflict-merge");
+      expect(html).toContain(
+        'dialog-aria-labelledby="files-upload-conflict-title"',
+      );
+      expect(html).toContain('id="files-upload-conflict-title"');
+      expect(html).toContain('id="files-upload-conflict-message"');
+      expect(html).toContain("Drop files or folders here to upload");
+    });
+
+    it("hides Upload Folder button when neither showDirectoryPicker nor webkitdirectory is supported", async () => {
+      const origPicker = (window as any).showDirectoryPicker;
+      delete (window as any).showDirectoryPicker;
+      const proto = HTMLInputElement.prototype;
+      const origDesc = Object.getOwnPropertyDescriptor(
+        proto,
+        "webkitdirectory",
+      );
+      const hadOwn = Object.prototype.hasOwnProperty.call(
+        proto,
+        "webkitdirectory",
+      );
+      const component = new ShadowClawFiles();
+      const origCreate = document.createElement.bind(document);
+      try {
+        if (hadOwn) {
+          delete (proto as any).webkitdirectory;
+        }
+        document.body.appendChild(component);
+        await component.render();
+        const btn = component.shadowRoot?.querySelector(
+          ".files__upload-folder-btn",
+        ) as HTMLElement | null;
+        const input = component.shadowRoot?.querySelector(
+          ".files__hidden-upload-folder",
+        ) as HTMLInputElement | null;
+        expect(btn).not.toBeNull();
+        expect(input).not.toBeNull();
+        // In jsdom webkitdirectory is not on HTMLInputElement.prototype by default
+        if (!("webkitdirectory" in (input as object))) {
+          expect(btn?.hidden).toBe(true);
+        }
+      } finally {
+        void origCreate;
+        if (origPicker !== undefined) {
+          (window as any).showDirectoryPicker = origPicker;
+        }
+        if (origDesc) {
+          Object.defineProperty(proto, "webkitdirectory", origDesc);
+        }
+        if (component.parentNode) {
+          document.body.removeChild(component);
+        }
+      }
+    });
+
+    it("handles folder upload via showDirectoryPicker and ignores AbortError", async () => {
+      const origPicker = (window as any).showDirectoryPicker;
+      const file = new File(["picked"], "note.txt", { type: "text/plain" });
+      const dirHandle = {
+        kind: "directory",
+        name: "PickedNotes",
+        async *entries() {
+          yield [
+            "note.txt",
+            { kind: "file", name: "note.txt", getFile: async () => file },
+          ];
+        },
+      };
+      const component = new ShadowClawFiles();
+      document.body.appendChild(component);
+      await component.render();
+      try {
+        const input = component.shadowRoot?.querySelector(
+          ".files__hidden-upload-folder",
+        ) as HTMLInputElement;
+
+        // AbortError is silently ignored
+        (window as any).showDirectoryPicker = jest
+          .fn<any>()
+          .mockRejectedValueOnce(
+            Object.assign(new Error("aborted"), { name: "AbortError" }),
+          );
+        await (component as any).handleUploadFolderClick({} as any, input);
+        expect(uploadGroupFile).not.toHaveBeenCalled();
+
+        // Successful pick uploads folder tree
+        (window as any).showDirectoryPicker = jest
+          .fn<any>()
+          .mockResolvedValueOnce(dirHandle);
+        (orchestratorStore as any).currentPath = ".";
+        (orchestratorStore as any).files = [];
+        await (component as any).handleUploadFolderClick({} as any, input);
+        expect(createGroupDirectory).toHaveBeenCalledWith(
+          expect.anything(),
+          "default",
+          "PickedNotes",
+        );
+        expect(uploadGroupFile).toHaveBeenCalledWith(
+          expect.anything(),
+          "default",
+          "PickedNotes/note.txt",
+          file,
+        );
+      } finally {
+        if (origPicker !== undefined) {
+          (window as any).showDirectoryPicker = origPicker;
+        } else {
+          delete (window as any).showDirectoryPicker;
+        }
+        document.body.removeChild(component);
+      }
+    });
+
+    it("handles handleDrop with a dropped directory tree including nested and empty subfolders", async () => {
+      const component = new ShadowClawFiles();
+      document.body.appendChild(component);
+      await component.render();
+      try {
+        (orchestratorStore as any).currentPath = "docs";
+        (orchestratorStore as any).files = [];
+        const content = component.shadowRoot?.querySelector(
+          ".files__content",
+        ) as HTMLElement;
+
+        const droppedFolder = makeDirEntry("Meeting", [
+          makeFileEntry("notes.md", "# Notes"),
+          makeDirEntry("slides", [makeFileEntry("deck.html", "<h1>Hi</h1>")]),
+          makeDirEntry("empty-sub", []),
+        ]);
+
+        const dropEvent = {
+          dataTransfer: {
+            types: ["Files"],
+            items: [{ kind: "file", webkitGetAsEntry: () => droppedFolder }],
+            files: [],
+          },
+          preventDefault: jest.fn(),
+        } as unknown as DragEvent;
+
+        await component.handleDrop(dropEvent, {} as any, content);
+
+        expect(dropEvent.preventDefault).toHaveBeenCalled();
+        expect(createGroupDirectory).toHaveBeenCalledWith(
+          expect.anything(),
+          "default",
+          "docs/Meeting",
+        );
+        expect(createGroupDirectory).toHaveBeenCalledWith(
+          expect.anything(),
+          "default",
+          "docs/Meeting/slides",
+        );
+        expect(createGroupDirectory).toHaveBeenCalledWith(
+          expect.anything(),
+          "default",
+          "docs/Meeting/empty-sub",
+        );
+        expect(uploadGroupFile).toHaveBeenCalledWith(
+          expect.anything(),
+          "default",
+          "docs/Meeting/notes.md",
+          expect.any(File),
+        );
+        expect(uploadGroupFile).toHaveBeenCalledWith(
+          expect.anything(),
+          "default",
+          "docs/Meeting/slides/deck.html",
+          expect.any(File),
+        );
+        expect(showSuccess).toHaveBeenCalledWith(
+          expect.stringMatching(/Uploaded 1 folder \(2 files\)/),
+          3000,
+        );
+      } finally {
+        document.body.removeChild(component);
+      }
+    });
+
+    it("handles folder conflict resolution: Rename, Merge, Replace, Cancel, and file-to-folder Replace", async () => {
+      const component = new ShadowClawFiles();
+      document.body.appendChild(component);
+      await component.render();
+      try {
+        const makePayload = (name: string) => ({
+          files: [],
+          skippedCount: 0,
+          folders: [
+            {
+              name,
+              subdirectories: [],
+              files: [
+                {
+                  relativePath: "a.txt",
+                  file: new File(["new-a"], "a.txt", { type: "text/plain" }),
+                },
+                {
+                  relativePath: "b.txt",
+                  file: new File(["new-b"], "b.txt", { type: "text/plain" }),
+                },
+              ],
+            },
+          ],
+        });
+
+        // 1. Rename
+        (orchestratorStore as any).currentPath = ".";
+        (orchestratorStore as any).files = ["Meeting/"];
+        jest.spyOn(component, "promptUploadConflict").mockResolvedValueOnce({
+          action: "rename",
+          name: "Meeting (2)",
+        } as any);
+        await (component as any).uploadDroppedPayload(
+          {} as any,
+          makePayload("Meeting"),
+        );
+        expect(deleteGroupDirectory).not.toHaveBeenCalled();
+        expect(createGroupDirectory).toHaveBeenCalledWith(
+          expect.anything(),
+          "default",
+          "Meeting (2)",
+        );
+        expect(uploadGroupFile).toHaveBeenCalledWith(
+          expect.anything(),
+          "default",
+          "Meeting (2)/a.txt",
+          expect.any(File),
+        );
+
+        // 2. Merge (a.txt collides -> overwrite, b.txt is new -> added directly)
+        jest.clearAllMocks();
+        (orchestratorStore as any).files = ["Meeting/"];
+        (listGroupFiles as any).mockResolvedValueOnce([
+          "a.txt",
+          "existing.txt",
+        ]);
+        const mergeSpy = jest
+          .spyOn(component, "promptUploadConflict")
+          .mockResolvedValueOnce({ action: "merge" } as any)
+          .mockResolvedValueOnce({ action: "overwrite" } as any);
+        await (component as any).uploadDroppedPayload(
+          {} as any,
+          makePayload("Meeting"),
+        );
+        expect(deleteGroupDirectory).not.toHaveBeenCalled();
+        expect(mergeSpy).toHaveBeenNthCalledWith(
+          1,
+          "Meeting",
+          expect.any(Set),
+          expect.objectContaining({
+            isDirectory: true,
+            existingIsDirectory: true,
+          }),
+        );
+        expect(mergeSpy).toHaveBeenNthCalledWith(
+          2,
+          "a.txt",
+          expect.any(Set),
+          expect.objectContaining({
+            isDirectory: false,
+            existingIsDirectory: false,
+            targetDirLabel: "Meeting",
+          }),
+        );
+        expect(uploadGroupFile).toHaveBeenCalledTimes(2);
+
+        // 3. Replace existing directory cleans nested saved pages
+        jest.clearAllMocks();
+        (orchestratorStore as any).files = ["Meeting/"];
+        (orchestratorStore as any).pages = [
+          { groupId: "default", path: "Meeting/old.html" },
+          { groupId: "default", path: "Other/keep.html" },
+        ];
+        jest
+          .spyOn(component, "promptUploadConflict")
+          .mockResolvedValueOnce({ action: "replace" } as any);
+        await (component as any).uploadDroppedPayload(
+          {} as any,
+          makePayload("Meeting"),
+        );
+        expect(deleteGroupDirectory).toHaveBeenCalledWith(
+          expect.anything(),
+          "default",
+          "Meeting",
+        );
+        expect(mockRemovePage).toHaveBeenCalledWith(
+          expect.anything(),
+          "Meeting/old.html",
+          "default",
+        );
+        expect(mockRemovePage).not.toHaveBeenCalledWith(
+          expect.anything(),
+          "Other/keep.html",
+          "default",
+        );
+        expect(createGroupDirectory).toHaveBeenCalledWith(
+          expect.anything(),
+          "default",
+          "Meeting",
+        );
+
+        // 4. Cancel skips folder without deleting or uploading
+        jest.clearAllMocks();
+        (orchestratorStore as any).files = ["Meeting/"];
+        jest
+          .spyOn(component, "promptUploadConflict")
+          .mockResolvedValueOnce(null);
+        await (component as any).uploadDroppedPayload(
+          {} as any,
+          makePayload("Meeting"),
+        );
+        expect(deleteGroupDirectory).not.toHaveBeenCalled();
+        expect(createGroupDirectory).not.toHaveBeenCalled();
+        expect(uploadGroupFile).not.toHaveBeenCalled();
+
+        // 5. Existing file colliding with dropped folder -> Replace deletes file + creates folder
+        jest.clearAllMocks();
+        (orchestratorStore as any).files = ["Meeting"];
+        (orchestratorStore as any).pages = [
+          { groupId: "default", path: "Meeting" },
+        ];
+        jest
+          .spyOn(component, "promptUploadConflict")
+          .mockResolvedValueOnce({ action: "replace" } as any);
+        await (component as any).uploadDroppedPayload(
+          {} as any,
+          makePayload("Meeting"),
+        );
+        expect(mockRemovePage).toHaveBeenCalledWith(
+          expect.anything(),
+          "Meeting",
+          "default",
+        );
+        expect(deleteGroupFile).toHaveBeenCalledWith(
+          expect.anything(),
+          "default",
+          "Meeting",
+        );
+        expect(createGroupDirectory).toHaveBeenCalledWith(
+          expect.anything(),
+          "default",
+          "Meeting",
+        );
+      } finally {
+        document.body.removeChild(component);
+      }
+    });
+
+    it("configures promptUploadConflict UI for folder conflicts with Merge, Replace, suggested name, and aria-describedby", async () => {
+      const component = new ShadowClawFiles();
+      document.body.appendChild(component);
+      await component.render();
+      try {
+        const root = component.shadowRoot!;
+        const dialog = root.querySelector(
+          ".files__upload-conflict-dialog",
+        ) as HTMLDialogElement;
+        const title = root.querySelector(
+          ".files__upload-conflict-title",
+        ) as HTMLElement;
+        const mergeBtn = root.querySelector(
+          ".files__upload-conflict-merge",
+        ) as HTMLButtonElement;
+        const overwriteBtn = root.querySelector(
+          ".files__upload-conflict-overwrite",
+        ) as HTMLButtonElement;
+        const renameInput = root.querySelector(
+          ".files__upload-conflict-rename-input",
+        ) as HTMLInputElement;
+
+        const existing = new Set(["Meeting/"]);
+
+        // Merge button
+        const pMerge = (component as any).promptUploadConflict(
+          "Meeting",
+          existing,
+          { isDirectory: true, existingIsDirectory: true },
+        );
+        expect(dialog.getAttribute("aria-describedby")).toBe(
+          "files-upload-conflict-message",
+        );
+        expect(title.textContent).toBe("Folder Already Exists");
+        expect(mergeBtn.hidden).toBe(false);
+        expect(overwriteBtn.textContent).toBe("Replace");
+        expect(renameInput.value).toBe("Meeting (2)");
+        mergeBtn.click();
+        await expect(pMerge).resolves.toEqual({ action: "merge" });
+
+        // Replace button
+        const pReplace = (component as any).promptUploadConflict(
+          "Meeting",
+          existing,
+          { isDirectory: true, existingIsDirectory: true },
+        );
+        overwriteBtn.click();
+        await expect(pReplace).resolves.toEqual({ action: "replace" });
+
+        // File conflict hides Merge button and restores Overwrite label
+        const pFile = component.promptUploadConflict(
+          "doc.txt",
+          new Set(["doc.txt"]),
+        );
+        expect(title.textContent).toBe("File Already Exists");
+        expect(mergeBtn.hidden).toBe(true);
+        expect(overwriteBtn.textContent).toBe("Overwrite");
+        expect(renameInput.value).toBe("doc.txt");
+        (
+          root.querySelector(
+            ".files__upload-conflict-cancel",
+          ) as HTMLButtonElement
+        ).click();
+        await expect(pFile).resolves.toBeNull();
+      } finally {
         document.body.removeChild(component);
       }
     });

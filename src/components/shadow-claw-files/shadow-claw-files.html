@@ -17,6 +17,13 @@
       </shadow-claw-page-header-action-button>
       <shadow-claw-page-header-action-button
         slot="actions"
+        title="Upload a folder and its contents to workspace"
+        class="files__upload-folder-btn"
+      >
+        &#128194; Upload Folder
+      </shadow-claw-page-header-action-button>
+      <shadow-claw-page-header-action-button
+        slot="actions"
         title="Create a new file or folder"
         class="files__new-btn"
       >
@@ -88,6 +95,14 @@
       multiple
       accept="*/*"
       aria-label="Upload files"
+    />
+    <input
+      type="file"
+      class="files__hidden-upload-folder files__hidden-input"
+      webkitdirectory
+      directory
+      multiple
+      aria-label="Upload folder"
     />
     <input
       type="file"
@@ -174,11 +189,19 @@
     </shadow-claw-dialog>
     <shadow-claw-dialog
       dialog-class="files__upload-conflict-dialog"
-      dialog-aria-label="File upload conflict"
+      dialog-aria-labelledby="files-upload-conflict-title"
     >
       <form class="files__upload-conflict-form" method="dialog">
-        <h3 class="files__upload-conflict-title">File Already Exists</h3>
-        <p class="files__upload-conflict-message"></p>
+        <h3
+          class="files__upload-conflict-title"
+          id="files-upload-conflict-title"
+        >
+          File Already Exists
+        </h3>
+        <p
+          class="files__upload-conflict-message"
+          id="files-upload-conflict-message"
+        ></p>
         <div class="files__upload-conflict-rename-container">
           <label
             class="files__upload-conflict-rename-label"
@@ -198,6 +221,9 @@
           <button class="files__upload-conflict-cancel" type="button">
             Cancel
           </button>
+          <button class="files__upload-conflict-merge" type="button" hidden>
+            Merge
+          </button>
           <button class="files__upload-conflict-overwrite" type="button">
             Overwrite
           </button>
@@ -209,7 +235,7 @@
     </shadow-claw-dialog>
     <div class="files__content">
       <div class="files__terminal-slot" data-terminal-slot hidden></div>
-      <p class="files__drop-hint">Drop files here to upload</p>
+      <p class="files__drop-hint">Drop files or folders here to upload</p>
       <div
         class="files__upload-progress"
         aria-live="polite"

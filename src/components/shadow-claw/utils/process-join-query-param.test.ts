@@ -502,6 +502,7 @@ describe("processJoinQueryParam", () => {
     expect(mockJoinRoomViaLink).not.toHaveBeenCalled();
 
     // Entering passphrase derives room key, installs on roomManager + peerMedia, and joins
+    const roomPromptSpy = jest.fn(async () => "hunter2-secret");
     win.location.href = url;
     window.history.pushState({}, "", url);
     await processJoinQueryParam(
@@ -511,7 +512,13 @@ describe("processJoinQueryParam", () => {
       {} as any,
       orchestrator,
       oStore,
-      { ackTimeoutMs: 0, promptPassphrase: async () => "hunter2-secret" },
+      { ackTimeoutMs: 0, promptPassphrase: roomPromptSpy },
+    );
+    expect(roomPromptSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: expect.stringMatching(/room password/i),
+        label: "Room password",
+      }),
     );
     expect(orchestrator.roomManager.setRoomKey).toHaveBeenCalledWith(
       "vault-room-1",
@@ -664,6 +671,7 @@ describe("processJoinQueryParam", () => {
     expect(orchestrator.peerjs.setPeerSessionKey).not.toHaveBeenCalled();
 
     // 3. pw: true -> entering password installs derived key and continues
+    const peerPromptSpy = jest.fn(async () => "my-1on1-pass");
     win.location.href = pwUrl;
     window.history.pushState({}, "", pwUrl);
     await processJoinQueryParam(
@@ -673,7 +681,13 @@ describe("processJoinQueryParam", () => {
       {} as any,
       orchestrator,
       oStore,
-      { ackTimeoutMs: 0, promptPassphrase: async () => "my-1on1-pass" },
+      { ackTimeoutMs: 0, promptPassphrase: peerPromptSpy },
+    );
+    expect(peerPromptSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: expect.stringMatching(/connection password/i),
+        label: "Connection password",
+      }),
     );
     expect(orchestrator.peerjs.setPeerSessionKey).toHaveBeenCalledWith(
       "direct-peer-pw",
@@ -799,5 +813,46 @@ describe("processJoinQueryParam", () => {
       true,
     );
     expect(orchestrator.peerjs.connectPeer).not.toHaveBeenCalled();
+  });
+
+  it("prompts with Connection password label for a password-protected folder ?join= invite", async () => {
+    const bundle: PeerInviteBundle = {
+      v: 1,
+      type: "folder",
+      id: "fld-pw",
+      host: "host-peer-pw",
+      name: "SharedDocs",
+      k: "h".repeat(43),
+      pw: true,
+    };
+    const encoded = await encodePeerInvite(bundle);
+    const url = `http://localhost/files?join=${encodeURIComponent(encoded)}`;
+    win.location.href = url;
+    window.history.pushState({}, "", url);
+
+    const folderPromptSpy = jest.fn(async () => "folder-secret");
+    await processJoinQueryParam(
+      win,
+      shadow,
+      {} as any,
+      {} as any,
+      orchestrator,
+      oStore,
+      { ackTimeoutMs: 0, promptPassphrase: folderPromptSpy },
+    );
+
+    expect(folderPromptSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: expect.stringMatching(/connection password/i),
+        label: "Connection password",
+      }),
+    );
+    expect(orchestrator.peerjs.setPeerSessionKey).toHaveBeenCalledWith(
+      "host-peer-pw",
+      expect.any(Uint8Array),
+      expect.objectContaining({
+        keyId: expect.stringMatching(/^[0-9a-f]{16}$/),
+      }),
+    );
   });
 });

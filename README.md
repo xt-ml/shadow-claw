@@ -170,7 +170,7 @@ ShadowClaw follows a **dual-runtime agent pattern**, sharing a unified tool-use 
 Each conversation has:
 
 - Independent chat history and token-aware context windowing
-- Isolated file workspace (`shadowclaw/<groupId>/workspace/` in OPFS, or real filesystem directory in CLI mode)
+- Isolated file workspace (`shadowclaw/<groupId>/workspace/` in OPFS, or real filesystem directory in CLI mode) with file and folder drag-and-drop / **Upload Folder** support and Merge, Replace, or Rename conflict handling
 - Scheduled tasks and cron automations
 - Editable `MEMORY.md` (loaded automatically as system context)
 - Optional per-conversation tool tagging and declarative tool overrides
